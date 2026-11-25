@@ -550,6 +550,29 @@ mod tests {
     }
 
     #[test]
+    fn declaration_block_accepts_pointer_events_keywords() {
+        for keyword in [
+            "auto",
+            "none",
+            "visiblePainted",
+            "visibleFill",
+            "visibleStroke",
+            "visible",
+            "painted",
+            "fill",
+            "stroke",
+            "all",
+        ] {
+            let block = parse_declaration_block(&format!("pointer-events: {keyword}"));
+            assert_eq!(
+                block.property_value("pointer-events"),
+                Some(keyword.to_ascii_lowercase()),
+                "{keyword}"
+            );
+        }
+    }
+
+    #[test]
     fn trig_math_preserves_percentage_type_instead_of_accepting_number_arguments() {
         for value in [
             "calc(1px * pow(tan(atan2(50%, 1px)), 1))",
