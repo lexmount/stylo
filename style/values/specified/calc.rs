@@ -1364,12 +1364,6 @@ impl CalcNode {
                         right: &CalcNode,
                         in_place_operations: CalcNodeParseInPlaceOperations,
                     ) -> InPlaceDivisionResult {
-                        // Keep the web-exposed grammar's number denominator
-                        // restriction. NumericType still owns internal unit
-                        // algebra, including typed AST cancellation.
-                        if !matches!(right.numeric_type(), Ok(ty) if ty.is_number()) {
-                            return InPlaceDivisionResult::Invalid;
-                        }
                         if in_place_operations == CalcNodeParseInPlaceOperations::No {
                             return InPlaceDivisionResult::Unchanged;
                         }
