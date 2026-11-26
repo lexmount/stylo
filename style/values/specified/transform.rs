@@ -4,6 +4,7 @@
 
 //! Specified types for CSS values that are related to transformations.
 
+use crate::Zero;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::values::computed::{Context, LengthPercentage as ComputedLengthPercentage};
@@ -17,8 +18,7 @@ use crate::values::specified::position::{
 use crate::values::specified::{
     self, AllowQuirks, Angle, Integer, Length, LengthPercentage, Number, NumberOrPercentage,
 };
-use crate::Zero;
-use cssparser::{match_ignore_ascii_case, Parser};
+use cssparser::{Parser, match_ignore_ascii_case};
 use style_traits::{ParseError, StyleParseErrorKind};
 
 pub use crate::values::generics::transform::TransformStyle;
@@ -141,211 +141,225 @@ impl Transform {
             return Ok(generic::Transform::none());
         }
 
-        Ok(generic::Transform(
-            Space::parse(input, |input| {
-                let function = input.expect_function()?.clone();
-                input.parse_nested_block(|input| {
-                    let result = match_ignore_ascii_case! { &function,
-                        "matrix" => {
-                            let a = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let b = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let c = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let d = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            // Standard matrix parsing.
-                            let e = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let f = Number::parse(context, input)?;
-                            Ok(generic::TransformOperation::Matrix(Matrix { a, b, c, d, e, f }))
-                        },
-                        "matrix3d" => {
-                            let m11 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m12 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m13 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m14 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m21 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m22 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m23 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m24 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m31 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m32 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m33 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m34 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            // Standard matrix3d parsing.
-                            let m41 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m42 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m43 = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let m44 = Number::parse(context, input)?;
-                            Ok(generic::TransformOperation::Matrix3D(Matrix3D {
-                                m11, m12, m13, m14,
-                                m21, m22, m23, m24,
-                                m31, m32, m33, m34,
-                                m41, m42, m43, m44,
-                            }))
-                        },
-                        "translate" => {
-                            let sx = specified::LengthPercentage::parse(context, input)?;
-                            if input.try_parse(|input| input.expect_comma()).is_ok() {
-                                let sy = specified::LengthPercentage::parse(context, input)?;
-                                Ok(generic::TransformOperation::Translate(sx, sy))
-                            } else {
-                                Ok(generic::TransformOperation::Translate(sx, Zero::zero()))
-                            }
-                        },
-                        "translatex" => {
-                            let tx = specified::LengthPercentage::parse(context, input)?;
-                            Ok(generic::TransformOperation::TranslateX(tx))
-                        },
-                        "translatey" => {
-                            let ty = specified::LengthPercentage::parse(context, input)?;
-                            Ok(generic::TransformOperation::TranslateY(ty))
-                        },
-                        "translatez" => {
-                            let tz = specified::Length::parse(context, input)?;
-                            Ok(generic::TransformOperation::TranslateZ(tz))
-                        },
-                        "translate3d" => {
-                            let tx = specified::LengthPercentage::parse(context, input)?;
-                            input.expect_comma()?;
-                            let ty = specified::LengthPercentage::parse(context, input)?;
-                            input.expect_comma()?;
-                            let tz = specified::Length::parse(context, input)?;
-                            Ok(generic::TransformOperation::Translate3D(tx, ty, tz))
-                        },
-                        // TODO(Bug 2038213) - Properly handle serialization of percentages in calcs in
-                        // scale values by not eagerly converting into numbers here at parse time.
-                        "scale" => {
-                            let Some(sx) = NumberOrPercentage::parse(context, input)?.to_number() else {
-                                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                            };
-                            if input.try_parse(|input| input.expect_comma()).is_ok() {
-                                let Some(sy) = NumberOrPercentage::parse(context, input)?.to_number() else {
-                                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                                };
-                                Ok(generic::TransformOperation::Scale(sx, sy))
-                            } else {
-                                Ok(generic::TransformOperation::Scale(sx.clone(), sx))
-                            }
-                        },
-                        "scalex" => {
-                            let Some(sx) = NumberOrPercentage::parse(context, input)?.to_number() else {
-                                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                            };
-                            Ok(generic::TransformOperation::ScaleX(sx))
-                        },
-                        "scaley" => {
-                            let Some(sy) = NumberOrPercentage::parse(context, input)?.to_number() else {
-                                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                            };
-                            Ok(generic::TransformOperation::ScaleY(sy))
-                        },
-                        "scalez" => {
-                            let Some(sz) = NumberOrPercentage::parse(context, input)?.to_number() else {
-                                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                            };
-                            Ok(generic::TransformOperation::ScaleZ(sz))
-                        },
-                        "scale3d" => {
-                            let Some(sx) = NumberOrPercentage::parse(context, input)?.to_number() else {
-                                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                            };
-                            input.expect_comma()?;
-                            let Some(sy) = NumberOrPercentage::parse(context, input)?.to_number() else {
-                                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                            };
-                            input.expect_comma()?;
-                            let Some(sz) = NumberOrPercentage::parse(context, input)?.to_number() else {
-                                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                            };
-                            Ok(generic::TransformOperation::Scale3D(sx, sy, sz))
-                        },
-                        "rotate" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::Rotate(theta))
-                        },
-                        "rotatex" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::RotateX(theta))
-                        },
-                        "rotatey" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::RotateY(theta))
-                        },
-                        "rotatez" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::RotateZ(theta))
-                        },
-                        "rotate3d" => {
-                            let ax = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let ay = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let az = Number::parse(context, input)?;
-                            input.expect_comma()?;
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            // TODO(gw): Check that the axis can be normalized.
-                            Ok(generic::TransformOperation::Rotate3D(ax, ay, az, theta))
-                        },
-                        "skew" => {
-                            let ax = specified::Angle::parse_with_unitless(context, input)?;
-                            if input.try_parse(|input| input.expect_comma()).is_ok() {
-                                let ay = specified::Angle::parse_with_unitless(context, input)?;
-                                Ok(generic::TransformOperation::Skew(ax, ay))
-                            } else {
-                                Ok(generic::TransformOperation::Skew(ax, Zero::zero()))
-                            }
-                        },
-                        "skewx" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::SkewX(theta))
-                        },
-                        "skewy" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::SkewY(theta))
-                        },
-                        "perspective" => {
-                            let p = match input.try_parse(|input| {
-                                if matches!(allow_unitless_perspective, AllowUnitlessPerspective::Yes) {
-                                    specified::Length::parse_non_negative_quirky(context, input, AllowQuirks::Always)
-                                } else {
-                                    specified::Length::parse_non_negative(context, input)
-                                }
-                            }) {
-                                Ok(p) => generic::PerspectiveFunction::Length(p),
-                                Err(..) => {
-                                    input.expect_ident_matching("none")?;
-                                    generic::PerspectiveFunction::None
-                                }
-                            };
-                            Ok(generic::TransformOperation::Perspective(p))
-                        },
-                        _ => Err(()),
+        let operations = Space::parse(input, |input| {
+            Self::parse_operation(context, input, &allow_unitless_perspective)
+        })?;
+        Ok(generic::Transform(operations.into()))
+    }
+
+    pub(crate) fn parse_single_function(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Self, ParseError> {
+        let operation = Self::parse_operation(context, input, &AllowUnitlessPerspective::No)?;
+        Ok(generic::Transform(vec![operation].into()))
+    }
+
+    fn parse_operation(
+        context: &ParserContext,
+        input: &mut Parser,
+        allow_unitless_perspective: &AllowUnitlessPerspective,
+    ) -> Result<TransformOperation, ParseError> {
+        let function = input.expect_function()?.clone();
+        input.parse_nested_block(|input| {
+            let result = match_ignore_ascii_case! { &function,
+                "matrix" => {
+                    let a = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let b = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let c = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let d = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    // Standard matrix parsing.
+                    let e = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let f = Number::parse(context, input)?;
+                    Ok(generic::TransformOperation::Matrix(Matrix { a, b, c, d, e, f }))
+                },
+                "matrix3d" => {
+                    let m11 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m12 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m13 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m14 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m21 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m22 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m23 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m24 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m31 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m32 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m33 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m34 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    // Standard matrix3d parsing.
+                    let m41 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m42 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m43 = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let m44 = Number::parse(context, input)?;
+                    Ok(generic::TransformOperation::Matrix3D(Matrix3D {
+                        m11, m12, m13, m14,
+                        m21, m22, m23, m24,
+                        m31, m32, m33, m34,
+                        m41, m42, m43, m44,
+                    }))
+                },
+                "translate" => {
+                    let sx = specified::LengthPercentage::parse(context, input)?;
+                    if input.try_parse(|input| input.expect_comma()).is_ok() {
+                        let sy = specified::LengthPercentage::parse(context, input)?;
+                        Ok(generic::TransformOperation::Translate(sx, sy))
+                    } else {
+                        Ok(generic::TransformOperation::Translate(sx, Zero::zero()))
+                    }
+                },
+                "translatex" => {
+                    let tx = specified::LengthPercentage::parse(context, input)?;
+                    Ok(generic::TransformOperation::TranslateX(tx))
+                },
+                "translatey" => {
+                    let ty = specified::LengthPercentage::parse(context, input)?;
+                    Ok(generic::TransformOperation::TranslateY(ty))
+                },
+                "translatez" => {
+                    let tz = specified::Length::parse(context, input)?;
+                    Ok(generic::TransformOperation::TranslateZ(tz))
+                },
+                "translate3d" => {
+                    let tx = specified::LengthPercentage::parse(context, input)?;
+                    input.expect_comma()?;
+                    let ty = specified::LengthPercentage::parse(context, input)?;
+                    input.expect_comma()?;
+                    let tz = specified::Length::parse(context, input)?;
+                    Ok(generic::TransformOperation::Translate3D(tx, ty, tz))
+                },
+                // TODO(Bug 2038213) - Properly handle serialization of percentages in calcs in
+                // scale values by not eagerly converting into numbers here at parse time.
+                "scale" => {
+                    let Some(sx) = NumberOrPercentage::parse(context, input)?.to_number() else {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
                     };
-                    result.map_err(|()| {
-                        ParseError::custom(StyleParseErrorKind::UnexpectedFunction)
-                    })
-                })
-            })?
-            .into(),
-        ))
+                    if input.try_parse(|input| input.expect_comma()).is_ok() {
+                        let Some(sy) = NumberOrPercentage::parse(context, input)?.to_number() else {
+                            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                        };
+                        Ok(generic::TransformOperation::Scale(sx, sy))
+                    } else {
+                        Ok(generic::TransformOperation::Scale(sx.clone(), sx))
+                    }
+                },
+                "scalex" => {
+                    let Some(sx) = NumberOrPercentage::parse(context, input)?.to_number() else {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                    };
+                    Ok(generic::TransformOperation::ScaleX(sx))
+                },
+                "scaley" => {
+                    let Some(sy) = NumberOrPercentage::parse(context, input)?.to_number() else {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                    };
+                    Ok(generic::TransformOperation::ScaleY(sy))
+                },
+                "scalez" => {
+                    let Some(sz) = NumberOrPercentage::parse(context, input)?.to_number() else {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                    };
+                    Ok(generic::TransformOperation::ScaleZ(sz))
+                },
+                "scale3d" => {
+                    let Some(sx) = NumberOrPercentage::parse(context, input)?.to_number() else {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                    };
+                    input.expect_comma()?;
+                    let Some(sy) = NumberOrPercentage::parse(context, input)?.to_number() else {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                    };
+                    input.expect_comma()?;
+                    let Some(sz) = NumberOrPercentage::parse(context, input)?.to_number() else {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                    };
+                    Ok(generic::TransformOperation::Scale3D(sx, sy, sz))
+                },
+                "rotate" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::Rotate(theta))
+                },
+                "rotatex" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::RotateX(theta))
+                },
+                "rotatey" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::RotateY(theta))
+                },
+                "rotatez" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::RotateZ(theta))
+                },
+                "rotate3d" => {
+                    let ax = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let ay = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let az = Number::parse(context, input)?;
+                    input.expect_comma()?;
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    // TODO(gw): Check that the axis can be normalized.
+                    Ok(generic::TransformOperation::Rotate3D(ax, ay, az, theta))
+                },
+                "skew" => {
+                    let ax = specified::Angle::parse_with_unitless(context, input)?;
+                    if input.try_parse(|input| input.expect_comma()).is_ok() {
+                        let ay = specified::Angle::parse_with_unitless(context, input)?;
+                        Ok(generic::TransformOperation::Skew(ax, ay))
+                    } else {
+                        Ok(generic::TransformOperation::Skew(ax, Zero::zero()))
+                    }
+                },
+                "skewx" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::SkewX(theta))
+                },
+                "skewy" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::SkewY(theta))
+                },
+                "perspective" => {
+                    let p = match input.try_parse(|input| {
+                        if matches!(allow_unitless_perspective, AllowUnitlessPerspective::Yes) {
+                            specified::Length::parse_non_negative_quirky(context, input, AllowQuirks::Always)
+                        } else {
+                            specified::Length::parse_non_negative(context, input)
+                        }
+                    }) {
+                        Ok(p) => generic::PerspectiveFunction::Length(p),
+                        Err(..) => {
+                            input.expect_ident_matching("none")?;
+                            generic::PerspectiveFunction::None
+                        }
+                    };
+                    Ok(generic::TransformOperation::Perspective(p))
+                },
+                _ => Err(()),
+            };
+            result.map_err(|()| {
+                ParseError::custom(StyleParseErrorKind::UnexpectedFunction)
+            })
+        })
     }
 }
 
