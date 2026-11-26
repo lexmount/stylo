@@ -1092,6 +1092,8 @@ impl VariableValue {
         css: &str,
         css_first_token_type: TokenSerializationType,
         css_last_token_type: TokenSerializationType,
+        trim_leading_comments: bool,
+        trim_trailing_comments: bool,
         attr_taint: Option<&mut AttrTaint>,
     ) -> Result<(), ()> {
         /// Prevent values from getting terribly big since you can use custom
@@ -1106,6 +1108,14 @@ impl VariableValue {
         if self.css.len() + css.len() > MAX_VALUE_LENGTH_IN_BYTES {
             return Err(());
         }
+
+        let (css, css_first_token_type, css_last_token_type) = trim_substitution_comments(
+            css,
+            css_first_token_type,
+            css_last_token_type,
+            trim_leading_comments,
+            trim_trailing_comments,
+        );
 
         // This happens e.g. between two subsequent var() functions:
         // `var(--a)var(--b)`.
@@ -2036,6 +2046,73 @@ pub(crate) fn remove_and_insert_initial_value(
     }
 }
 
+// Preserve comments inside the original token sequence. At a substitution boundary, the
+// surrounding tokens can come from different values, so let push() insert any separator they need.
+fn trim_substitution_comments(
+    css: &str,
+    first: TokenSerializationType,
+    last: TokenSerializationType,
+    trim_leading: bool,
+    trim_trailing: bool,
+) -> (&str, TokenSerializationType, TokenSerializationType) {
+    let trim_leading = trim_leading && css.starts_with("/*");
+    let trim_trailing =
+        trim_trailing && last == TokenSerializationType::DelimSlash && css.ends_with("*/");
+    if !trim_leading && !trim_trailing {
+        return (css, first, last);
+    }
+
+    let mut first_token = None;
+    let mut last_token = (0, last);
+    let mut input = Parser::new(css);
+    let mut offset = 0;
+    loop {
+        let start = offset + input.position().byte_index();
+        let Ok(token) = input.next_including_whitespace_and_comments() else {
+            break;
+        };
+        if matches!(token, Token::Comment(_)) {
+            continue;
+        }
+        let token_type = token.serialization_type();
+        first_token.get_or_insert((start, token_type));
+        if !trim_trailing {
+            break;
+        }
+        let opens_block = matches!(
+            token,
+            Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock
+        );
+        let end = offset + input.position().byte_index();
+        last_token = (end, token_type);
+        if opens_block {
+            // A fragment can end inside a block at the next reference. Read the block's tokens
+            // as part of the fragment instead of having the parser skip to the closing delimiter.
+            offset = end;
+            input = Parser::new(&css[offset..]);
+        }
+    }
+
+    let Some(first_token) = first_token else {
+        // A custom property can contain only comments.
+        return (css, first, last);
+    };
+    let (start, first) = if trim_leading {
+        first_token
+    } else {
+        (0, first)
+    };
+    let (end, last) = if trim_trailing {
+        last_token
+    } else {
+        (css.len(), last)
+    };
+    (&css[start..end], first, last)
+}
+
 fn do_substitute_chunk<'a>(
     css: &'a str,
     start: usize,
@@ -2077,6 +2154,8 @@ fn do_substitute_chunk<'a>(
                 &css[cur_pos..reference.start],
                 next_token_type,
                 reference.prev_token_type,
+                /* trim_leading_comments */ cur_pos != start,
+                /* trim_trailing_comments */ true,
                 /* attr_taint */ None,
             )?;
         }
@@ -2104,6 +2183,8 @@ fn do_substitute_chunk<'a>(
             &substitution.css,
             substitution.first_token_type,
             substitution.last_token_type,
+            /* trim_leading_comments */ reference.start != start,
+            /* trim_trailing_comments */ reference.end != end,
             attr_taint
                 .as_deref_mut()
                 .filter(|_| substitution.attr_tainted),
@@ -2118,6 +2199,8 @@ fn do_substitute_chunk<'a>(
             &css[cur_pos..end],
             next_token_type,
             last_token_type,
+            /* trim_leading_comments */ true,
+            /* trim_trailing_comments */ false,
             /* attr_taint */ None,
         )?;
     }
@@ -2396,6 +2479,35 @@ mod tests {
         let input = css;
         let mut parser = Parser::new(input);
         VariableValue::parse(&mut parser, None, &url_data).unwrap()
+    }
+
+    #[test]
+    fn substitution_boundary_trimming_handles_comments_inside_blocks() {
+        use TokenSerializationType::{DelimSlash, Function, Ident, Other};
+        assert_eq!(
+            trim_substitution_comments(
+                "f(a/* keep */b/* remove */",
+                Function,
+                DelimSlash,
+                false,
+                true,
+            ),
+            ("f(a/* keep */b", Function, Ident),
+        );
+        assert_eq!(
+            trim_substitution_comments(
+                "/* remove */f('/* keep */')/* remove */",
+                DelimSlash,
+                DelimSlash,
+                true,
+                true,
+            ),
+            ("f('/* keep */')", Function, Other),
+        );
+        assert_eq!(
+            trim_substitution_comments("/* keep */", DelimSlash, DelimSlash, true, true),
+            ("/* keep */", DelimSlash, DelimSlash),
+        );
     }
 
     #[test]
