@@ -1161,7 +1161,7 @@ impl VariableValue {
         let mut references = References::default();
         let mut end_recovery = ValueEndRecovery::default();
         let start_position = input.position();
-        let (first_token_type, last_token_type) = parse_declaration_value(
+        let tokens = parse_declaration_value(
             input,
             start_position,
             namespaces,
@@ -1169,8 +1169,14 @@ impl VariableValue {
             &mut references,
             &mut end_recovery,
         )?;
+        // Trim trailing whitespace tokens without trimming whitespace inside a token, such as
+        // an escaped space at the end of an identifier. Keep whitespace before an implied closer.
+        let (end_position, last_token_type) = tokens
+            .trailing_whitespace
+            .filter(|_| end_recovery.suffix.is_empty())
+            .unwrap_or((input.position(), tokens.last));
         let mut css = input
-            .slice_from(start_position)
+            .slice(start_position..end_position)
             .trim_ascii_start()
             .to_owned();
         if end_recovery.drop_trailing_backslash {
@@ -1179,7 +1185,6 @@ impl VariableValue {
         }
         css.push_str(&end_recovery.suffix);
 
-        css.truncate(css.trim_ascii_end().len());
         css.shrink_to_fit();
         references.refs.shrink_to_fit();
 
@@ -1187,7 +1192,7 @@ impl VariableValue {
             Self {
                 css,
                 url_data: url_data.clone(),
-                first_token_type,
+                first_token_type: tokens.first,
                 last_token_type,
                 references,
                 explicitly_attr_tainted: false,
@@ -1341,6 +1346,13 @@ fn parse_attr_arguments(
     Ok((name, AttributeData { kind, namespace }))
 }
 
+struct DeclarationValueTokens {
+    first: TokenSerializationType,
+    last: TokenSerializationType,
+    /// The start of the trailing whitespace and the type of the preceding token.
+    trailing_whitespace: Option<(SourcePosition, TokenSerializationType)>,
+}
+
 /// <https://drafts.csswg.org/css-syntax-3/#typedef-declaration-value>
 fn parse_declaration_value(
     input: &mut Parser,
@@ -1349,7 +1361,7 @@ fn parse_declaration_value(
     url_data: &UrlExtraData,
     references: &mut References,
     end_recovery: &mut ValueEndRecovery,
-) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
+) -> Result<DeclarationValueTokens, ParseError> {
     input.parse_until_before(Delimiter::Bang | Delimiter::Semicolon, |input| {
         parse_declaration_value_block(
             input,
@@ -1384,10 +1396,11 @@ fn parse_declaration_value_block(
     url_data: &UrlExtraData,
     references: &mut References,
     end_recovery: &mut ValueEndRecovery,
-) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
+) -> Result<DeclarationValueTokens, ParseError> {
     let mut is_first = true;
     let mut first_token_type = TokenSerializationType::Nothing;
     let mut last_token_type = TokenSerializationType::Nothing;
+    let mut trailing_whitespace = None;
     let mut prev_reference_index: Option<usize> = None;
     loop {
         let token_start = input.position();
@@ -1398,6 +1411,11 @@ fn parse_declaration_value_block(
         let prev_token_type = last_token_type;
         let serialization_type = token.serialization_type();
         last_token_type = serialization_type;
+        if serialization_type == TokenSerializationType::WhiteSpace {
+            trailing_whitespace.get_or_insert((token_start, prev_token_type));
+        } else {
+            trailing_whitespace = None;
+        }
         if is_first {
             first_token_type = last_token_type;
             is_first = false;
@@ -1596,7 +1614,7 @@ fn parse_declaration_value_block(
                             let mut references = References::default();
                             // NOTE(emilio): Intentionally using parse_declaration_value rather than
                             // parse_declaration_value_block, since that's what parse_fallback used to do.
-                            let (first, last) = parse_declaration_value(
+                            let tokens = parse_declaration_value(
                                 input,
                                 input_start,
                                 namespaces,
@@ -1606,8 +1624,8 @@ fn parse_declaration_value_block(
                             )?;
                             fallback = Some(VariableFallback {
                                 start: fallback_start,
-                                first_token_type: first,
-                                last_token_type: last,
+                                first_token_type: tokens.first,
+                                last_token_type: tokens.last,
                                 references,
                             });
                             input_end_position = Some(input.position());
@@ -1694,7 +1712,11 @@ fn parse_declaration_value_block(
             _ => {},
         };
     }
-    Ok((first_token_type, last_token_type))
+    Ok(DeclarationValueTokens {
+        first: first_token_type,
+        last: last_token_type,
+        trailing_whitespace,
+    })
 }
 
 /// Parse <attr-type> = type( <syntax> ) | raw-string | number | <attr-unit>.
@@ -2508,6 +2530,22 @@ mod tests {
             trim_substitution_comments("/* keep */", DelimSlash, DelimSlash, true, true),
             ("/* keep */", DelimSlash, DelimSlash),
         );
+    }
+
+    #[test]
+    fn custom_property_keeps_token_types_after_whitespace_trimming() {
+        use TokenSerializationType::{DelimSlash, Ident};
+        for (source, expected, last_token_type) in [
+            ("a \t", "a", Ident),
+            ("a/* comment */ \t", "a/* comment */", DelimSlash),
+            (r"a\ ", r"a\ ", Ident),
+            (r"a\  ", r"a\ ", Ident),
+        ] {
+            let value = parse_variable_value(source);
+            assert_eq!(value.css_text(), expected);
+            assert_eq!(value.last_token_type, last_token_type);
+        }
+        assert_eq!(parse_variable_value("f(a  ").css_text(), "f(a  )");
     }
 
     #[test]
