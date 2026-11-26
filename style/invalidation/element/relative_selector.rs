@@ -914,13 +914,12 @@ where
                         return;
                     }
                     if let Some(e) = par.prev_sibling_element() {
-                        if !Self::in_search_direction(
+                        if Self::in_search_direction(
                             &e,
                             ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING,
                         ) {
-                            return;
+                            self.handle_anchor(e, invalidation.dependency, invalidation.host);
                         }
-                        self.handle_anchor(e, invalidation.dependency, invalidation.host);
                     }
                     parent = parent_for(par);
                 }
@@ -953,7 +952,9 @@ where
                             &sib,
                             ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING,
                         ) {
-                            return;
+                            // This level has no earlier anchors. An ancestor
+                            // can still have an affected sibling.
+                            break;
                         }
                         self.handle_anchor(sib, invalidation.dependency, invalidation.host);
                         sibling = sib.prev_sibling_element();
