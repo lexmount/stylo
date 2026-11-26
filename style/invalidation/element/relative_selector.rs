@@ -1314,6 +1314,7 @@ where
             DependencyInvalidationKind::FullSelector => unreachable!(),
             DependencyInvalidationKind::Normal(_) | DependencyInvalidationKind::Scope(_) => (),
             DependencyInvalidationKind::Relative(kind) => {
+                self.matching_context.current_host = host;
                 self.found_relative_selector_invalidation(element, kind, dependency);
                 return;
             },
@@ -1338,7 +1339,7 @@ where
             }
             return;
         }
-        let invalidation = Invalidation::new(dependency, None, None);
+        let invalidation = Invalidation::new(dependency, host, None);
         match dependency.normal_invalidation_kind() {
             NormalDependencyInvalidationKind::Descendants => {
                 // Descendant invalidations are simplified due to pseudo-elements not being available within the relative selector.
