@@ -163,6 +163,16 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
         matches!(self, Self::DetailsContent | Self::Picker)
     }
 
+    // ::slotted() can be followed by a tree-abiding pseudo-element.
+    // https://drafts.csswg.org/css-shadow-1/#slotted-pseudo
+    fn valid_after_slotted(&self) -> bool {
+        self.is_element_backed()
+            || matches!(
+                self,
+                Self::Before | Self::After | Self::Marker | Self::Checkmark | Self::PickerIcon
+            )
+    }
+
     fn valid_after_before_or_after(&self) -> bool {
         matches!(self, Self::Marker)
     }
