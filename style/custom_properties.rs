@@ -10,7 +10,7 @@ use crate::custom_properties_map::{CustomPropertiesMap, OwnMap};
 use crate::device::Device;
 use crate::dom::AttributeTracker;
 use crate::parser::ParserContext;
-use crate::properties::{CSSWideKeyword, PrioritaryPropertyId};
+use crate::properties::{CSSWideKeyword, PrioritaryPropertyId, PropertyDeclarationId};
 use crate::properties_and_values::{
     rule::Descriptors as PropertyDescriptors,
     syntax::Descriptor as SyntaxDescriptor,
@@ -647,7 +647,7 @@ impl ReferenceFlags {
                 self |= Self::FONT_UNITS;
             }
             if self.intersects(Self::ROOT_LH_UNITS) {
-                self.remove(Self::ROOT_FONT_UNITS);
+                self.remove(Self::ROOT_LH_UNITS);
                 self |= Self::LH_UNITS;
             }
         }
@@ -944,13 +944,15 @@ impl References {
     fn has_references(&self) -> bool {
         !self.refs.is_empty()
     }
+}
 
-    pub(crate) fn non_custom_references(&self, is_root_element: bool) -> ReferenceFlags {
+impl ReferenceFlags {
+    pub(crate) fn non_custom_references(self, is_root_element: bool) -> ReferenceFlags {
         let mut mask = ReferenceFlags::NON_ROOT_DEPENDENCIES;
         if is_root_element {
             mask |= ReferenceFlags::ROOT_DEPENDENCIES
         }
-        self.flags & mask
+        self & mask
     }
 }
 
@@ -1602,7 +1604,7 @@ pub fn resolve_cascaded_custom_property(
     stylist: &Stylist,
     context: &mut computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    lookup: CustomPropertyLookup<'_>,
+    lookup: PropertyDependencyLookup<'_>,
 ) {
     substitute_and_apply(
         name,
@@ -1622,7 +1624,7 @@ fn substitute_and_apply(
     stylist: &Stylist,
     context: &mut computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    lookup: Option<CustomPropertyLookup<'_>>,
+    lookup: Option<PropertyDependencyLookup<'_>>,
 ) {
     debug_assert_ne!(kind, SubstitutionFunctionKind::Env);
     let is_var = matches!(kind, SubstitutionFunctionKind::Var);
@@ -1718,6 +1720,18 @@ fn substitute_and_apply(
             }
             return;
         }
+    }
+
+    if let Some(lookup) = traversal.lookup
+        && !custom_property_dependencies_ready(
+            registration,
+            value,
+            &substitution.css,
+            context.is_root_element(),
+            lookup,
+        )
+    {
+        return;
     }
 
     match kind {
@@ -1857,14 +1871,52 @@ pub(crate) fn remove_and_insert_initial_value(
     }
 }
 
-/// Called before reading a variable, including lookups in a selected fallback.
-/// Return false to defer substitution until the variable's value is available.
-pub type CustomPropertyLookup<'a> = &'a mut dyn FnMut(&Name) -> bool;
+/// Called before reading a property during animation sampling. Return false to
+/// defer evaluation until the dependency has been sampled.
+pub type PropertyDependencyLookup<'a> = &'a mut dyn FnMut(PropertyDeclarationId<'_>) -> bool;
+
+/// Check registered property's non-custom dependencies after variable substitution.
+pub fn custom_property_dependencies_ready(
+    registration: &PropertyDescriptors,
+    specified: &VariableValue,
+    css: &str,
+    is_root: bool,
+    lookup: PropertyDependencyLookup<'_>,
+) -> bool {
+    use crate::properties::cascade::find_non_custom_references;
+    use crate::properties_and_values::syntax::data_type::DependentDataTypes;
+
+    if registration.is_universal() {
+        return true;
+    }
+    let supports_length = registration.syntax.as_ref().is_some_and(|syntax| {
+        syntax
+            .dependent_types()
+            .intersects(DependentDataTypes::LENGTH)
+    });
+    let flags = if supports_length && css != specified.css {
+        // Substitution can introduce units or discard them with an unused
+        // fallback. Inspect the actual resolved value.
+        VariableValue::parse(&mut Parser::new(css), None, &specified.url_data)
+            .map_or(ReferenceFlags::empty(), |value| value.references.flags)
+    } else {
+        specified.references.flags
+    };
+    let mut ready = true;
+    find_non_custom_references(registration, flags, is_root).for_each_non_custom(is_root, |id| {
+        if ready {
+            ready = lookup(PropertyDeclarationId::Longhand(
+                id.to_prioritary_id().to_longhand(),
+            ));
+        }
+    });
+    ready
+}
 
 #[derive(Default)]
 struct SubstitutionTraversal<'a> {
     seen: SmallVec<[Name; 8]>,
-    lookup: Option<CustomPropertyLookup<'a>>,
+    lookup: Option<PropertyDependencyLookup<'a>>,
     deferred: bool,
 }
 
@@ -1984,7 +2036,7 @@ fn substitute_one_reference<'a>(
         SubstitutionFunctionKind::Var => {
             let name = reference.name.to_resolved_var_name(computed_context);
             if let (Some(name), Some(lookup)) = (name.as_ref(), traversal.lookup.as_mut()) {
-                if !lookup(name) {
+                if !lookup(PropertyDeclarationId::Custom(name)) {
                     traversal.deferred = true;
                     return Err(());
                 }
@@ -2199,7 +2251,7 @@ pub fn substitute<'a>(
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
 ) -> Result<SubstitutionResult<'a>, ()> {
-    substitute_with_custom_property_lookup(
+    substitute_with_property_lookup(
         variable_value,
         substitution_functions,
         stylist,
@@ -2211,13 +2263,13 @@ pub fn substitute<'a>(
 
 /// Substitute against a map whose animated custom properties may still be
 /// pending. The caller can sample a deferred property and retry with its value.
-pub fn substitute_with_custom_property_lookup<'a>(
+pub fn substitute_with_property_lookup<'a>(
     variable_value: &'a VariableValue,
     substitution_functions: &'a ComputedSubstitutionFunctions,
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    lookup: Option<CustomPropertyLookup<'_>>,
+    lookup: Option<PropertyDependencyLookup<'_>>,
 ) -> Result<SubstitutionResult<'a>, ()> {
     debug_assert!(variable_value.has_references());
     let mut attr_taint = AttrTaint::default();
@@ -2260,6 +2312,7 @@ mod tests {
         ));
         assert!(value
             .references
+            .flags
             .non_custom_references(false)
             .intersects(ReferenceFlags::FONT_UNITS));
     }
