@@ -22,7 +22,9 @@ pub mod generated {
 }
 
 use crate::applicable_declarations::RevertKind;
-use crate::custom_properties::{self, ComputedSubstitutionFunctions, SubstitutionResult};
+use crate::custom_properties::{
+    self, ComputedSubstitutionFunctions, PropertyDependencyLookup, SubstitutionResult,
+};
 use crate::derives::*;
 use crate::dom::AttributeTracker;
 #[cfg(feature = "gecko")]
@@ -1049,7 +1051,7 @@ impl OwnedPropertyDeclarationId {
 
 /// An identifier for a given property declaration, which can be either a
 /// longhand or a custom property.
-#[derive(Clone, Copy, Debug, PartialEq, MallocSizeOf)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, MallocSizeOf)]
 pub enum PropertyDeclarationId<'a> {
     /// A longhand.
     Longhand(LonghandId),
@@ -1585,6 +1587,7 @@ impl UnparsedValue {
         computed_context: &computed::Context,
         shorthand_cache: &'cache mut ShorthandsWithPropertyReferencesCache,
         attribute_tracker: &mut AttributeTracker,
+        lookup: Option<PropertyDependencyLookup<'_>>,
     ) -> Cow<'cache, PropertyDeclaration> {
         let invalid_at_computed_value_time = || {
             let keyword = if longhand_id.inherited() {
@@ -1614,16 +1617,18 @@ impl UnparsedValue {
             }
         }
 
-        let SubstitutionResult { css, attr_taint } = match custom_properties::substitute(
-            &self.variable_value,
-            substitution_functions,
-            stylist,
-            computed_context,
-            attribute_tracker,
-        ) {
-            Ok(css) => css,
-            Err(..) => return invalid_at_computed_value_time(),
-        };
+        let SubstitutionResult { css, attr_taint } =
+            match custom_properties::substitute_with_property_lookup(
+                &self.variable_value,
+                substitution_functions,
+                stylist,
+                computed_context,
+                attribute_tracker,
+                lookup,
+            ) {
+                Ok(css) => css,
+                Err(..) => return invalid_at_computed_value_time(),
+            };
 
         // As of this writing, only the base URL is used for property
         // values.

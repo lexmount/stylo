@@ -12,7 +12,8 @@ use crate::custom_properties::{
     get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time,
     remove_and_insert_initial_value, substitute_references_if_needed_and_apply,
     ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
-    ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
+    PropertyDependencyLookup, ReferenceFlags, References, SingleNonCustomReference,
+    SubstitutionFunctionKind, VariableValue,
 };
 use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement};
 #[cfg(feature = "gecko")]
@@ -49,52 +50,86 @@ use std::borrow::Cow;
 use std::cmp;
 use std::collections::hash_map::Entry;
 
-/// Collects the winning custom property declarations that still need substitution.
-///
-/// Animation sampling can resolve these declarations against the animated
-/// variable values, using the same cascade priority and revert rules as a
-/// regular style resolution. Inherited values are already computed on the
-/// parent and are left out.
-pub fn custom_properties_with_references(
-    context: &mut computed::Context,
-    base: &ComputedValues,
-    guards: &StylesheetGuards,
-) -> PrecomputedHashMap<Name, Arc<VariableValue>> {
-    let stylist = context.builder.stylist.expect("animation stylist");
-    let original = std::mem::take(&mut context.builder.substitution_functions);
-    let flags = context.builder.flags();
-    let mut cascade = Cascade::new_for_custom_properties_only(stylist);
-    cascade.init_custom_properties(context);
-    for (declaration, priority) in
-        DeclarationIterator::new(base.rules(), guards, base.pseudo().as_ref())
-    {
-        if let PropertyDeclaration::Custom(declaration) = declaration {
-            cascade.cascade_custom_property(context, declaration, priority);
-        }
-    }
-    let references = cascade
-        .seen
-        .custom
-        .var
-        .iter()
-        .filter_map(|(&name, &unresolved)| {
-            if !unresolved {
-                return None;
+/// The cascade inputs whose values can depend on an animated property.
+pub struct AnimationDependencyDeclarations<'a> {
+    /// Winning local custom declarations which still need substitution or unit resolution.
+    pub custom: PrecomputedHashMap<Name, Arc<VariableValue>>,
+    prioritary: Declarations<'a>,
+}
+
+impl<'a> AnimationDependencyDeclarations<'a> {
+    /// Collect the element's custom properties and declarations for priority properties.
+    /// Keep the normal cascade's priority, revert and inheritance rules.
+    pub fn new(
+        context: &mut computed::Context,
+        base: &'a ComputedValues,
+        guards: &'a StylesheetGuards<'a>,
+    ) -> Self {
+        let stylist = context.builder.stylist.expect("animation stylist");
+        let original = std::mem::take(&mut context.builder.substitution_functions);
+        let flags = context.builder.flags();
+        let mut cascade = Cascade::new_for_custom_properties_only(stylist);
+        cascade.init_custom_properties(context);
+        let mut prioritary = Declarations::default();
+        for (declaration, priority) in
+            DeclarationIterator::new(base.rules(), guards, base.pseudo().as_ref())
+        {
+            if let PropertyDeclaration::Custom(declaration) = declaration {
+                cascade.cascade_custom_property(context, declaration, priority);
+            } else if let Some(id) = declaration.id().as_longhand()
+                && PrioritaryPropertyId::from_longhand(id).is_some()
+            {
+                prioritary.note_declaration(declaration, priority, id);
             }
-            let registration = stylist.get_custom_property_registration(name);
-            let value = context
-                .builder
-                .substitution_functions
-                .get_var(registration, name)?;
-            let value = value
-                .as_universal()
-                .filter(|value| value.has_references())?;
-            Some((name.clone(), value.clone()))
-        })
-        .collect();
-    context.builder.substitution_functions = original;
-    context.builder.flags.set(flags);
-    references
+        }
+        let custom = cascade
+            .seen
+            .custom
+            .var
+            .iter()
+            .filter_map(|(&name, &unresolved)| {
+                if !unresolved {
+                    return None;
+                }
+                let registration = stylist.get_custom_property_registration(name);
+                let value = context
+                    .builder
+                    .substitution_functions
+                    .get_var(registration, name)?;
+                Some((name.clone(), value.as_universal()?.clone()))
+            })
+            .collect();
+        context.builder.substitution_functions = original;
+        context.builder.flags.set(flags);
+        Self { custom, prioritary }
+    }
+
+    /// Whether the property has a declaration that may need re-cascading.
+    pub fn has_prioritary(&self, id: PrioritaryPropertyId) -> bool {
+        self.prioritary.prioritary_positions[id as usize].most_important != DeclarationIndex::MAX
+    }
+
+    /// Apply a property whose prioritary dependencies are available. A variable
+    /// lookup can defer the cascade without applying a partial value.
+    pub fn apply_prioritary(
+        &self,
+        id: PrioritaryPropertyId,
+        context: &mut computed::Context,
+        attributes: &mut AttributeTracker,
+        lookup: PropertyDependencyLookup<'_>,
+    ) {
+        let stylist = context.builder.stylist.expect("animation stylist");
+        let ignore_colors = context.builder.device.forced_colors().is_active();
+        let mut cascade = Cascade::new(FirstLineReparenting::No, stylist, ignore_colors);
+        cascade.apply_one_prioritary_property(
+            context,
+            &self.prioritary,
+            &mut Default::default(),
+            id,
+            attributes,
+            Some(lookup),
+        );
+    }
 }
 
 /// Whether we're resolving a style with the purposes of reparenting for ::first-line.
@@ -770,9 +805,9 @@ struct SeenSet<'a> {
 }
 
 /// Only registered (typed) properties emit a non-custom edge, from their own value.
-fn find_non_custom_references(
+pub(crate) fn find_non_custom_references(
     registration: &PropertyDescriptors,
-    value: &VariableValue,
+    flags: ReferenceFlags,
     is_root_element: bool,
 ) -> ReferenceFlags {
     use crate::properties_and_values::syntax::data_type::DependentDataTypes;
@@ -784,7 +819,7 @@ fn find_non_custom_references(
     let dependent_types = syntax.dependent_types();
     let may_reference_length = dependent_types.intersects(DependentDataTypes::LENGTH);
     if may_reference_length {
-        result |= value.references.non_custom_references(is_root_element);
+        result |= flags.non_custom_references(is_root_element);
     }
     if dependent_types.intersects(DependentDataTypes::COLOR) {
         // The value depends on the used color-scheme (e.g. a `<color>` property referencing
@@ -908,6 +943,7 @@ impl<'a> Cascade<'a> {
         shorthand_cache: &'cache mut ShorthandsWithPropertyReferencesCache,
         declaration: &'decl PropertyDeclaration,
         attribute_tracker: &mut AttributeTracker,
+        lookup: Option<PropertyDependencyLookup<'_>>,
     ) -> Cow<'decl, PropertyDeclaration>
     where
         'cache: 'decl,
@@ -943,6 +979,7 @@ impl<'a> Cascade<'a> {
             context,
             shorthand_cache,
             attribute_tracker,
+            lookup,
         )
     }
 
@@ -953,6 +990,7 @@ impl<'a> Cascade<'a> {
         cache: &mut ShorthandsWithPropertyReferencesCache,
         id: PrioritaryPropertyId,
         attr_provider: &mut AttributeTracker,
+        mut lookup: Option<PropertyDependencyLookup<'_>>,
     ) {
         let mut index = decls.prioritary_positions[id as usize].most_important;
         if index == DeclarationIndex::MAX {
@@ -966,14 +1004,19 @@ impl<'a> Cascade<'a> {
         );
         loop {
             let decl = decls.longhand_declarations[index as usize];
-            self.apply_one_longhand(
+            if !self.apply_one_longhand(
                 context,
                 longhand_id,
                 decl.decl,
                 decl.priority,
                 cache,
                 attr_provider,
-            );
+                lookup
+                    .as_mut()
+                    .map(|lookup| &mut **lookup as PropertyDependencyLookup<'_>),
+            ) {
+                return;
+            }
             if self.seen.longhands.contains(longhand_id) {
                 // Found it!
                 self.did_apply_prioritary_property(context, id);
@@ -1097,6 +1140,7 @@ impl<'a> Cascade<'a> {
                 declaration.priority,
                 shorthand_cache,
                 attribute_tracker,
+                None,
             );
         }
         if !self.declarations_to_apply_unless_overridden.is_empty() {
@@ -1139,14 +1183,15 @@ impl<'a> Cascade<'a> {
         priority: CascadePriority,
         cache: &mut ShorthandsWithPropertyReferencesCache,
         attribute_tracker: &mut AttributeTracker,
-    ) {
+        mut lookup: Option<PropertyDependencyLookup<'_>>,
+    ) -> bool {
         debug_assert!(!longhand_id.is_logical());
         if self.seen.longhands.contains(longhand_id) {
-            return;
+            return true;
         }
 
         if !(priority.flags() - context.included_cascade_flags).is_empty() {
-            return;
+            return true;
         }
 
         if self.reverted.longhands_set.contains(longhand_id) {
@@ -1154,13 +1199,32 @@ impl<'a> Cascade<'a> {
                 self.reverted.longhands.get(&longhand_id)
             {
                 if !reverted_priority.allows_when_reverted(&priority, revert_kind) {
-                    return;
+                    return true;
                 }
             }
         }
 
-        let mut declaration =
-            self.substitute_variables_if_needed(context, cache, declaration, attribute_tracker);
+        let mut ready = true;
+        let sampling = lookup.is_some();
+        let mut lookup = |id: PropertyDeclarationId<'_>| {
+            ready = lookup.as_mut().is_none_or(|lookup| lookup(id));
+            ready
+        };
+        let lookup = if sampling {
+            Some(&mut lookup as PropertyDependencyLookup<'_>)
+        } else {
+            None
+        };
+        let mut declaration = self.substitute_variables_if_needed(
+            context,
+            cache,
+            declaration,
+            attribute_tracker,
+            lookup,
+        );
+        if !ready {
+            return false;
+        }
 
         // When document colors are disabled, do special handling of
         // properties that are marked as ignored in that mode.
@@ -1184,7 +1248,7 @@ impl<'a> Cascade<'a> {
                     self.reverted
                         .longhands
                         .insert(longhand_id, (priority, revert_kind));
-                    return;
+                    return true;
                 }
 
                 let inherited = longhand_id.inherited();
@@ -1212,7 +1276,9 @@ impl<'a> Cascade<'a> {
             self.author_specified.insert(longhand_id);
         }
 
-        if !can_skip_apply {
+        // A derived animation style may still contain the old value even
+        // when the cascade's new winner computes to inherit or initial.
+        if sampling || !can_skip_apply {
             // Set context.scope to this declaration's cascade level so that
             // tree-scoped properties (anchor-name, position-anchor, anchor-scope)
             // get the correct scope when converted to computed values.
@@ -1222,6 +1288,7 @@ impl<'a> Cascade<'a> {
             unsafe { self.do_apply_declaration(context, longhand_id, &declaration) }
             context.scope = old_scope;
         }
+        true
     }
 
     #[inline]
@@ -1764,7 +1831,7 @@ impl<'a> Cascade<'a> {
                 self.ensure_prioritary_property(context, decls, cache, attribute_tracker, dep);
             }
         }
-        self.apply_one_prioritary_property(context, decls, cache, id, attribute_tracker);
+        self.apply_one_prioritary_property(context, decls, cache, id, attribute_tracker, None);
     }
 
     /// Cascade a given custom property declaration.
@@ -1811,7 +1878,7 @@ impl<'a> Cascade<'a> {
                     .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR)
                     || !find_non_custom_references(
                         registration,
-                        unparsed_value,
+                        unparsed_value.references.flags,
                         context.is_root_element(),
                     )
                     .is_empty()
@@ -2521,7 +2588,8 @@ fn substitute_all(
                     )
                 };
                 let is_root = context.computed_context.is_root_element();
-                value_non_custom_refs = find_non_custom_references(registration, value, is_root);
+                value_non_custom_refs =
+                    find_non_custom_references(registration, value.references.flags, is_root);
                 registered = !registration.is_universal();
                 let has_dependency = value
                     .references
