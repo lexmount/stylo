@@ -10,6 +10,7 @@ use crate::typed_om::{
     RotateComponent, ScaleComponent, SkewComponent, ToTyped, TransformComponent,
     TranslateComponent, TypedValue,
 };
+use crate::values::animated::{Animate, Procedure};
 use crate::values::computed::length::Length as ComputedLength;
 use crate::values::computed::length::LengthPercentage as ComputedLengthPercentage;
 use crate::values::computed::transform::Matrix3D as ComputedMatrix3D;
@@ -786,12 +787,22 @@ where
             ),
             Matrix3D(ref m) => m.clone().try_into()?,
             Matrix(ref m) => m.clone().try_into()?,
-            InterpolateMatrix { .. } | AccumulateMatrix { .. } => {
-                // TODO: Convert InterpolateMatrix/AccumulateMatrix into a valid Transform3D by
-                // the reference box and do interpolation on these two Transform3D matrices.
-                // Both Gecko and Servo don't support this for computing distance, and Servo
-                // doesn't support animations on InterpolateMatrix/AccumulateMatrix, so
-                // return an identity matrix.
+            InterpolateMatrix { ref from_list, ref to_list, progress } => {
+                if reference_box.is_some() {
+                    let (from, _) = from_list.to_transform_3d_matrix(reference_box)?;
+                    let (to, _) = to_list.to_transform_3d_matrix(reference_box)?;
+                    let from = ComputedMatrix3D::from(from);
+                    let to = ComputedMatrix3D::from(to);
+                    let progress = f64::from(progress.0);
+                    from.animate(&to, Procedure::Interpolate { progress })
+                        .unwrap_or(if progress < 0.5 { from } else { to })
+                        .try_into()?
+                } else {
+                    // Distance calculations do not supply a reference box.
+                    Transform3D::identity()
+                }
+            },
+            AccumulateMatrix { .. } => {
                 // Note: DOMMatrix doesn't go into this arm.
                 Transform3D::identity()
             },
