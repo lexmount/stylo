@@ -50,6 +50,55 @@ use std::borrow::Cow;
 use std::cmp;
 use std::collections::hash_map::Entry;
 
+/// Apply a computed animation sample for subsequent property resolution.
+/// Returns whether the final style needs a cascade from the original rules.
+/// That cascade restores authored values before running the style adjuster.
+#[cfg(feature = "moli")]
+pub fn apply_animation_declaration(
+    declaration: &PropertyDeclaration,
+    context: &mut computed::Context,
+) -> bool {
+    let Some(longhand) = declaration.id().as_longhand() else {
+        return false;
+    };
+    debug_assert!(
+        declaration.get_css_wide_keyword().is_none()
+            && !matches!(declaration, PropertyDeclaration::WithVariables(_))
+    );
+    let was_transparent =
+        longhand == LonghandId::Opacity && context.builder.get_effects().clone_opacity() == 0.0;
+    // SAFETY: the declaration has been computed and selects its own cascade function.
+    unsafe { CASCADE_PROPERTY[longhand as usize](declaration, context) };
+    if let Some(id) = PrioritaryPropertyId::from_longhand(longhand) {
+        update_prioritary_context(context, id);
+    }
+    match longhand {
+        // These samples leave the adjusted style intact. Opacity needs the
+        // adjuster when a sample crosses its zero-opacity subtree boundary.
+        LonghandId::Rotate | LonghandId::Scale | LonghandId::Transform | LonghandId::Translate => {
+            false
+        },
+        LonghandId::Opacity => {
+            was_transparent != (context.builder.get_effects().clone_opacity() == 0.0)
+        },
+        _ => true,
+    }
+}
+
+fn update_prioritary_context(context: &mut computed::Context, id: PrioritaryPropertyId) {
+    use crate::properties::PrioritaryPropertyId::*;
+    match id {
+        WritingMode | Direction | TextOrientation => {
+            context.builder.writing_mode =
+                crate::logical_geometry::WritingMode::new(context.builder.get_inherited_box());
+        },
+        ColorScheme => {
+            context.builder.color_scheme = context.builder.get_inherited_ui().color_scheme_bits();
+        },
+        _ => {},
+    }
+}
+
 /// The cascade inputs whose values can depend on an animated property.
 pub struct AnimationDependencyDeclarations<'a> {
     /// Winning local custom declarations which still need substitution or unit resolution.
@@ -1053,9 +1102,8 @@ impl<'a> Cascade<'a> {
                         .insert(RuleCascadeFlags::APPEARANCE_BASE);
                 }
             },
-            WritingMode | Direction | TextOrientation => {
-                context.builder.writing_mode =
-                    crate::logical_geometry::WritingMode::new(context.builder.get_inherited_box());
+            WritingMode | Direction | TextOrientation | ColorScheme => {
+                update_prioritary_context(context, id);
             },
             Zoom => {
                 context.builder.recompute_effective_zooms();
@@ -1098,10 +1146,6 @@ impl<'a> Cascade<'a> {
             MozMinFontSizeRatio => {
                 #[cfg(feature = "gecko")]
                 self.constrain_font_size_if_needed(&mut context.builder);
-            },
-            ColorScheme => {
-                context.builder.color_scheme =
-                    context.builder.get_inherited_ui().color_scheme_bits();
             },
             MozDefaultAppearance | MathDepth | FontWeight | FontWidth | FontStyle
             | FontSizeAdjust | ForcedColorAdjust | LineHeight => {},
