@@ -1610,7 +1610,7 @@ pub fn substitute_references_if_needed_and_apply(
         stylist,
         context,
         attribute_tracker,
-        &mut SmallVec::new(),
+        &mut SubstitutionTraversal::default(),
         None,
     );
 
@@ -1816,6 +1816,17 @@ pub(crate) fn remove_and_insert_initial_value(
     }
 }
 
+/// Called before reading a variable, including lookups in a selected fallback.
+/// Return false to defer substitution until the variable's value is available.
+pub type CustomPropertyLookup<'a> = &'a mut dyn FnMut(&Name) -> bool;
+
+#[derive(Default)]
+struct SubstitutionTraversal<'a> {
+    seen: SmallVec<[Name; 8]>,
+    lookup: Option<CustomPropertyLookup<'a>>,
+    deferred: bool,
+}
+
 fn do_substitute_chunk<'a>(
     css: &'a str,
     start: usize,
@@ -1828,7 +1839,7 @@ fn do_substitute_chunk<'a>(
     computed_context: &computed::Context,
     references: &'a [SubstitutionFunctionReference],
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[Name; 8]>,
+    traversal: &mut SubstitutionTraversal,
     mut attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     if start == end {
@@ -1869,7 +1880,7 @@ fn do_substitute_chunk<'a>(
             stylist,
             computed_context,
             attribute_tracker,
-            seen,
+            traversal,
         )?;
 
         // Optimize the property: var(--...) case to avoid allocating at all.
@@ -1918,7 +1929,7 @@ fn substitute_one_reference<'a>(
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[Name; 8]>,
+    traversal: &mut SubstitutionTraversal,
 ) -> Result<Substitution<'a>, ()> {
     let simple_attr_subst = |s: &str| {
         Some(Substitution::new(
@@ -1929,10 +1940,15 @@ fn substitute_one_reference<'a>(
         ))
     };
     let substitution: Option<_> = match reference.substitution_kind {
-        SubstitutionFunctionKind::Var => reference
-            .name
-            .to_resolved_var_name(computed_context)
-            .and_then(|name| {
+        SubstitutionFunctionKind::Var => {
+            let name = reference.name.to_resolved_var_name(computed_context);
+            if let (Some(name), Some(lookup)) = (name.as_ref(), traversal.lookup.as_mut()) {
+                if !lookup(name) {
+                    traversal.deferred = true;
+                    return Err(());
+                }
+            }
+            name.and_then(|name| {
                 let registration = stylist.get_custom_property_registration(&name);
                 match substitution_functions.get_var(registration, &name) {
                     None => None,
@@ -1942,20 +1958,20 @@ fn substitute_one_reference<'a>(
                     // fall through to this reference's fallback rather than aborting substitution.
                     Some(v) => match v.as_universal() {
                         Some(u) if u.has_references() => {
-                            if seen.contains(&name) {
+                            if traversal.seen.contains(&name) {
                                 None
                             } else {
-                                seen.push(name.clone());
+                                traversal.seen.push(name.clone());
                                 let result = substitute_internal(
                                     u,
                                     substitution_functions,
                                     stylist,
                                     computed_context,
                                     attribute_tracker,
-                                    seen,
+                                    traversal,
                                     /* attr_taint */ None,
                                 );
-                                seen.pop();
+                                traversal.seen.pop();
                                 match result {
                                     Ok(mut substitution) => {
                                         substitution.attr_tainted |= v.attr_tainted;
@@ -1971,7 +1987,8 @@ fn substitute_one_reference<'a>(
                         )),
                     },
                 }
-            }),
+            })
+        },
         SubstitutionFunctionKind::Env => {
             let Some(name) = reference.name.as_static_name() else {
                 return Err(());
@@ -2082,6 +2099,9 @@ fn substitute_one_reference<'a>(
         return Ok(s);
     }
 
+    if traversal.deferred {
+        return Err(());
+    }
     let Some(ref fallback) = reference.fallback else {
         return Err(());
     };
@@ -2098,7 +2118,7 @@ fn substitute_one_reference<'a>(
         computed_context,
         &fallback.references.refs,
         attribute_tracker,
-        seen,
+        traversal,
         /* attr_taint */ None,
     )
 }
@@ -2110,7 +2130,7 @@ fn substitute_internal<'a>(
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[Name; 8]>,
+    traversal: &mut SubstitutionTraversal,
     attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     do_substitute_chunk(
@@ -2125,7 +2145,7 @@ fn substitute_internal<'a>(
         computed_context,
         &variable_value.references.refs,
         attribute_tracker,
-        seen,
+        traversal,
         attr_taint,
     )
 }
@@ -2138,6 +2158,26 @@ pub fn substitute<'a>(
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
 ) -> Result<SubstitutionResult<'a>, ()> {
+    substitute_with_custom_property_lookup(
+        variable_value,
+        substitution_functions,
+        stylist,
+        computed_context,
+        attribute_tracker,
+        None,
+    )
+}
+
+/// Substitute against a map whose animated custom properties may still be
+/// pending. The caller can sample a deferred property and retry with its value.
+pub fn substitute_with_custom_property_lookup<'a>(
+    variable_value: &'a VariableValue,
+    substitution_functions: &'a ComputedSubstitutionFunctions,
+    stylist: &Stylist,
+    computed_context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    lookup: Option<CustomPropertyLookup<'_>>,
+) -> Result<SubstitutionResult<'a>, ()> {
     debug_assert!(variable_value.has_references());
     let mut attr_taint = AttrTaint::default();
     let v = substitute_internal(
@@ -2146,7 +2186,10 @@ pub fn substitute<'a>(
         stylist,
         computed_context,
         attribute_tracker,
-        &mut SmallVec::new(),
+        &mut SubstitutionTraversal {
+            lookup,
+            ..Default::default()
+        },
         Some(&mut attr_taint),
     )?;
     Ok(SubstitutionResult {
@@ -2174,12 +2217,10 @@ mod tests {
             value.references.refs[0].name,
             SubstitutionFunctionName::DynamicIdent(_)
         ));
-        assert!(
-            value
-                .references
-                .non_custom_references(false)
-                .intersects(ReferenceFlags::FONT_UNITS)
-        );
+        assert!(value
+            .references
+            .non_custom_references(false)
+            .intersects(ReferenceFlags::FONT_UNITS));
     }
 
     #[test]
