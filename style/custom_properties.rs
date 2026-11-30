@@ -19,8 +19,8 @@ use crate::properties_and_values::{
         SpecifiedIdentFunction, SpecifiedValue as SpecifiedRegisteredValue,
     },
 };
-use crate::stylesheets::UrlExtraData;
 use crate::stylesheets::container_rule::AttrReferenceSet;
+use crate::stylesheets::UrlExtraData;
 use crate::stylesheets::{CssRuleType, Origin};
 use crate::stylist::Stylist;
 use crate::typed_om::{
@@ -29,7 +29,7 @@ use crate::typed_om::{
 use crate::values::computed;
 use crate::values::generics::calc::SortKey as AttrUnit;
 use crate::values::specified::{NoCalcLength, ParsedNamespace};
-use crate::{Atom, LocalName, Namespace, Prefix, derives::*};
+use crate::{derives::*, Atom, LocalName, Namespace, Prefix};
 use cssparser::{CowRcStr, Delimiter, Parser, SourcePosition, Token, TokenSerializationType};
 use rustc_hash::FxHashMap;
 use selectors::matching::QuirksMode;
@@ -1590,6 +1590,40 @@ pub fn substitute_references_if_needed_and_apply(
     context: &mut computed::Context,
     attribute_tracker: &mut AttributeTracker,
 ) {
+    substitute_and_apply(name, kind, value, stylist, context, attribute_tracker, None);
+}
+
+/// Resolves a cascaded custom property during animation sampling. If
+/// substitution encounters a pending dependency, leave the value untouched so
+/// the caller can sample the dependency and retry.
+pub fn resolve_cascaded_custom_property(
+    name: &Name,
+    value: &Arc<VariableValue>,
+    stylist: &Stylist,
+    context: &mut computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    lookup: CustomPropertyLookup<'_>,
+) {
+    substitute_and_apply(
+        name,
+        SubstitutionFunctionKind::Var,
+        value,
+        stylist,
+        context,
+        attribute_tracker,
+        Some(lookup),
+    );
+}
+
+fn substitute_and_apply(
+    name: &Name,
+    kind: SubstitutionFunctionKind,
+    value: &Arc<VariableValue>,
+    stylist: &Stylist,
+    context: &mut computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    lookup: Option<CustomPropertyLookup<'_>>,
+) {
     debug_assert_ne!(kind, SubstitutionFunctionKind::Env);
     let is_var = matches!(kind, SubstitutionFunctionKind::Var);
     let registration = stylist.get_custom_property_registration(name);
@@ -1604,16 +1638,23 @@ pub fn substitute_references_if_needed_and_apply(
     }
 
     let url_data = &value.url_data;
+    let mut traversal = SubstitutionTraversal {
+        lookup,
+        ..Default::default()
+    };
     let substitution = substitute_internal(
         value,
         &context.builder.substitution_functions,
         stylist,
         context,
         attribute_tracker,
-        &mut SubstitutionTraversal::default(),
+        &mut traversal,
         None,
     );
 
+    if traversal.deferred {
+        return;
+    }
     let Ok(substitution) = substitution else {
         if is_var {
             handle_invalid_at_computed_value_time(name, registration, context);

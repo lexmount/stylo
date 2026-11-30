@@ -49,6 +49,54 @@ use std::borrow::Cow;
 use std::cmp;
 use std::collections::hash_map::Entry;
 
+/// Collects the winning custom property declarations that still need substitution.
+///
+/// Animation sampling can resolve these declarations against the animated
+/// variable values, using the same cascade priority and revert rules as a
+/// regular style resolution. Inherited values are already computed on the
+/// parent and are left out.
+pub fn custom_properties_with_references(
+    context: &mut computed::Context,
+    base: &ComputedValues,
+    guards: &StylesheetGuards,
+) -> PrecomputedHashMap<Name, Arc<VariableValue>> {
+    let stylist = context.builder.stylist.expect("animation stylist");
+    let original = std::mem::take(&mut context.builder.substitution_functions);
+    let flags = context.builder.flags();
+    let mut cascade = Cascade::new_for_custom_properties_only(stylist);
+    cascade.init_custom_properties(context);
+    for (declaration, priority) in
+        DeclarationIterator::new(base.rules(), guards, base.pseudo().as_ref())
+    {
+        if let PropertyDeclaration::Custom(declaration) = declaration {
+            cascade.cascade_custom_property(context, declaration, priority);
+        }
+    }
+    let references = cascade
+        .seen
+        .custom
+        .var
+        .iter()
+        .filter_map(|(&name, &unresolved)| {
+            if !unresolved {
+                return None;
+            }
+            let registration = stylist.get_custom_property_registration(name);
+            let value = context
+                .builder
+                .substitution_functions
+                .get_var(registration, name)?;
+            let value = value
+                .as_universal()
+                .filter(|value| value.has_references())?;
+            Some((name.clone(), value.clone()))
+        })
+        .collect();
+    context.builder.substitution_functions = original;
+    context.builder.flags.set(flags);
+    references
+}
+
 /// Whether we're resolving a style with the purposes of reparenting for ::first-line.
 #[derive(Copy, Clone)]
 #[allow(missing_docs)]
