@@ -210,6 +210,7 @@ pub enum FirstLineReparenting<'a> {
 ///
 pub fn cascade<E>(
     stylist: &Stylist,
+    device: &crate::device::Device,
     pseudo: Option<&PseudoElement>,
     rule_node: &StrongRuleNode,
     guards: &StylesheetGuards,
@@ -237,7 +238,10 @@ where
         layout_parent_style,
         first_line_reparenting,
         try_tactic,
-        CascadeMode::Unvisited { visited_rules },
+        CascadeMode::Unvisited {
+            visited_rules,
+            device,
+        },
         cascade_input_flags,
         included_cascade_flags,
         rule_cache,
@@ -373,6 +377,8 @@ pub enum CascadeMode<'a, 'b> {
     Unvisited {
         /// The visited rules that should match the visited style.
         visited_rules: Option<&'a StrongRuleNode>,
+        /// The device supplying computed-value inputs for this cascade.
+        device: &'a crate::device::Device,
     },
     /// We're cascading for visited styles.
     Visited {
@@ -437,7 +443,12 @@ where
     I: Iterator<Item = (&'decls PropertyDeclaration, CascadePriority)>,
 {
     debug_assert!(layout_parent_style.is_none() || parent_style.is_some());
-    let device = stylist.device();
+    let device = match cascade_mode {
+        CascadeMode::Unvisited { device, .. } => device,
+        CascadeMode::Visited {
+            unvisited_context, ..
+        } => unvisited_context.device(),
+    };
     let inherited_style = parent_style.unwrap_or(device.default_computed_values());
     let is_root_element = pseudo.is_none() && element.is_some_and(|e| e.is_root());
     let container_size_query =
@@ -551,7 +562,7 @@ where
 
     context.builder.clear_modified_reset();
 
-    if let CascadeMode::Unvisited { visited_rules } = cascade_mode {
+    if let CascadeMode::Unvisited { visited_rules, .. } = cascade_mode {
         if let Some(visited_rules) = visited_rules {
             cascade.compute_visited_style_if_needed(
                 &mut context,
