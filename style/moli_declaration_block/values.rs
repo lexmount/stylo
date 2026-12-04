@@ -14,6 +14,7 @@ pub enum StyleMapValue {
     Typed(TypedValue),
     SpecifiedCalculation(NumericValue),
     SpecifiedUnit(SpecifiedUnit),
+    TransformComponent(Box<crate::typed_om::TransformComponent>),
     Opaque(String),
 }
 
