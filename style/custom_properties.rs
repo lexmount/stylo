@@ -1092,6 +1092,8 @@ impl VariableValue {
         css: &str,
         css_first_token_type: TokenSerializationType,
         css_last_token_type: TokenSerializationType,
+        trim_leading_comments: bool,
+        trim_trailing_comments: bool,
         attr_taint: Option<&mut AttrTaint>,
     ) -> Result<(), ()> {
         /// Prevent values from getting terribly big since you can use custom
@@ -1106,6 +1108,14 @@ impl VariableValue {
         if self.css.len() + css.len() > MAX_VALUE_LENGTH_IN_BYTES {
             return Err(());
         }
+
+        let (css, css_first_token_type, css_last_token_type) = trim_substitution_comments(
+            css,
+            css_first_token_type,
+            css_last_token_type,
+            trim_leading_comments,
+            trim_trailing_comments,
+        );
 
         // This happens e.g. between two subsequent var() functions:
         // `var(--a)var(--b)`.
@@ -1151,7 +1161,7 @@ impl VariableValue {
         let mut references = References::default();
         let mut end_recovery = ValueEndRecovery::default();
         let start_position = input.position();
-        let (first_token_type, last_token_type) = parse_declaration_value(
+        let tokens = parse_declaration_value(
             input,
             start_position,
             namespaces,
@@ -1159,8 +1169,14 @@ impl VariableValue {
             &mut references,
             &mut end_recovery,
         )?;
+        // Trim trailing whitespace tokens without trimming whitespace inside a token, such as
+        // an escaped space at the end of an identifier. Keep whitespace before an implied closer.
+        let (end_position, last_token_type) = tokens
+            .trailing_whitespace
+            .filter(|_| end_recovery.suffix.is_empty())
+            .unwrap_or((input.position(), tokens.last));
         let mut css = input
-            .slice_from(start_position)
+            .slice(start_position..end_position)
             .trim_ascii_start()
             .to_owned();
         if end_recovery.drop_trailing_backslash {
@@ -1169,7 +1185,6 @@ impl VariableValue {
         }
         css.push_str(&end_recovery.suffix);
 
-        css.truncate(css.trim_ascii_end().len());
         css.shrink_to_fit();
         references.refs.shrink_to_fit();
 
@@ -1177,7 +1192,7 @@ impl VariableValue {
             Self {
                 css,
                 url_data: url_data.clone(),
-                first_token_type,
+                first_token_type: tokens.first,
                 last_token_type,
                 references,
                 explicitly_attr_tainted: false,
@@ -1331,6 +1346,13 @@ fn parse_attr_arguments(
     Ok((name, AttributeData { kind, namespace }))
 }
 
+struct DeclarationValueTokens {
+    first: TokenSerializationType,
+    last: TokenSerializationType,
+    /// The start of the trailing whitespace and the type of the preceding token.
+    trailing_whitespace: Option<(SourcePosition, TokenSerializationType)>,
+}
+
 /// <https://drafts.csswg.org/css-syntax-3/#typedef-declaration-value>
 fn parse_declaration_value(
     input: &mut Parser,
@@ -1339,7 +1361,7 @@ fn parse_declaration_value(
     url_data: &UrlExtraData,
     references: &mut References,
     end_recovery: &mut ValueEndRecovery,
-) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
+) -> Result<DeclarationValueTokens, ParseError> {
     input.parse_until_before(Delimiter::Bang | Delimiter::Semicolon, |input| {
         parse_declaration_value_block(
             input,
@@ -1374,10 +1396,11 @@ fn parse_declaration_value_block(
     url_data: &UrlExtraData,
     references: &mut References,
     end_recovery: &mut ValueEndRecovery,
-) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
+) -> Result<DeclarationValueTokens, ParseError> {
     let mut is_first = true;
     let mut first_token_type = TokenSerializationType::Nothing;
     let mut last_token_type = TokenSerializationType::Nothing;
+    let mut trailing_whitespace = None;
     let mut prev_reference_index: Option<usize> = None;
     loop {
         let token_start = input.position();
@@ -1388,6 +1411,11 @@ fn parse_declaration_value_block(
         let prev_token_type = last_token_type;
         let serialization_type = token.serialization_type();
         last_token_type = serialization_type;
+        if serialization_type == TokenSerializationType::WhiteSpace {
+            trailing_whitespace.get_or_insert((token_start, prev_token_type));
+        } else {
+            trailing_whitespace = None;
+        }
         if is_first {
             first_token_type = last_token_type;
             is_first = false;
@@ -1586,7 +1614,7 @@ fn parse_declaration_value_block(
                             let mut references = References::default();
                             // NOTE(emilio): Intentionally using parse_declaration_value rather than
                             // parse_declaration_value_block, since that's what parse_fallback used to do.
-                            let (first, last) = parse_declaration_value(
+                            let tokens = parse_declaration_value(
                                 input,
                                 input_start,
                                 namespaces,
@@ -1596,8 +1624,8 @@ fn parse_declaration_value_block(
                             )?;
                             fallback = Some(VariableFallback {
                                 start: fallback_start,
-                                first_token_type: first,
-                                last_token_type: last,
+                                first_token_type: tokens.first,
+                                last_token_type: tokens.last,
                                 references,
                             });
                             input_end_position = Some(input.position());
@@ -1684,7 +1712,11 @@ fn parse_declaration_value_block(
             _ => {},
         };
     }
-    Ok((first_token_type, last_token_type))
+    Ok(DeclarationValueTokens {
+        first: first_token_type,
+        last: last_token_type,
+        trailing_whitespace,
+    })
 }
 
 /// Parse <attr-type> = type( <syntax> ) | raw-string | number | <attr-unit>.
@@ -2036,6 +2068,73 @@ pub(crate) fn remove_and_insert_initial_value(
     }
 }
 
+// Preserve comments inside the original token sequence. At a substitution boundary, the
+// surrounding tokens can come from different values, so let push() insert any separator they need.
+fn trim_substitution_comments(
+    css: &str,
+    first: TokenSerializationType,
+    last: TokenSerializationType,
+    trim_leading: bool,
+    trim_trailing: bool,
+) -> (&str, TokenSerializationType, TokenSerializationType) {
+    let trim_leading = trim_leading && css.starts_with("/*");
+    let trim_trailing =
+        trim_trailing && last == TokenSerializationType::DelimSlash && css.ends_with("*/");
+    if !trim_leading && !trim_trailing {
+        return (css, first, last);
+    }
+
+    let mut first_token = None;
+    let mut last_token = (0, last);
+    let mut input = Parser::new(css);
+    let mut offset = 0;
+    loop {
+        let start = offset + input.position().byte_index();
+        let Ok(token) = input.next_including_whitespace_and_comments() else {
+            break;
+        };
+        if matches!(token, Token::Comment(_)) {
+            continue;
+        }
+        let token_type = token.serialization_type();
+        first_token.get_or_insert((start, token_type));
+        if !trim_trailing {
+            break;
+        }
+        let opens_block = matches!(
+            token,
+            Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock
+        );
+        let end = offset + input.position().byte_index();
+        last_token = (end, token_type);
+        if opens_block {
+            // A fragment can end inside a block at the next reference. Read the block's tokens
+            // as part of the fragment instead of having the parser skip to the closing delimiter.
+            offset = end;
+            input = Parser::new(&css[offset..]);
+        }
+    }
+
+    let Some(first_token) = first_token else {
+        // A custom property can contain only comments.
+        return (css, first, last);
+    };
+    let (start, first) = if trim_leading {
+        first_token
+    } else {
+        (0, first)
+    };
+    let (end, last) = if trim_trailing {
+        last_token
+    } else {
+        (css.len(), last)
+    };
+    (&css[start..end], first, last)
+}
+
 fn do_substitute_chunk<'a>(
     css: &'a str,
     start: usize,
@@ -2077,6 +2176,8 @@ fn do_substitute_chunk<'a>(
                 &css[cur_pos..reference.start],
                 next_token_type,
                 reference.prev_token_type,
+                /* trim_leading_comments */ cur_pos != start,
+                /* trim_trailing_comments */ true,
                 /* attr_taint */ None,
             )?;
         }
@@ -2104,6 +2205,8 @@ fn do_substitute_chunk<'a>(
             &substitution.css,
             substitution.first_token_type,
             substitution.last_token_type,
+            /* trim_leading_comments */ reference.start != start,
+            /* trim_trailing_comments */ reference.end != end,
             attr_taint
                 .as_deref_mut()
                 .filter(|_| substitution.attr_tainted),
@@ -2118,6 +2221,8 @@ fn do_substitute_chunk<'a>(
             &css[cur_pos..end],
             next_token_type,
             last_token_type,
+            /* trim_leading_comments */ true,
+            /* trim_trailing_comments */ false,
             /* attr_taint */ None,
         )?;
     }
@@ -2396,6 +2501,51 @@ mod tests {
         let input = css;
         let mut parser = Parser::new(input);
         VariableValue::parse(&mut parser, None, &url_data).unwrap()
+    }
+
+    #[test]
+    fn substitution_boundary_trimming_handles_comments_inside_blocks() {
+        use TokenSerializationType::{DelimSlash, Function, Ident, Other};
+        assert_eq!(
+            trim_substitution_comments(
+                "f(a/* keep */b/* remove */",
+                Function,
+                DelimSlash,
+                false,
+                true,
+            ),
+            ("f(a/* keep */b", Function, Ident),
+        );
+        assert_eq!(
+            trim_substitution_comments(
+                "/* remove */f('/* keep */')/* remove */",
+                DelimSlash,
+                DelimSlash,
+                true,
+                true,
+            ),
+            ("f('/* keep */')", Function, Other),
+        );
+        assert_eq!(
+            trim_substitution_comments("/* keep */", DelimSlash, DelimSlash, true, true),
+            ("/* keep */", DelimSlash, DelimSlash),
+        );
+    }
+
+    #[test]
+    fn custom_property_keeps_token_types_after_whitespace_trimming() {
+        use TokenSerializationType::{DelimSlash, Ident};
+        for (source, expected, last_token_type) in [
+            ("a \t", "a", Ident),
+            ("a/* comment */ \t", "a/* comment */", DelimSlash),
+            (r"a\ ", r"a\ ", Ident),
+            (r"a\  ", r"a\ ", Ident),
+        ] {
+            let value = parse_variable_value(source);
+            assert_eq!(value.css_text(), expected);
+            assert_eq!(value.last_token_type, last_token_type);
+        }
+        assert_eq!(parse_variable_value("f(a  ").css_text(), "f(a  )");
     }
 
     #[test]
