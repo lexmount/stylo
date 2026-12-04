@@ -1089,6 +1089,23 @@ impl ReferenceFlags {
     }
 }
 
+#[derive(Default)]
+struct ValueEndRecovery {
+    suffix: String,
+    drop_trailing_backslash: bool,
+}
+
+impl ValueEndRecovery {
+    fn replace_trailing_escape(&mut self) {
+        self.drop_trailing_backslash = true;
+        self.suffix.push('�');
+    }
+
+    fn added_bytes(&self) -> usize {
+        self.suffix.len() - usize::from(self.drop_trailing_backslash)
+    }
+}
+
 impl VariableValue {
     fn empty(url_data: &UrlExtraData) -> Self {
         Self {
@@ -1205,16 +1222,16 @@ impl VariableValue {
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,
         url_data: &UrlExtraData,
     ) -> Result<Self, ParseError> {
-        Self::parse_with_closing_characters(input, namespaces, url_data).map(|(value, _)| value)
+        Self::parse_with_end_recovery(input, namespaces, url_data).map(|(value, _)| value)
     }
 
-    fn parse_with_closing_characters(
+    fn parse_with_end_recovery(
         input: &mut Parser,
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,
         url_data: &UrlExtraData,
-    ) -> Result<(Self, String), ParseError> {
+    ) -> Result<(Self, ValueEndRecovery), ParseError> {
         let mut references = References::default();
-        let mut missing_closing_characters = String::new();
+        let mut end_recovery = ValueEndRecovery::default();
         let start_position = input.position();
         let (first_token_type, last_token_type) = parse_declaration_value(
             input,
@@ -1222,21 +1239,17 @@ impl VariableValue {
             namespaces,
             url_data,
             &mut references,
-            &mut missing_closing_characters,
+            &mut end_recovery,
         )?;
         let mut css = input
             .slice_from(start_position)
             .trim_ascii_start()
             .to_owned();
-        if !missing_closing_characters.is_empty() {
-            // Unescaped backslash at EOF in a quoted string is ignored.
-            if css.ends_with("\\")
-                && matches!(missing_closing_characters.as_bytes()[0], b'"' | b'\'')
-            {
-                css.pop();
-            }
-            css.push_str(&missing_closing_characters);
+        if end_recovery.drop_trailing_backslash {
+            debug_assert!(css.ends_with('\\'));
+            css.pop();
         }
+        css.push_str(&end_recovery.suffix);
 
         css.truncate(css.trim_ascii_end().len());
         css.shrink_to_fit();
@@ -1251,7 +1264,7 @@ impl VariableValue {
                 references,
                 explicitly_attr_tainted: false,
             },
-            missing_closing_characters,
+            end_recovery,
         ))
     }
 
@@ -1407,7 +1420,7 @@ fn parse_declaration_value(
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     url_data: &UrlExtraData,
     references: &mut References,
-    missing_closing_characters: &mut String,
+    end_recovery: &mut ValueEndRecovery,
 ) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
     input.parse_until_before(Delimiter::Bang | Delimiter::Semicolon, |input| {
         parse_declaration_value_block(
@@ -1416,9 +1429,23 @@ fn parse_declaration_value(
             namespaces,
             url_data,
             references,
-            missing_closing_characters,
+            end_recovery,
         )
     })
+}
+
+fn has_unescaped_trailing_backslash(text: &str) -> bool {
+    !text
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'\\')
+        .count()
+        .is_multiple_of(2)
+}
+
+fn has_unescaped_suffix(text: &str, delimiter: char) -> bool {
+    text.strip_suffix(delimiter)
+        .is_some_and(|prefix| !has_unescaped_trailing_backslash(prefix))
 }
 
 /// Like parse_declaration_value, but accept `!` and `;` since they are only invalid at the top level.
@@ -1428,7 +1455,7 @@ fn parse_declaration_value_block(
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     url_data: &UrlExtraData,
     references: &mut References,
-    missing_closing_characters: &mut String,
+    end_recovery: &mut ValueEndRecovery,
 ) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
     let mut is_first = true;
     let mut first_token_type = TokenSerializationType::Nothing;
@@ -1459,13 +1486,13 @@ fn parse_declaration_value_block(
                         namespaces,
                         url_data,
                         references,
-                        missing_closing_characters,
+                        end_recovery,
                     )?;
                     inner_end_position = Some(input.position());
                     Ok(result)
                 })?;
                 if inner_end_position.unwrap() == input.position() {
-                    missing_closing_characters.push_str($closing);
+                    end_recovery.suffix.push_str($closing);
                 }
                 result
             }};
@@ -1477,7 +1504,7 @@ fn parse_declaration_value_block(
             Token::Comment(_) => {
                 let token_slice = input.slice_from(token_start);
                 if !token_slice.ends_with("*/") {
-                    missing_closing_characters.push_str(if token_slice.ends_with('*') {
+                    end_recovery.suffix.push_str(if token_slice.ends_with('*') {
                         "/"
                     } else {
                         "*/"
@@ -1537,11 +1564,12 @@ fn parse_declaration_value_block(
                                 if input.is_exhausted() {
                                     return Err(ParseError::unexpected_token());
                                 }
-                                let (value, missing) =
-                                    VariableValue::parse_with_closing_characters(
-                                        input, namespaces, url_data,
-                                    )?;
-                                missing_closing_characters.push_str(&missing);
+                                let (value, recovery) = VariableValue::parse_with_end_recovery(
+                                    input, namespaces, url_data,
+                                )?;
+                                end_recovery.suffix.push_str(&recovery.suffix);
+                                end_recovery.drop_trailing_backslash |=
+                                    recovery.drop_trailing_backslash;
                                 Ok(value)
                             })?;
                             references.flags |= value.references.flags;
@@ -1577,6 +1605,7 @@ fn parse_declaration_value_block(
                         } else {
                             // TODO(emilio): For env() this should be <custom-ident> per spec,
                             // but no other browser does that, see csswg-drafts#3262.
+                            let name_start = input.position();
                             let name = if substitution_kind == SubstitutionFunctionKind::Var {
                                 let context = ParserContext::new(
                                     Origin::Author,
@@ -1595,6 +1624,11 @@ fn parse_declaration_value_block(
                                     input.expect_ident()?.as_ref(),
                                 ))
                             };
+                            if name.as_static_name().is_some()
+                                && has_unescaped_trailing_backslash(input.slice_from(name_start))
+                            {
+                                end_recovery.replace_trailing_escape();
+                            }
                             (
                                 name,
                                 AttributeData {
@@ -1646,7 +1680,7 @@ fn parse_declaration_value_block(
                                 namespaces,
                                 url_data,
                                 &mut references,
-                                missing_closing_characters,
+                                end_recovery,
                             )?;
                             fallback = Some(VariableFallback {
                                 raw_start,
@@ -1667,7 +1701,7 @@ fn parse_declaration_value_block(
                                 namespaces,
                                 url_data,
                                 references,
-                                missing_closing_characters,
+                                end_recovery,
                             )?;
                             input_end_position = Some(input.position());
                             input.reset(&state);
@@ -1675,12 +1709,12 @@ fn parse_declaration_value_block(
                         Ok(fallback)
                     })?;
                     if input_end_position.unwrap() == input.position() {
-                        missing_closing_characters.push(')');
+                        end_recovery.suffix.push(')');
                     }
                     prev_reference_index = Some(our_ref_index);
                     let reference = &mut references.refs[our_ref_index];
                     reference.end = input.position().byte_index() - input_start.byte_index()
-                        + missing_closing_characters.len();
+                        + end_recovery.added_bytes();
                     reference.fallback = fallback;
                     // Bubble up flags from our fallback, so we know what we might reference from the outer scope.
                     if let Some(ref fb) = reference.fallback {
@@ -1705,10 +1739,13 @@ fn parse_declaration_value_block(
             },
             Token::QuotedString(_) => {
                 let token_slice = input.slice_from(token_start);
-                let quote = &token_slice[..1];
-                debug_assert!(matches!(quote, "\"" | "'"));
-                if !(token_slice.ends_with(quote) && token_slice.len() > 1) {
-                    missing_closing_characters.push_str(quote)
+                let quote = char::from(token_slice.as_bytes()[0]);
+                debug_assert!(matches!(quote, '"' | '\''));
+                if token_slice.len() == 1 || !has_unescaped_suffix(token_slice, quote) {
+                    // A dangling escape at EOF in a string contributes no character.
+                    end_recovery.drop_trailing_backslash |=
+                        has_unescaped_trailing_backslash(token_slice);
+                    end_recovery.suffix.push(quote);
                 }
             },
             Token::Ident(ref value)
@@ -1720,16 +1757,16 @@ fn parse_declaration_value_block(
                 unit: ref value, ..
             } => {
                 references.flags.insert(ReferenceFlags::from_unit(value));
+                let ends_in_replacement = value.ends_with('�');
                 let is_unquoted_url = matches!(token, Token::UnquotedUrl(_));
-                if value.ends_with("�") && input.slice_from(token_start).ends_with("\\") {
-                    // Unescaped backslash at EOF in these contexts is interpreted as U+FFFD
-                    // Check the value in case the final backslash was itself escaped.
-                    // Serialize as escaped U+FFFD, which is also interpreted as U+FFFD.
-                    // (Unescaped U+FFFD would also work, but removing the backslash is annoying.)
-                    missing_closing_characters.push('�')
+                let token_slice = input.slice_from(token_start);
+                if ends_in_replacement && token_slice.ends_with('\\') {
+                    // The decoded token ends in U+FFFD only if the last
+                    // backslash was an escape at EOF.
+                    end_recovery.replace_trailing_escape();
                 }
-                if is_unquoted_url && !input.slice_from(token_start).ends_with(")") {
-                    missing_closing_characters.push(')');
+                if is_unquoted_url && !has_unescaped_suffix(token_slice, ')') {
+                    end_recovery.suffix.push(')');
                 }
             },
             _ => {},
@@ -2708,6 +2745,56 @@ mod tests {
         let value = parse_variable_value(r"var(--missing, --\66 ())");
         assert!(value.references.has_functions);
         assert!(!parse_variable_value("--a(5px)").references.has_functions);
+    }
+
+    #[test]
+    fn custom_property_repairs_escapes_at_the_end_of_input() {
+        for (source, expected) in [
+            (r"foo\", "foo�"),
+            (r"1foo\", "1foo�"),
+            (r"#foo\", "#foo�"),
+            (r"@foo\", "@foo�"),
+            (r"url(foo\", "url(foo�)"),
+            (r"foo\\", r"foo\\"),
+            (r"foo\�", r"foo\�"),
+            (r#""foo\"#, r#""foo""#),
+            (r#""foo\\"#, r#""foo\\""#),
+            (r#""foo\\\"#, r#""foo\\""#),
+            (r#""foo\""#, r#""foo\"""#),
+            (r#""foo\\""#, r#""foo\\""#),
+            (r"url(foo\)", r"url(foo\))"),
+            (r"url(foo\\)", r"url(foo\\)"),
+            (r"var(--x\", "var(--x�)"),
+            (r"env(foo\", "env(foo�)"),
+        ] {
+            assert_eq!(
+                parse_variable_value(source).css_text(),
+                expected,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_var_fallback_ranges_use_the_recovered_length() {
+        for (source, recovered) in [
+            (r#""foo\"#, r#""foo""#),
+            (r"foo\", "foo�"),
+            (r"url(foo\", "url(foo�)"),
+        ] {
+            let value = parse_variable_value(&format!("var(--outer, var(--inner, {source}"));
+            let outer = &value.references.refs[0];
+            let fallback = outer.fallback.as_ref().unwrap();
+            let inner = &fallback.references.refs[0];
+            let inner_fallback = inner.fallback.as_ref().unwrap();
+
+            assert_eq!(outer.end, value.css.len());
+            assert_eq!(inner.end, outer.end - 1);
+            assert_eq!(
+                &value.css[inner_fallback.start.get()..inner.end - 1],
+                recovered
+            );
+        }
     }
 
     #[test]
