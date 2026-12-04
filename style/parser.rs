@@ -69,7 +69,7 @@ impl NestingContext {
 }
 
 /// The data that the parser needs from outside in order to parse a stylesheet.
-#[cfg_attr(feature = "moli", derive(Clone))]
+#[derive(Clone)]
 pub struct ParserContext<'a> {
     /// Native operands of the single math function being assigned via Typed OM.
     /// Scoped to a fresh context so parser backtracking sees the same operands.
@@ -96,6 +96,8 @@ pub struct ParserContext<'a> {
     pub nesting_context: NestingContext,
     /// The relevant regions in the input that have been tainted by attr() if relevant.
     pub attr_tainted_regions: AttrTaint,
+    /// Whether this declaration uses the extended prefixed mask-composite syntax.
+    pub(crate) legacy_mask_composite: bool,
 }
 
 impl<'a> ParserContext<'a> {
@@ -125,6 +127,7 @@ impl<'a> ParserContext<'a> {
             use_counters,
             nesting_context: NestingContext::new_from_rule(rule_type),
             attr_tainted_regions,
+            legacy_mask_composite: false,
         }
     }
 
@@ -138,6 +141,12 @@ impl<'a> ParserContext<'a> {
             attr_tainted_regions: Default::default(),
             ..self.clone()
         }
+    }
+
+    pub(crate) fn with_legacy_mask_composite(&self, legacy: bool) -> Self {
+        let mut context = self.clone();
+        context.legacy_mask_composite = legacy;
+        context
     }
 
     /// Temporarily sets the rule_type and executes the callback function, returning its result.
