@@ -133,8 +133,9 @@ pub enum AllowUnitlessPerspective {
 
 // The CSS property retains specified numbers for the cascade. DOMMatrix
 // resolves its numbers immediately and preserves double-precision literals.
-type ParsedTransform<N> =
-    generic::Transform<generic::TransformOperation<Angle, N, Length, Integer, LengthPercentage>>;
+type ParsedTransformOperation<N> =
+    generic::TransformOperation<Angle, N, Length, Integer, LengthPercentage>;
+type ParsedTransform<N> = generic::Transform<ParsedTransformOperation<N>>;
 
 trait TransformNumber: Clone + PartialEq {
     const ALLOW_SPACE: bool;
@@ -229,214 +230,229 @@ impl Transform {
             return Ok(generic::Transform::none());
         }
 
-        Ok(generic::Transform(
-            Space::parse(input, |input| {
-                let function = input.expect_function()?.clone();
-                input.parse_nested_block(|input| {
-                    // Select one separator per function. CSS properties always
-                    // require a comma. Never accept adjacent or mixed arguments.
-                    let mut use_comma = None;
-                    let mut separator = |input: &mut Parser| -> Result<(), ParseError> {
-                        if !N::ALLOW_SPACE || use_comma == Some(true) {
-                            return Ok(input.expect_comma()?);
-                        }
-                        if use_comma.is_none() && input.try_parse(|p| p.expect_comma()).is_ok() {
-                            use_comma = Some(true);
-                            return Ok(());
-                        }
-                        use_comma = Some(false);
-                        match input.next_including_whitespace_and_comments()? {
-                            cssparser::Token::WhiteSpace(_) | cssparser::Token::Comment(_) => Ok(()),
-                            _ => Err(ParseError::unexpected_token()),
-                        }
-                    };
-                    let result = match_ignore_ascii_case! { &function,
-                        "matrix" => {
-                            let a = N::component(context, input)?;
-                            separator(input)?;
-                            let b = N::component(context, input)?;
-                            separator(input)?;
-                            let c = N::component(context, input)?;
-                            separator(input)?;
-                            let d = N::component(context, input)?;
-                            separator(input)?;
-                            // Standard matrix parsing.
-                            let e = N::component(context, input)?;
-                            separator(input)?;
-                            let f = N::component(context, input)?;
-                            Ok(generic::TransformOperation::Matrix(Matrix { a, b, c, d, e, f }))
-                        },
-                        "matrix3d" => {
-                            let m11 = N::component(context, input)?;
-                            separator(input)?;
-                            let m12 = N::component(context, input)?;
-                            separator(input)?;
-                            let m13 = N::component(context, input)?;
-                            separator(input)?;
-                            let m14 = N::component(context, input)?;
-                            separator(input)?;
-                            let m21 = N::component(context, input)?;
-                            separator(input)?;
-                            let m22 = N::component(context, input)?;
-                            separator(input)?;
-                            let m23 = N::component(context, input)?;
-                            separator(input)?;
-                            let m24 = N::component(context, input)?;
-                            separator(input)?;
-                            let m31 = N::component(context, input)?;
-                            separator(input)?;
-                            let m32 = N::component(context, input)?;
-                            separator(input)?;
-                            let m33 = N::component(context, input)?;
-                            separator(input)?;
-                            let m34 = N::component(context, input)?;
-                            separator(input)?;
-                            // Standard matrix3d parsing.
-                            let m41 = N::component(context, input)?;
-                            separator(input)?;
-                            let m42 = N::component(context, input)?;
-                            separator(input)?;
-                            let m43 = N::component(context, input)?;
-                            separator(input)?;
-                            let m44 = N::component(context, input)?;
-                            Ok(generic::TransformOperation::Matrix3D(Matrix3D {
-                                m11, m12, m13, m14,
-                                m21, m22, m23, m24,
-                                m31, m32, m33, m34,
-                                m41, m42, m43, m44,
-                            }))
-                        },
-                        "translate" => {
-                            let sx = specified::LengthPercentage::parse(context, input)?;
-                            if !input.is_exhausted() {
-                                separator(input)?;
-                                let sy = specified::LengthPercentage::parse(context, input)?;
-                                Ok(generic::TransformOperation::Translate(sx, sy))
-                            } else {
-                                Ok(generic::TransformOperation::Translate(sx, Zero::zero()))
-                            }
-                        },
-                        "translatex" => {
-                            let tx = specified::LengthPercentage::parse(context, input)?;
-                            Ok(generic::TransformOperation::TranslateX(tx))
-                        },
-                        "translatey" => {
-                            let ty = specified::LengthPercentage::parse(context, input)?;
-                            Ok(generic::TransformOperation::TranslateY(ty))
-                        },
-                        "translatez" => {
-                            let tz = specified::Length::parse(context, input)?;
-                            Ok(generic::TransformOperation::TranslateZ(tz))
-                        },
-                        "translate3d" => {
-                            let tx = specified::LengthPercentage::parse(context, input)?;
-                            separator(input)?;
-                            let ty = specified::LengthPercentage::parse(context, input)?;
-                            separator(input)?;
-                            let tz = specified::Length::parse(context, input)?;
-                            Ok(generic::TransformOperation::Translate3D(tx, ty, tz))
-                        },
+        let operations = Space::parse(input, |input| {
+            Self::parse_operation::<N>(context, input, &allow_unitless_perspective)
+        })?;
+        Ok(generic::Transform(operations.into()))
+    }
 
-                        "scale" => {
-                            let sx = N::scale(context, input)?;
-                            if !input.is_exhausted() {
-                                separator(input)?;
-                                let sy = N::scale(context, input)?;
-                                Ok(generic::TransformOperation::Scale(sx, sy))
-                            } else {
-                                Ok(generic::TransformOperation::Scale(sx.clone(), sx))
-                            }
-                        },
-                        "scalex" => {
-                            let sx = N::scale(context, input)?;
-                            Ok(generic::TransformOperation::ScaleX(sx))
-                        },
-                        "scaley" => {
-                            let sy = N::scale(context, input)?;
-                            Ok(generic::TransformOperation::ScaleY(sy))
-                        },
-                        "scalez" => {
-                            let sz = N::scale(context, input)?;
-                            Ok(generic::TransformOperation::ScaleZ(sz))
-                        },
-                        "scale3d" => {
-                            let sx = N::scale(context, input)?;
-                            separator(input)?;
-                            let sy = N::scale(context, input)?;
-                            separator(input)?;
-                            let sz = N::scale(context, input)?;
-                            Ok(generic::TransformOperation::Scale3D(sx, sy, sz))
-                        },
-                        "rotate" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::Rotate(theta))
-                        },
-                        "rotatex" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::RotateX(theta))
-                        },
-                        "rotatey" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::RotateY(theta))
-                        },
-                        "rotatez" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::RotateZ(theta))
-                        },
-                        "rotate3d" => {
-                            let ax = N::component(context, input)?;
-                            separator(input)?;
-                            let ay = N::component(context, input)?;
-                            separator(input)?;
-                            let az = N::component(context, input)?;
-                            separator(input)?;
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            // TODO(gw): Check that the axis can be normalized.
-                            Ok(generic::TransformOperation::Rotate3D(ax, ay, az, theta))
-                        },
-                        "skew" => {
-                            let ax = specified::Angle::parse_with_unitless(context, input)?;
-                            if !input.is_exhausted() {
-                                separator(input)?;
-                                let ay = specified::Angle::parse_with_unitless(context, input)?;
-                                Ok(generic::TransformOperation::Skew(ax, ay))
-                            } else {
-                                Ok(generic::TransformOperation::Skew(ax, Zero::zero()))
-                            }
-                        },
-                        "skewx" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::SkewX(theta))
-                        },
-                        "skewy" => {
-                            let theta = specified::Angle::parse_with_unitless(context, input)?;
-                            Ok(generic::TransformOperation::SkewY(theta))
-                        },
-                        "perspective" => {
-                            let p = match input.try_parse(|input| {
-                                if matches!(allow_unitless_perspective, AllowUnitlessPerspective::Yes) {
-                                    specified::Length::parse_non_negative_quirky(context, input, AllowQuirks::Always)
-                                } else {
-                                    specified::Length::parse_non_negative(context, input)
-                                }
-                            }) {
-                                Ok(p) => generic::PerspectiveFunction::Length(p),
-                                Err(..) => {
-                                    input.expect_ident_matching("none")?;
-                                    generic::PerspectiveFunction::None
-                                }
-                            };
-                            Ok(generic::TransformOperation::Perspective(p))
-                        },
-                        _ => Err(()),
+    pub(crate) fn parse_single_function(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Self, ParseError> {
+        let operation =
+            Self::parse_operation::<Number>(context, input, &AllowUnitlessPerspective::No)?;
+        Ok(generic::Transform(vec![operation].into()))
+    }
+
+    fn parse_operation<N: TransformNumber>(
+        context: &ParserContext,
+        input: &mut Parser,
+        allow_unitless_perspective: &AllowUnitlessPerspective,
+    ) -> Result<ParsedTransformOperation<N>, ParseError> {
+        let function = input.expect_function()?.clone();
+        input.parse_nested_block(|input| {
+            // Select one separator per function. CSS properties always
+            // require a comma. Never accept adjacent or mixed arguments.
+            let mut use_comma = None;
+            let mut separator = |input: &mut Parser| -> Result<(), ParseError> {
+                if !N::ALLOW_SPACE || use_comma == Some(true) {
+                    return Ok(input.expect_comma()?);
+                }
+                if use_comma.is_none() && input.try_parse(|p| p.expect_comma()).is_ok() {
+                    use_comma = Some(true);
+                    return Ok(());
+                }
+                use_comma = Some(false);
+                match input.next_including_whitespace_and_comments()? {
+                    cssparser::Token::WhiteSpace(_) | cssparser::Token::Comment(_) => Ok(()),
+                    _ => Err(ParseError::unexpected_token()),
+                }
+            };
+            let result = match_ignore_ascii_case! { &function,
+                "matrix" => {
+                    let a = N::component(context, input)?;
+                    separator(input)?;
+                    let b = N::component(context, input)?;
+                    separator(input)?;
+                    let c = N::component(context, input)?;
+                    separator(input)?;
+                    let d = N::component(context, input)?;
+                    separator(input)?;
+                    // Standard matrix parsing.
+                    let e = N::component(context, input)?;
+                    separator(input)?;
+                    let f = N::component(context, input)?;
+                    Ok(generic::TransformOperation::Matrix(Matrix { a, b, c, d, e, f }))
+                },
+                "matrix3d" => {
+                    let m11 = N::component(context, input)?;
+                    separator(input)?;
+                    let m12 = N::component(context, input)?;
+                    separator(input)?;
+                    let m13 = N::component(context, input)?;
+                    separator(input)?;
+                    let m14 = N::component(context, input)?;
+                    separator(input)?;
+                    let m21 = N::component(context, input)?;
+                    separator(input)?;
+                    let m22 = N::component(context, input)?;
+                    separator(input)?;
+                    let m23 = N::component(context, input)?;
+                    separator(input)?;
+                    let m24 = N::component(context, input)?;
+                    separator(input)?;
+                    let m31 = N::component(context, input)?;
+                    separator(input)?;
+                    let m32 = N::component(context, input)?;
+                    separator(input)?;
+                    let m33 = N::component(context, input)?;
+                    separator(input)?;
+                    let m34 = N::component(context, input)?;
+                    separator(input)?;
+                    // Standard matrix3d parsing.
+                    let m41 = N::component(context, input)?;
+                    separator(input)?;
+                    let m42 = N::component(context, input)?;
+                    separator(input)?;
+                    let m43 = N::component(context, input)?;
+                    separator(input)?;
+                    let m44 = N::component(context, input)?;
+                    Ok(generic::TransformOperation::Matrix3D(Matrix3D {
+                        m11, m12, m13, m14,
+                        m21, m22, m23, m24,
+                        m31, m32, m33, m34,
+                        m41, m42, m43, m44,
+                    }))
+                },
+                "translate" => {
+                    let sx = specified::LengthPercentage::parse(context, input)?;
+                    if !input.is_exhausted() {
+                        separator(input)?;
+                        let sy = specified::LengthPercentage::parse(context, input)?;
+                        Ok(generic::TransformOperation::Translate(sx, sy))
+                    } else {
+                        Ok(generic::TransformOperation::Translate(sx, Zero::zero()))
+                    }
+                },
+                "translatex" => {
+                    let tx = specified::LengthPercentage::parse(context, input)?;
+                    Ok(generic::TransformOperation::TranslateX(tx))
+                },
+                "translatey" => {
+                    let ty = specified::LengthPercentage::parse(context, input)?;
+                    Ok(generic::TransformOperation::TranslateY(ty))
+                },
+                "translatez" => {
+                    let tz = specified::Length::parse(context, input)?;
+                    Ok(generic::TransformOperation::TranslateZ(tz))
+                },
+                "translate3d" => {
+                    let tx = specified::LengthPercentage::parse(context, input)?;
+                    separator(input)?;
+                    let ty = specified::LengthPercentage::parse(context, input)?;
+                    separator(input)?;
+                    let tz = specified::Length::parse(context, input)?;
+                    Ok(generic::TransformOperation::Translate3D(tx, ty, tz))
+                },
+
+                "scale" => {
+                    let sx = N::scale(context, input)?;
+                    if !input.is_exhausted() {
+                        separator(input)?;
+                        let sy = N::scale(context, input)?;
+                        Ok(generic::TransformOperation::Scale(sx, sy))
+                    } else {
+                        Ok(generic::TransformOperation::Scale(sx.clone(), sx))
+                    }
+                },
+                "scalex" => {
+                    let sx = N::scale(context, input)?;
+                    Ok(generic::TransformOperation::ScaleX(sx))
+                },
+                "scaley" => {
+                    let sy = N::scale(context, input)?;
+                    Ok(generic::TransformOperation::ScaleY(sy))
+                },
+                "scalez" => {
+                    let sz = N::scale(context, input)?;
+                    Ok(generic::TransformOperation::ScaleZ(sz))
+                },
+                "scale3d" => {
+                    let sx = N::scale(context, input)?;
+                    separator(input)?;
+                    let sy = N::scale(context, input)?;
+                    separator(input)?;
+                    let sz = N::scale(context, input)?;
+                    Ok(generic::TransformOperation::Scale3D(sx, sy, sz))
+                },
+                "rotate" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::Rotate(theta))
+                },
+                "rotatex" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::RotateX(theta))
+                },
+                "rotatey" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::RotateY(theta))
+                },
+                "rotatez" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::RotateZ(theta))
+                },
+                "rotate3d" => {
+                    let ax = N::component(context, input)?;
+                    separator(input)?;
+                    let ay = N::component(context, input)?;
+                    separator(input)?;
+                    let az = N::component(context, input)?;
+                    separator(input)?;
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    // TODO(gw): Check that the axis can be normalized.
+                    Ok(generic::TransformOperation::Rotate3D(ax, ay, az, theta))
+                },
+                "skew" => {
+                    let ax = specified::Angle::parse_with_unitless(context, input)?;
+                    if !input.is_exhausted() {
+                        separator(input)?;
+                        let ay = specified::Angle::parse_with_unitless(context, input)?;
+                        Ok(generic::TransformOperation::Skew(ax, ay))
+                    } else {
+                        Ok(generic::TransformOperation::Skew(ax, Zero::zero()))
+                    }
+                },
+                "skewx" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::SkewX(theta))
+                },
+                "skewy" => {
+                    let theta = specified::Angle::parse_with_unitless(context, input)?;
+                    Ok(generic::TransformOperation::SkewY(theta))
+                },
+                "perspective" => {
+                    let p = match input.try_parse(|input| {
+                        if matches!(allow_unitless_perspective, AllowUnitlessPerspective::Yes) {
+                            specified::Length::parse_non_negative_quirky(context, input, AllowQuirks::Always)
+                        } else {
+                            specified::Length::parse_non_negative(context, input)
+                        }
+                    }) {
+                        Ok(p) => generic::PerspectiveFunction::Length(p),
+                        Err(..) => {
+                            input.expect_ident_matching("none")?;
+                            generic::PerspectiveFunction::None
+                        }
                     };
-                    result.map_err(|()| {
-                        ParseError::custom(StyleParseErrorKind::UnexpectedFunction)
-                    })
-                })
-            })?
-            .into(),
-        ))
+                    Ok(generic::TransformOperation::Perspective(p))
+                },
+                _ => Err(()),
+            };
+            result.map_err(|()| {
+                ParseError::custom(StyleParseErrorKind::UnexpectedFunction)
+            })
+        })
     }
 }
 
