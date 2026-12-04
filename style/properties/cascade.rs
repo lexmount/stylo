@@ -2282,6 +2282,9 @@ fn substitute_all(
     /// order and the resolution of https://github.com/w3c/csswg-drafts/issues/11500: cycles (or
     /// dependencies) that only exist through an unused fallback don't count.
     ///
+    /// Visit selected fallbacks in source order. Once the current value is cyclic, keep
+    /// following direct references to detect overlapping cycles, and skip subsequent fallbacks.
+    ///
     /// We need to bubble up non custom references from unregistered properties.
     fn visit_value_references<'a, 'b, 'c, 'd>(
         var: &VarType,
@@ -2294,13 +2297,18 @@ fn substitute_all(
         self_ref: &mut bool,
         attribute_tracker: &mut AttributeTracker,
         non_custom_references: &mut ReferenceFlags,
+        mut in_cycle: bool,
     ) -> bool {
         // FIXME: Maybe avoid visiting the same var twice if not needed?
-        let mut refs_stack = SmallVec::<[&References; 5]>::new();
-        refs_stack.push(root);
-        while let Some(refs) = refs_stack.pop() {
-            *non_custom_references |= refs.flags;
-            for next in &refs.refs {
+        let mut refs_stack = SmallVec::<[_; 5]>::new();
+        refs_stack.push(root.refs.iter());
+        *non_custom_references |= root.flags;
+        while let Some(refs) = refs_stack.last_mut() {
+            let Some(next) = refs.next() else {
+                let _ = refs_stack.pop();
+                continue;
+            };
+            let needs_fallback = 'primary: {
                 if let Some(arguments) = next.attr_arguments() {
                     // The first argument is evaluated before looking up the attribute.
                     // Its dependencies belong to the current node, so they can cycle
@@ -2316,8 +2324,10 @@ fn substitute_all(
                         self_ref,
                         attribute_tracker,
                         non_custom_references,
+                        in_cycle,
                     ) {
-                        return true;
+                        in_cycle = true;
+                        break 'primary false;
                     }
                 }
                 if next.substitution_kind == SubstitutionFunctionKind::Env {
@@ -2326,19 +2336,11 @@ fn substitute_all(
                     // the variable.
                     let Some(name) = next.name.as_static_name() else {
                         debug_assert!(false, "env() names must be static");
-                        if let Some(ref fallback) = next.fallback {
-                            refs_stack.push(&fallback.references);
-                        }
-                        continue;
+                        break 'primary true;
                     };
                     let device = context.stylist.device();
                     let present = device.environment().get(name, device, url_data).is_some();
-                    if !present {
-                        if let Some(ref fallback) = next.fallback {
-                            refs_stack.push(&fallback.references);
-                        }
-                    }
-                    continue;
+                    break 'primary !present;
                 }
 
                 let resolved_attr = if next.substitution_kind == SubstitutionFunctionKind::Attr {
@@ -2362,25 +2364,17 @@ fn substitute_all(
                     SubstitutionFunctionKind::Env => unreachable!("Handled above"),
                 };
                 let Some(resolved_name) = resolved_name else {
-                    if let Some(ref fallback) = next.fallback {
-                        refs_stack.push(&fallback.references);
-                    }
-                    continue;
+                    break 'primary true;
                 };
 
                 let next_var = if next.substitution_kind == SubstitutionFunctionKind::Attr {
-                    // An type()-less attr() within attr(... type()) can still have nested
+                    // A type()-less attr() within attr(... type()) can still have nested
                     // references.
                     let attribute_data = &resolved_attr.as_ref().unwrap().1;
                     let can_chain = attribute_data.is_typed() || matches!(var, VarType::Attr(..));
                     if !can_chain {
-                        if !attribute_data.untyped_value_is_valid(&resolved_name, attribute_tracker)
-                        {
-                            if let Some(ref fallback) = next.fallback {
-                                refs_stack.push(&fallback.references);
-                            }
-                        }
-                        continue;
+                        break 'primary !attribute_data
+                            .untyped_value_is_valid(&resolved_name, attribute_tracker);
                     }
                     if context.map().get_attr(&resolved_name).is_none() {
                         if let Ok(val) = get_attr_value_for_cycle_resolution(
@@ -2397,7 +2391,7 @@ fn substitute_all(
                     VarType::Custom(resolved_name.clone())
                 };
 
-                if visit_link(
+                in_cycle |= visit_link(
                     next_var,
                     index,
                     references_from_non_custom_properties,
@@ -2405,11 +2399,9 @@ fn substitute_all(
                     lowlink,
                     self_ref,
                     attribute_tracker,
-                ) {
-                    // Once this value is known to participate in a cycle it is invalid at
-                    // computed-value time. Later references cannot rescue it, and traversing
-                    // them can incorrectly pull fallback-only dependants into the same SCC.
-                    return true;
+                );
+                if in_cycle {
+                    break 'primary false;
                 }
 
                 // Now that the primary reference has been resolved, classify it to
@@ -2444,14 +2436,17 @@ fn substitute_all(
                     }
                 }
 
-                if !primary_valid {
-                    if let Some(ref fallback) = next.fallback {
-                        refs_stack.push(&fallback.references);
-                    }
-                }
+                !primary_valid
+            };
+            if !in_cycle
+                && needs_fallback
+                && let Some(ref fallback) = next.fallback
+            {
+                *non_custom_references |= fallback.references.flags;
+                refs_stack.push(fallback.references.refs.iter());
             }
         }
-        false
+        in_cycle
     }
 
     /// Traverse a single dependency `var` of the variable at order index `index`, updating its
@@ -2631,6 +2626,7 @@ fn substitute_all(
                 &mut self_ref,
                 attribute_tracker,
                 &mut value_non_custom_refs,
+                /* in_cycle */ false,
             );
 
             // ... Then the non-custom properties this value depends on (font-size, line-height,
@@ -2691,6 +2687,7 @@ fn substitute_all(
                         &mut self_ref,
                         attribute_tracker,
                         &mut Default::default(),
+                        /* in_cycle */ false,
                     ) {
                         break;
                     }
