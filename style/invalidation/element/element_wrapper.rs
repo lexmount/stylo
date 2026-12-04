@@ -238,7 +238,6 @@ where
 
             // :paused and :playing require special handling because :playing negates the PAUSED
             // state flag, which the generic snapshot_state.intersects(flag) path cannot express.
-            #[cfg(feature = "gecko")]
             NonTSPseudoClass::Paused | NonTSPseudoClass::Playing => {
                 let state = self
                     .snapshot()
