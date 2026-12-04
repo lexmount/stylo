@@ -5201,6 +5201,13 @@ mod tests {
     }
 
     #[test]
+    fn script_registered_property_validation_uses_typed_arithmetic_result() {
+        assert_registration_valid("<length>", Some("calc(5px * 3px / 6px)"));
+        assert_registration_invalid("<length>", Some("calc(5px / 1px)"));
+        assert_registration_invalid("<length>", Some("calc(2px * 1em / 1px)"));
+    }
+
+    #[test]
     fn script_registered_property_validation_rejects_dependent_initial_lengths() {
         for invalid in [
             ("<length>", "calc(5px + 10%)"),
