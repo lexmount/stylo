@@ -1629,11 +1629,6 @@ impl CalcNode {
                 Ok(&Token::Delim('/')) => {
                     let rhs = Self::parse_one(context, input, flags)?;
 
-                    // CSS syntax restricts denominators to numbers. Typed operands
-                    // can also cancel dimensions (e.g. a ratio of lengths).
-                    if !matches!(rhs.numeric_type(), Ok(ty) if ty.is_number()) {
-                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                    }
                     if flags.in_place_operations == CalcNodeParseInPlaceOperations::No
                         || !product.last_mut().unwrap().try_divide_in_place(&rhs)?
                     {
