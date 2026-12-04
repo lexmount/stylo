@@ -151,7 +151,7 @@ pub enum GenericValueComponent<
     CustomIdent(CustomIdent),
     /// A <transform-list> value, equivalent to <transform-function>+
     /// TODO(bug 1884606): <transform-list> `none` should not interpolate.
-    TransformList(ComponentList<Self>),
+    TransformList(TransformFunction),
     /// A <string> value
     #[animation(error)]
     String(OwnedStr),
@@ -410,6 +410,11 @@ impl<Component: Animate> Animate for Value<Component> {
 }
 
 impl<Component> Value<Component> {
+    /// Returns the typed components or the universal token stream of this value.
+    pub fn inner(&self) -> &ValueInner<Component> {
+        &self.v
+    }
+
     /// Creates a new registered custom property value.
     pub fn new(v: ValueInner<Component>, url_data: UrlExtraData) -> Self {
         Self {
@@ -640,9 +645,7 @@ impl<'a> Parser<'a> {
         );
         for component in self.syntax.components.iter() {
             let result = input.try_parse(|input| {
-                input.parse_entirely(|input| {
-                    Self::parse_value(context, input, &component.unpremultiplied())
-                })
+                input.parse_entirely(|input| Self::parse_value(context, input, component))
             });
             let Ok(values) = result else { continue };
             self.output.extend(values);
@@ -737,7 +740,7 @@ impl<'a> Parser<'a> {
                 SpecifiedValueComponent::Resolution(specified::Resolution::parse(context, input)?)
             },
             DataType::TransformFunction => SpecifiedValueComponent::TransformFunction(
-                specified::Transform::parse(context, input)?,
+                specified::Transform::parse_single_function(context, input)?,
             ),
             DataType::CustomIdent => {
                 let name = input
@@ -750,31 +753,13 @@ impl<'a> Parser<'a> {
                 SpecifiedValueComponent::CustomIdent(name)
             },
             DataType::TransformList => {
-                let mut values = vec![];
-                let Some(multiplier) = component.unpremultiplied().multiplier() else {
-                    debug_assert!(false, "Unpremultiplied <transform-list> had no multiplier?");
+                let transforms = specified::Transform::parse(context, input)?;
+                if transforms.0.is_empty() {
                     return Err(StyleParseError::custom(
-                        StyleParseErrorKind::PropertySyntaxField(
-                            PropertySyntaxParseError::UnexpectedEOF,
-                        ),
+                        StyleParseErrorKind::UnspecifiedError,
                     ));
-                };
-                debug_assert_eq!(multiplier, Multiplier::Space);
-                loop {
-                    values.push(SpecifiedValueComponent::TransformFunction(
-                        specified::Transform::parse(context, input)?,
-                    ));
-                    let result = Self::expect_multiplier(input, &multiplier);
-                    if Self::expect_multiplier_yielded_eof_error(&result) {
-                        break;
-                    }
-                    result?;
                 }
-                let list = ComponentList {
-                    multiplier,
-                    components: values.into(),
-                };
-                SpecifiedValueComponent::TransformList(list)
+                SpecifiedValueComponent::TransformList(transforms)
             },
             DataType::String => {
                 let string = input.expect_string()?;
