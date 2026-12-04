@@ -73,12 +73,6 @@ impl ColorMix {
                     percentage = try_parse_percentage(input);
                 }
 
-                // TODO(Bug 2037742) - Enable calc()-expressions that can only be resolved at
-                // computed value time (due to relative lengths, sibling-index(), etc.).
-                if matches!(percentage, Some(ref p) if p.to_percentage().is_none()) {
-                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                }
-
                 items.push((color, percentage));
 
                 if input.try_parse(|i| i.expect_comma()).is_err() {
@@ -98,18 +92,6 @@ impl ColorMix {
                 return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
             }
 
-            // Normalize percentages per:
-            // https://drafts.csswg.org/css-values-5/#normalize-mix-percentages
-            let (mut sum_specified, mut missing) = (0.0, 0);
-            for (_, percentage) in items.iter() {
-                if let Some(p) = percentage {
-                    // Percentage was enforced to be resolvable at parse time.
-                    sum_specified += p.to_percentage().unwrap();
-                } else {
-                    missing += 1;
-                }
-            }
-
             // When any specified percentage is a calc(), omitted percentages are left
             // unresolved so they serialize to nothing per
             // https://drafts.csswg.org/css-color-5/#serial-color-mix, and are filled in
@@ -117,21 +99,24 @@ impl ColorMix {
             let any_calc = items
                 .iter()
                 .any(|(_, p)| matches!(p, Some(p) if p.is_calc()));
-
-            let default_for_missing_items = if any_calc {
-                None
-            } else {
-                match missing {
-                    0 => None,
-                    m if m == items.len() => Some(Percentage::new(1.0 / items.len() as f32)),
-                    m => Some(Percentage::new((1.0 - sum_specified) / m as f32)),
+            if !any_calc {
+                // Fill omitted weights when all specified weights are plain percentages.
+                // https://drafts.csswg.org/css-values-5/#normalize-mix-percentages
+                let (mut sum_specified, mut missing) = (0.0, 0usize);
+                for (_, percentage) in items.iter() {
+                    if let Some(p) = percentage {
+                        sum_specified += p.get().unwrap();
+                    } else {
+                        missing += 1;
+                    }
                 }
-            };
 
-            if let Some(default) = default_for_missing_items {
-                for (_, percentage) in items.iter_mut() {
-                    if percentage.is_none() {
-                        *percentage = Some(default.clone());
+                if missing != 0 {
+                    let default = Percentage::new((1.0 - sum_specified) / missing as f32);
+                    for (_, percentage) in items.iter_mut() {
+                        if percentage.is_none() {
+                            *percentage = Some(default.clone());
+                        }
                     }
                 }
             }
