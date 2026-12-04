@@ -94,26 +94,7 @@ impl ToTyped for ComputedValueComponent {
             Self::Resolution(value) => value.to_typed(dest),
             Self::Image(value) => value.to_typed(dest),
             Self::CustomIdent(value) => value.to_typed(dest),
-            Self::TransformFunction(value) => value.to_typed(dest),
-            Self::TransformList(list) => {
-                use crate::values::generics::transform::ToTransformComponent;
-                // A <transform-list> is one CSSTransformValue even when the
-                // registered syntax stores several <transform-function>s.
-                let mut components = ThinVec::new();
-                for item in list.components.iter() {
-                    let Self::TransformFunction(transform) = item else {
-                        return Err(());
-                    };
-                    for op in transform.0.iter() {
-                        op.to_transform_component(&mut components)?;
-                    }
-                }
-                if components.is_empty() {
-                    return Err(());
-                }
-                dest.push(TypedValue::Transform(components));
-                Ok(())
-            },
+            Self::TransformFunction(value) | Self::TransformList(value) => value.to_typed(dest),
             Self::Color(_) | Self::String(_) | Self::Url(_) => Err(()),
         }
     }
@@ -364,22 +345,13 @@ mod tests {
 
     #[test]
     fn registered_transforms_are_a_single_item_in_source_order() {
-        use crate::properties_and_values::syntax::Multiplier;
-        use crate::properties_and_values::value::ComponentList;
         use crate::typed_om::TransformComponent;
         use crate::values::generics::transform::{Transform, TransformOperation};
 
         let translate =
             TransformOperation::TranslateX(LengthPercentage::new_length(Length::new(2.)));
         let scale = TransformOperation::ScaleX(3.);
-        let value = ComputedValueComponent::TransformList(ComponentList {
-            multiplier: Multiplier::Space,
-            components: vec![
-                ComputedValueComponent::TransformFunction(Transform(vec![translate].into())),
-                ComputedValueComponent::TransformFunction(Transform(vec![scale].into())),
-            ]
-            .into(),
-        });
+        let value = ComputedValueComponent::TransformList(Transform(vec![translate, scale].into()));
         let Some(TypedValue::Transform(components)) = value.reify() else {
             panic!("expected a single transform list");
         };
