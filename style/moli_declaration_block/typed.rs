@@ -227,7 +227,11 @@ impl ParsedCssomProperty {
                         }))
                     },
                     PropertyId::NonCustom(id) => {
-                        declarations.push_with_variables(id.longhand_or_shorthand(), value);
+                        declarations.push_with_variables(
+                            id.longhand_or_shorthand(),
+                            value,
+                            id.is_legacy_mask_composite(),
+                        );
                         if let Some(counters) = context.use_counters {
                             counters.non_custom_properties.record(*id);
                         }

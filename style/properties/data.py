@@ -264,6 +264,7 @@ class Keyword(object):
         extra_gecko_values=None,
         extra_servo_values=None,
         extra_moli_values=None,
+        extra_servo_values_condition=None,
         gecko_aliases=None,
         servo_aliases=None,
         gecko_inexhaustive=None,
@@ -284,6 +285,7 @@ class Keyword(object):
         self.extra_servo_values = extra_servo_values or []
         if extra_moli_values and "CARGO_FEATURE_MOLI" in os.environ:
             self.extra_servo_values.extend(extra_moli_values)
+        self.extra_servo_values_condition = extra_servo_values_condition
         self.gecko_aliases = parse_aliases(gecko_aliases or [])
         self.servo_aliases = parse_aliases(servo_aliases or [])
         self.gecko_inexhaustive = gecko_inexhaustive or self.gecko_constant_prefix is not None
