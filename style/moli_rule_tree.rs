@@ -128,5 +128,33 @@ pub fn refresh_stylesheet_namespaces_after_cssom_mutation(stylesheet: &Styleshee
     *stylesheet.contents.write_with(&mut guard) = replacement;
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CssContainerConditionView {
+    pub name: String,
+    pub query: String,
+}
+
+/// Serialize the parsed conditions without splitting commas inside names or queries.
+pub fn container_rule_cssom_conditions(
+    conditions: &crate::stylesheets::container_rule::ContainerConditions,
+) -> Vec<CssContainerConditionView> {
+    use style_traits::ToCss;
+    conditions
+        .0
+        .iter()
+        .map(|condition| CssContainerConditionView {
+            name: if condition.name().is_none() {
+                String::new()
+            } else {
+                condition.name().to_css_string()
+            },
+            query: condition
+                .query_condition()
+                .map(ToCss::to_css_string)
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests;
