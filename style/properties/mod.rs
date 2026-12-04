@@ -1012,6 +1012,9 @@ impl PropertyDeclaration {
     /// property-specific requirement even when this method returns true for all
     /// the longhand declarations.
     pub fn may_serialize_as_part_of_shorthand(&self) -> bool {
+        if self.uses_legacy_mask_composite_syntax() {
+            return false;
+        }
         match *self {
             PropertyDeclaration::CSSWideKeyword(..)
             | PropertyDeclaration::WithVariables(..)
@@ -1020,6 +1023,23 @@ impl PropertyDeclaration {
                 unreachable!("Serializing a custom property as part of shorthand?")
             },
             _ => true,
+        }
+    }
+
+    /// Extended prefixed operators have no representation in the standard mask grammar.
+    pub(crate) fn uses_legacy_mask_composite_syntax(&self) -> bool {
+        match self {
+            PropertyDeclaration::MaskComposite(value) => value.0.iter().any(|value| {
+                use longhands::mask_composite::single_value::SpecifiedValue as Operator;
+                !matches!(
+                    value,
+                    Operator::Add | Operator::Subtract | Operator::Intersect | Operator::Exclude
+                )
+            }),
+            PropertyDeclaration::WithVariables(value) => {
+                value.id == LonghandId::MaskComposite && value.value.legacy_mask_composite
+            },
+            _ => false,
         }
     }
 
@@ -1076,6 +1096,15 @@ impl PropertyDeclaration {
             PropertyId::NonCustom(id) => id,
         };
         context.random_index.set((non_custom_id.0, 0));
+        let legacy_mask_composite =
+            cfg!(feature = "servo") && non_custom_id.name() == "-webkit-mask-composite";
+        let alias_context;
+        let context = if context.legacy_mask_composite != legacy_mask_composite {
+            alias_context = context.with_legacy_mask_composite(legacy_mask_composite);
+            &alias_context
+        } else {
+            context
+        };
         match non_custom_id.longhand_or_shorthand() {
             Ok(longhand_id) => {
                 parse_non_custom_property_declaration_value_into(
@@ -1109,6 +1138,7 @@ impl PropertyDeclaration {
                             value: Arc::new(UnparsedValue {
                                 variable_value,
                                 from_shorthand: None,
+                                legacy_mask_composite: context.legacy_mask_composite,
                             }),
                         }))
                     },
@@ -1137,6 +1167,7 @@ impl PropertyDeclaration {
                         let unparsed = Arc::new(UnparsedValue {
                             variable_value,
                             from_shorthand: Some(shorthand_id),
+                            legacy_mask_composite: context.legacy_mask_composite,
                         });
                         if shorthand_id == ShorthandId::All {
                             declarations.all_shorthand = AllShorthand::WithVariables(unparsed)
@@ -1692,6 +1723,8 @@ pub struct UnparsedValue {
     pub(super) variable_value: custom_properties::VariableValue,
     /// The shorthand this came from.
     from_shorthand: Option<ShorthandId>,
+    /// Preserve the input grammar across deferred var()/env() substitution.
+    legacy_mask_composite: bool,
 }
 
 impl ToCss for UnparsedValue {
@@ -1727,6 +1760,17 @@ pub type ShorthandsWithPropertyReferencesCache =
     FxHashMap<(ShorthandId, LonghandId), PropertyDeclaration>;
 
 impl UnparsedValue {
+    /// Retain deferred shorthand/alias parsing while adopting the cascade's URL context.
+    pub(crate) fn with_url_data(&self, url_data: &crate::stylesheets::UrlExtraData) -> Self {
+        let mut variable_value = self.variable_value.clone();
+        variable_value.url_data = url_data.clone();
+        Self {
+            variable_value,
+            from_shorthand: self.from_shorthand,
+            legacy_mask_composite: self.legacy_mask_composite,
+        }
+    }
+
     fn substitute_variables<'cache>(
         &self,
         longhand_id: LonghandId,
@@ -1778,8 +1822,8 @@ impl UnparsedValue {
                 Err(..) => return invalid_at_computed_value_time(),
             };
 
-        // As of this writing, only the base URL is used for property
-        // values.
+        // Retain the base URL and the original prefixed value grammar when
+        // parsing the result of substitution.
         //
         // NOTE(emilio): we intentionally pase `None` as the rule type here.
         // If something starts depending on it, it's probably a bug, since
@@ -1788,7 +1832,7 @@ impl UnparsedValue {
         // whether you want to do this!
         //
         // FIXME(emilio): ParsingMode is slightly fishy...
-        let context = ParserContext::new(
+        let mut context = ParserContext::new(
             Origin::Author,
             &self.variable_value.url_data,
             None,
@@ -1799,6 +1843,7 @@ impl UnparsedValue {
             None,
             attr_taint,
         );
+        context.legacy_mask_composite = self.legacy_mask_composite;
 
         let mut input = Parser::new(&css);
         input.skip_whitespace();
