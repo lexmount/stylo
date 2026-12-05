@@ -134,6 +134,11 @@ impl Device {
         *self.root_style.write() = style.clone();
     }
 
+    /// Whether this is the root style currently used for root-relative units.
+    pub fn has_root_style(&self, style: &Arc<ComputedValues>) -> bool {
+        Arc::ptr_eq(&self.root_style.read(), style)
+    }
+
     /// Publish the document root's computed style and update the bases for root
     /// font-relative units. Returns whether any of the resolved bases changed.
     /// Call this only for the primary style being adopted by the document.

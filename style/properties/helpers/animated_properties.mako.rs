@@ -263,6 +263,20 @@ impl AnimationValue {
         initial: &ComputedValues,
         attribute_tracker: &mut AttributeTracker,
     ) -> Option<Self> {
+        Self::from_declaration_with_property_lookup(
+            decl, context, style, initial, attribute_tracker, None,
+        )
+    }
+
+    /// Resolves standard keyframe declarations with a lookup for pending animated dependencies.
+    pub fn from_declaration_with_property_lookup(
+        decl: &PropertyDeclaration,
+        context: &mut Context,
+        style: &ComputedValues,
+        initial: &ComputedValues,
+        attribute_tracker: &mut AttributeTracker,
+        lookup: Option<crate::custom_properties::PropertyDependencyLookup<'_>>,
+    ) -> Option<Self> {
         use super::PropertyDeclarationVariantRepr;
 
         <%
@@ -387,6 +401,7 @@ impl AnimationValue {
                         context,
                         &mut cache,
                         attribute_tracker,
+                        lookup,
                     )
                 };
                 return AnimationValue::from_declaration(

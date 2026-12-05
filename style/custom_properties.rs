@@ -10,7 +10,7 @@ use crate::custom_properties_map::{CustomPropertiesMap, OwnMap};
 use crate::device::Device;
 use crate::dom::AttributeTracker;
 use crate::parser::ParserContext;
-use crate::properties::{CSSWideKeyword, PrioritaryPropertyId};
+use crate::properties::{CSSWideKeyword, PrioritaryPropertyId, PropertyDeclarationId};
 use crate::properties_and_values::{
     rule::Descriptors as PropertyDescriptors,
     syntax::Descriptor as SyntaxDescriptor,
@@ -19,8 +19,8 @@ use crate::properties_and_values::{
         SpecifiedIdentFunction, SpecifiedValue as SpecifiedRegisteredValue,
     },
 };
-use crate::stylesheets::UrlExtraData;
 use crate::stylesheets::container_rule::AttrReferenceSet;
+use crate::stylesheets::UrlExtraData;
 use crate::stylesheets::{CssRuleType, Origin};
 use crate::stylist::Stylist;
 use crate::typed_om::{
@@ -29,7 +29,7 @@ use crate::typed_om::{
 use crate::values::computed;
 use crate::values::generics::calc::SortKey as AttrUnit;
 use crate::values::specified::{NoCalcLength, ParsedNamespace};
-use crate::{Atom, LocalName, Namespace, Prefix, derives::*};
+use crate::{derives::*, Atom, LocalName, Namespace, Prefix};
 use cssparser::{CowRcStr, Delimiter, Parser, SourcePosition, Token, TokenSerializationType};
 use rustc_hash::FxHashMap;
 use selectors::matching::QuirksMode;
@@ -647,7 +647,7 @@ impl ReferenceFlags {
                 self |= Self::FONT_UNITS;
             }
             if self.intersects(Self::ROOT_LH_UNITS) {
-                self.remove(Self::ROOT_FONT_UNITS);
+                self.remove(Self::ROOT_LH_UNITS);
                 self |= Self::LH_UNITS;
             }
         }
@@ -944,13 +944,15 @@ impl References {
     fn has_references(&self) -> bool {
         !self.refs.is_empty()
     }
+}
 
-    pub(crate) fn non_custom_references(&self, is_root_element: bool) -> ReferenceFlags {
+impl ReferenceFlags {
+    pub(crate) fn non_custom_references(self, is_root_element: bool) -> ReferenceFlags {
         let mut mask = ReferenceFlags::NON_ROOT_DEPENDENCIES;
         if is_root_element {
             mask |= ReferenceFlags::ROOT_DEPENDENCIES
         }
-        self.flags & mask
+        self & mask
     }
 }
 
@@ -1590,6 +1592,40 @@ pub fn substitute_references_if_needed_and_apply(
     context: &mut computed::Context,
     attribute_tracker: &mut AttributeTracker,
 ) {
+    substitute_and_apply(name, kind, value, stylist, context, attribute_tracker, None);
+}
+
+/// Resolves a cascaded custom property during animation sampling. If
+/// substitution encounters a pending dependency, leave the value untouched so
+/// the caller can sample the dependency and retry.
+pub fn resolve_cascaded_custom_property(
+    name: &Name,
+    value: &Arc<VariableValue>,
+    stylist: &Stylist,
+    context: &mut computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    lookup: PropertyDependencyLookup<'_>,
+) {
+    substitute_and_apply(
+        name,
+        SubstitutionFunctionKind::Var,
+        value,
+        stylist,
+        context,
+        attribute_tracker,
+        Some(lookup),
+    );
+}
+
+fn substitute_and_apply(
+    name: &Name,
+    kind: SubstitutionFunctionKind,
+    value: &Arc<VariableValue>,
+    stylist: &Stylist,
+    context: &mut computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    lookup: Option<PropertyDependencyLookup<'_>>,
+) {
     debug_assert_ne!(kind, SubstitutionFunctionKind::Env);
     let is_var = matches!(kind, SubstitutionFunctionKind::Var);
     let registration = stylist.get_custom_property_registration(name);
@@ -1604,16 +1640,23 @@ pub fn substitute_references_if_needed_and_apply(
     }
 
     let url_data = &value.url_data;
+    let mut traversal = SubstitutionTraversal {
+        lookup,
+        ..Default::default()
+    };
     let substitution = substitute_internal(
         value,
         &context.builder.substitution_functions,
         stylist,
         context,
         attribute_tracker,
-        &mut SmallVec::new(),
+        &mut traversal,
         None,
     );
 
+    if traversal.deferred {
+        return;
+    }
     let Ok(substitution) = substitution else {
         if is_var {
             handle_invalid_at_computed_value_time(name, registration, context);
@@ -1677,6 +1720,18 @@ pub fn substitute_references_if_needed_and_apply(
             }
             return;
         }
+    }
+
+    if let Some(lookup) = traversal.lookup
+        && !custom_property_dependencies_ready(
+            registration,
+            value,
+            &substitution.css,
+            context.is_root_element(),
+            lookup,
+        )
+    {
+        return;
     }
 
     match kind {
@@ -1816,6 +1871,55 @@ pub(crate) fn remove_and_insert_initial_value(
     }
 }
 
+/// Called before reading a property during animation sampling. Return false to
+/// defer evaluation until the dependency has been sampled.
+pub type PropertyDependencyLookup<'a> = &'a mut dyn FnMut(PropertyDeclarationId<'_>) -> bool;
+
+/// Check registered property's non-custom dependencies after variable substitution.
+pub fn custom_property_dependencies_ready(
+    registration: &PropertyDescriptors,
+    specified: &VariableValue,
+    css: &str,
+    is_root: bool,
+    lookup: PropertyDependencyLookup<'_>,
+) -> bool {
+    use crate::properties::cascade::find_non_custom_references;
+    use crate::properties_and_values::syntax::data_type::DependentDataTypes;
+
+    if registration.is_universal() {
+        return true;
+    }
+    let supports_length = registration.syntax.as_ref().is_some_and(|syntax| {
+        syntax
+            .dependent_types()
+            .intersects(DependentDataTypes::LENGTH)
+    });
+    let flags = if supports_length && css != specified.css {
+        // Substitution can introduce units or discard them with an unused
+        // fallback. Inspect the actual resolved value.
+        VariableValue::parse(&mut Parser::new(css), None, &specified.url_data)
+            .map_or(ReferenceFlags::empty(), |value| value.references.flags)
+    } else {
+        specified.references.flags
+    };
+    let mut ready = true;
+    find_non_custom_references(registration, flags, is_root).for_each_non_custom(is_root, |id| {
+        if ready {
+            ready = lookup(PropertyDeclarationId::Longhand(
+                id.to_prioritary_id().to_longhand(),
+            ));
+        }
+    });
+    ready
+}
+
+#[derive(Default)]
+struct SubstitutionTraversal<'a> {
+    seen: SmallVec<[Name; 8]>,
+    lookup: Option<PropertyDependencyLookup<'a>>,
+    deferred: bool,
+}
+
 fn do_substitute_chunk<'a>(
     css: &'a str,
     start: usize,
@@ -1828,7 +1932,7 @@ fn do_substitute_chunk<'a>(
     computed_context: &computed::Context,
     references: &'a [SubstitutionFunctionReference],
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[Name; 8]>,
+    traversal: &mut SubstitutionTraversal,
     mut attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     if start == end {
@@ -1869,7 +1973,7 @@ fn do_substitute_chunk<'a>(
             stylist,
             computed_context,
             attribute_tracker,
-            seen,
+            traversal,
         )?;
 
         // Optimize the property: var(--...) case to avoid allocating at all.
@@ -1918,7 +2022,7 @@ fn substitute_one_reference<'a>(
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[Name; 8]>,
+    traversal: &mut SubstitutionTraversal,
 ) -> Result<Substitution<'a>, ()> {
     let simple_attr_subst = |s: &str| {
         Some(Substitution::new(
@@ -1929,10 +2033,15 @@ fn substitute_one_reference<'a>(
         ))
     };
     let substitution: Option<_> = match reference.substitution_kind {
-        SubstitutionFunctionKind::Var => reference
-            .name
-            .to_resolved_var_name(computed_context)
-            .and_then(|name| {
+        SubstitutionFunctionKind::Var => {
+            let name = reference.name.to_resolved_var_name(computed_context);
+            if let (Some(name), Some(lookup)) = (name.as_ref(), traversal.lookup.as_mut()) {
+                if !lookup(PropertyDeclarationId::Custom(name)) {
+                    traversal.deferred = true;
+                    return Err(());
+                }
+            }
+            name.and_then(|name| {
                 let registration = stylist.get_custom_property_registration(&name);
                 match substitution_functions.get_var(registration, &name) {
                     None => None,
@@ -1942,20 +2051,20 @@ fn substitute_one_reference<'a>(
                     // fall through to this reference's fallback rather than aborting substitution.
                     Some(v) => match v.as_universal() {
                         Some(u) if u.has_references() => {
-                            if seen.contains(&name) {
+                            if traversal.seen.contains(&name) {
                                 None
                             } else {
-                                seen.push(name.clone());
+                                traversal.seen.push(name.clone());
                                 let result = substitute_internal(
                                     u,
                                     substitution_functions,
                                     stylist,
                                     computed_context,
                                     attribute_tracker,
-                                    seen,
+                                    traversal,
                                     /* attr_taint */ None,
                                 );
-                                seen.pop();
+                                traversal.seen.pop();
                                 match result {
                                     Ok(mut substitution) => {
                                         substitution.attr_tainted |= v.attr_tainted;
@@ -1971,7 +2080,8 @@ fn substitute_one_reference<'a>(
                         )),
                     },
                 }
-            }),
+            })
+        },
         SubstitutionFunctionKind::Env => {
             let Some(name) = reference.name.as_static_name() else {
                 return Err(());
@@ -2082,6 +2192,9 @@ fn substitute_one_reference<'a>(
         return Ok(s);
     }
 
+    if traversal.deferred {
+        return Err(());
+    }
     let Some(ref fallback) = reference.fallback else {
         return Err(());
     };
@@ -2098,7 +2211,7 @@ fn substitute_one_reference<'a>(
         computed_context,
         &fallback.references.refs,
         attribute_tracker,
-        seen,
+        traversal,
         /* attr_taint */ None,
     )
 }
@@ -2110,7 +2223,7 @@ fn substitute_internal<'a>(
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[Name; 8]>,
+    traversal: &mut SubstitutionTraversal,
     attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     do_substitute_chunk(
@@ -2125,7 +2238,7 @@ fn substitute_internal<'a>(
         computed_context,
         &variable_value.references.refs,
         attribute_tracker,
-        seen,
+        traversal,
         attr_taint,
     )
 }
@@ -2138,6 +2251,26 @@ pub fn substitute<'a>(
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
 ) -> Result<SubstitutionResult<'a>, ()> {
+    substitute_with_property_lookup(
+        variable_value,
+        substitution_functions,
+        stylist,
+        computed_context,
+        attribute_tracker,
+        None,
+    )
+}
+
+/// Substitute against a map whose animated custom properties may still be
+/// pending. The caller can sample a deferred property and retry with its value.
+pub fn substitute_with_property_lookup<'a>(
+    variable_value: &'a VariableValue,
+    substitution_functions: &'a ComputedSubstitutionFunctions,
+    stylist: &Stylist,
+    computed_context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    lookup: Option<PropertyDependencyLookup<'_>>,
+) -> Result<SubstitutionResult<'a>, ()> {
     debug_assert!(variable_value.has_references());
     let mut attr_taint = AttrTaint::default();
     let v = substitute_internal(
@@ -2146,7 +2279,10 @@ pub fn substitute<'a>(
         stylist,
         computed_context,
         attribute_tracker,
-        &mut SmallVec::new(),
+        &mut SubstitutionTraversal {
+            lookup,
+            ..Default::default()
+        },
         Some(&mut attr_taint),
     )?;
     Ok(SubstitutionResult {
@@ -2174,12 +2310,11 @@ mod tests {
             value.references.refs[0].name,
             SubstitutionFunctionName::DynamicIdent(_)
         ));
-        assert!(
-            value
-                .references
-                .non_custom_references(false)
-                .intersects(ReferenceFlags::FONT_UNITS)
-        );
+        assert!(value
+            .references
+            .flags
+            .non_custom_references(false)
+            .intersects(ReferenceFlags::FONT_UNITS));
     }
 
     #[test]

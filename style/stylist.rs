@@ -1495,6 +1495,42 @@ impl Stylist {
     where
         E: TElement,
     {
+        self.cascade_style_and_visited_with_device(
+            self.device(),
+            element,
+            pseudo,
+            inputs,
+            guards,
+            parent_style,
+            layout_parent_style,
+            first_line_reparenting,
+            try_tactic,
+            rule_cache,
+            rule_cache_conditions,
+            tree_counting_caches,
+        )
+    }
+
+    /// Cascade matched rules using the supplied computed-value environment.
+    /// A separate device can carry the inputs for a historical style.
+    pub fn cascade_style_and_visited_with_device<E>(
+        &self,
+        device: &Device,
+        element: Option<E>,
+        pseudo: Option<&PseudoElement>,
+        inputs: &CascadeInputs,
+        guards: &StylesheetGuards,
+        parent_style: Option<&ComputedValues>,
+        layout_parent_style: Option<&ComputedValues>,
+        first_line_reparenting: FirstLineReparenting,
+        try_tactic: &PositionTryFallbacksTryTactic,
+        rule_cache: Option<&RuleCache>,
+        rule_cache_conditions: &mut RuleCacheConditions,
+        tree_counting_caches: &mut TreeCountingCaches,
+    ) -> Arc<ComputedValues>
+    where
+        E: TElement,
+    {
         debug_assert!(pseudo.is_some() || element.is_some(), "Huh?");
 
         // We need to compute visited values if we have visited rules or if our
@@ -1519,6 +1555,7 @@ impl Stylist {
         // FIXME(emilio): We should assert that it holds if pseudo.is_none()!
         properties::cascade::<E>(
             self,
+            device,
             pseudo.or_else(|| {
                 implemented_pseudo = element.unwrap().implemented_pseudo_element();
                 implemented_pseudo.as_ref()
@@ -1532,7 +1569,11 @@ impl Stylist {
             visited_rules,
             inputs.flags,
             inputs.included_cascade_flags,
-            rule_cache,
+            if std::ptr::eq(device, self.device()) {
+                rule_cache
+            } else {
+                None
+            },
             rule_cache_conditions,
             element,
             tree_counting_caches,
@@ -2028,6 +2069,7 @@ impl Stylist {
             &PositionTryFallbacksTryTactic::default(),
             CascadeMode::Unvisited {
                 visited_rules: None,
+                device: self.device(),
             },
             Default::default(),
             RuleCascadeFlags::empty(),

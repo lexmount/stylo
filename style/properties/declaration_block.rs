@@ -1045,6 +1045,7 @@ impl PropertyDeclarationBlock {
                     &context,
                     &mut Default::default(),
                     &mut AttributeTracker::new_dummy(),
+                    None,
                 )
                 .to_css(dest),
             (d, _) => d.to_css(dest),
