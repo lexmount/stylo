@@ -2144,9 +2144,9 @@ impl<'a> Cascade<'a> {
                 if let Some(ref fallback) = next.fallback {
                     refs_stack.push(&fallback.references);
                 }
-                if let Some(arguments) = next.attr_arguments() {
-                    has_dynamic_attr = true;
-                    refs_stack.push(&arguments.references);
+                if let Some(argument) = next.argument_value() {
+                    has_dynamic_attr |= next.substitution_kind == SubstitutionFunctionKind::Attr;
+                    refs_stack.push(&argument.references);
                     continue;
                 }
                 let Some(name) = next.name.as_static_name() else {
@@ -2402,14 +2402,14 @@ fn substitute_all(
                 continue;
             };
             let needs_fallback = 'primary: {
-                if let Some(arguments) = next.attr_arguments() {
-                    // The first argument is evaluated before looking up the attribute.
+                if let Some(argument) = next.argument_value() {
+                    // The first argument is evaluated before looking up the name.
                     // Its dependencies belong to the current node, so they can cycle
-                    // back through the attribute value or a registered property.
+                    // back through the referenced value.
                     if visit_value_references(
                         var,
-                        &arguments.references,
-                        &arguments.url_data,
+                        &argument.references,
+                        &argument.url_data,
                         index,
                         references_from_non_custom_properties,
                         context,
@@ -2423,47 +2423,28 @@ fn substitute_all(
                         break 'primary false;
                     }
                 }
-                if next.substitution_kind == SubstitutionFunctionKind::Env {
-                    // env() doesn't reference custom properties, so it never participates in
-                    // cycles; its fallback is used only when the environment doesn't provide
-                    // the variable.
-                    let Some(name) = next.name.as_static_name() else {
-                        debug_assert!(false, "env() names must be static");
-                        break 'primary true;
-                    };
-                    let device = context.stylist.device();
-                    let present = device.environment().get(name, device, url_data).is_some();
-                    break 'primary !present;
-                }
-
-                let resolved_attr = if next.substitution_kind == SubstitutionFunctionKind::Attr {
-                    next.resolve_attr(
-                        context.map(),
-                        context.stylist,
-                        context.computed_context,
-                        attribute_tracker,
-                        &mut SmallVec::new(),
-                    )
-                } else {
-                    None
-                };
-                let resolved_name = match next.substitution_kind {
-                    SubstitutionFunctionKind::Var => {
-                        next.name.to_resolved_var_name(context.computed_context)
-                    },
-                    SubstitutionFunctionKind::Attr => {
-                        resolved_attr.as_ref().map(|(name, _)| name.clone())
-                    },
-                    SubstitutionFunctionKind::Env => unreachable!("Handled above"),
-                };
-                let Some(resolved_name) = resolved_name else {
+                let (resolved, _) = next.resolve_argument(
+                    context.map(),
+                    context.stylist,
+                    context.computed_context,
+                    attribute_tracker,
+                    &mut SmallVec::new(),
+                );
+                let Some((resolved_name, attribute_data)) = resolved else {
                     break 'primary true;
                 };
+                if next.substitution_kind == SubstitutionFunctionKind::Env {
+                    let device = context.stylist.device();
+                    let present = device
+                        .environment()
+                        .get(&resolved_name, device, url_data)
+                        .is_some();
+                    break 'primary !present;
+                }
 
                 let next_var = if next.substitution_kind == SubstitutionFunctionKind::Attr {
                     // A type()-less attr() within attr(... type()) can still have nested
                     // references.
-                    let attribute_data = &resolved_attr.as_ref().unwrap().1;
                     let can_chain = attribute_data.is_typed() || matches!(var, VarType::Attr(..));
                     if !can_chain {
                         break 'primary !attribute_data
@@ -2472,7 +2453,7 @@ fn substitute_all(
                     if context.map().get_attr(&resolved_name).is_none() {
                         if let Ok(val) = get_attr_value_for_cycle_resolution(
                             &resolved_name,
-                            attribute_data,
+                            &attribute_data,
                             url_data,
                             attribute_tracker,
                         ) {
@@ -2521,11 +2502,11 @@ fn substitute_all(
                         // Resolved and computed value, no other custom references left.
                         primary_valid = true;
                     }
-                    if primary_valid && let Some((_, data)) = &resolved_attr {
+                    if primary_valid && kind == SubstitutionFunctionKind::Attr {
                         // Existing attribute tokens can still fail their declared type.
                         // Such a failure activates the fallback and its cycle edges.
-                        primary_valid =
-                            data.value_matches_type(&resolved.to_variable_value().css, url_data);
+                        primary_valid = attribute_data
+                            .value_matches_type(&resolved.to_variable_value().css, url_data);
                     }
                 }
 
