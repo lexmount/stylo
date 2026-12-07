@@ -707,6 +707,27 @@ struct RevertedSet {
     custom: PrecomputedHashMap<Name, (CascadePriority, RevertKind)>,
 }
 
+/// Lower-priority declarations for a custom property whose winning value still needs substitution.
+struct CustomPropertyCandidates<'a> {
+    base_value: Option<ComputedRegisteredValue>,
+    priority: CascadePriority,
+    lower: SmallVec<[(&'a CustomDeclarationValue, CascadePriority); 1]>,
+    next: usize,
+}
+
+impl<'a> CustomPropertyCandidates<'a> {
+    fn revert(&mut self, kind: RevertKind) -> Option<&'a CustomDeclarationValue> {
+        while let Some(&(value, priority)) = self.lower.get(self.next) {
+            self.next += 1;
+            if self.priority.allows_when_reverted(&priority, kind) {
+                self.priority = priority;
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 struct SeenSubstitutionFunctions<'a> {
     /// The boolean means whether the value may have references. If false, we don't need to bother
@@ -811,6 +832,7 @@ pub(crate) struct Cascade<'a> {
     ignore_colors: bool,
     seen: SeenSet<'a>,
     reverted: RevertedSet,
+    custom_property_candidates: PrecomputedHashMap<&'a Name, CustomPropertyCandidates<'a>>,
     author_specified: LonghandIdSet,
     declarations_to_apply_unless_overridden: DeclarationsToApplyUnlessOverriden,
     may_have_custom_property_cycles: bool,
@@ -832,6 +854,7 @@ impl<'a> Cascade<'a> {
             seen: Default::default(),
             author_specified: Default::default(),
             reverted: Default::default(),
+            custom_property_candidates: Default::default(),
             declarations_to_apply_unless_overridden: Default::default(),
             may_have_custom_property_cycles: false,
             ensured_prioritary: PrioritaryPropertyIdSet::default(),
@@ -842,18 +865,7 @@ impl<'a> Cascade<'a> {
     /// Creates a `Cascade` for resolving custom properties outside of a full cascade (e.g. for
     /// keyframes). The visited-style and position-try paths aren't reachable in this mode.
     fn new_for_custom_properties_only(stylist: &'a Stylist) -> Self {
-        Self {
-            first_line_reparenting: FirstLineReparenting::No,
-            stylist,
-            ignore_colors: false,
-            seen: Default::default(),
-            author_specified: Default::default(),
-            reverted: Default::default(),
-            declarations_to_apply_unless_overridden: Default::default(),
-            may_have_custom_property_cycles: false,
-            ensured_prioritary: PrioritaryPropertyIdSet::default(),
-            references_from_non_custom_properties: Default::default(),
-        }
+        Self::new(FirstLineReparenting::No, stylist, false)
     }
 
     fn substitute_variables_if_needed<'cache, 'decl>(
@@ -1744,7 +1756,14 @@ impl<'a> Cascade<'a> {
         }
 
         let entry = match self.seen.custom.var.entry(name) {
-            Entry::Occupied(..) => return,
+            Entry::Occupied(entry) => {
+                if *entry.get()
+                    && let Some(candidates) = self.custom_property_candidates.get_mut(name)
+                {
+                    candidates.lower.push((value, priority));
+                }
+                return;
+            },
             Entry::Vacant(v) => v,
         };
 
@@ -1755,49 +1774,82 @@ impl<'a> Cascade<'a> {
             return;
         }
 
-        let has_references = match value {
-            CustomDeclarationValue::Unparsed(unparsed_value) => {
-                // Non-custom dependency is really relevant for registered custom properties
-                // that require computed value of such dependencies.
-                unparsed_value
-                    .references
-                    .flags
-                    .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR)
-                    || !find_non_custom_references(
-                        registration,
-                        unparsed_value,
-                        context.is_root_element(),
-                    )
-                    .is_empty()
-            },
-            // XXX This matches the previous behavior but I don't think it's fully sound. Parsed
-            // values may have non-custom references, can't they? But also how do we get a parsed
-            // value at all here?
-            CustomDeclarationValue::Parsed(..) => false,
-            // If we're a wide keyword we either get an initial value or an inherited one (no
-            // references). Revert might have references, but we remove the `seen` entry, so it
-            // doesn't matter.
-            CustomDeclarationValue::CSSWideKeyword(..) => false,
-        };
-        self.may_have_custom_property_cycles |= has_references;
-        entry.insert(has_references);
+        let deferred = Self::custom_property_has_dependencies(context, registration, value);
+        self.may_have_custom_property_cycles |= deferred;
+        entry.insert(deferred);
 
+        if deferred
+            && let CustomDeclarationValue::Unparsed(value) = value
+            && value.has_references()
+        {
+            let base_value = context
+                .builder
+                .substitution_functions
+                .get_var(registration, name)
+                .cloned();
+            self.custom_property_candidates.insert(
+                name,
+                CustomPropertyCandidates {
+                    base_value,
+                    priority,
+                    lower: SmallVec::new(),
+                    next: 0,
+                },
+            );
+        }
+
+        if let Some(kind) = Self::apply_custom_property_value(
+            self.stylist,
+            context,
+            name,
+            registration,
+            value,
+            deferred,
+        ) {
+            self.seen.custom.var.remove(name);
+            self.reverted.custom.insert(name.clone(), (priority, kind));
+        }
+    }
+
+    fn custom_property_has_dependencies(
+        context: &computed::Context,
+        registration: &PropertyDescriptors,
+        declaration: &CustomDeclarationValue,
+    ) -> bool {
+        let CustomDeclarationValue::Unparsed(value) = declaration else {
+            return false;
+        };
+        value
+            .references
+            .flags
+            .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR)
+            || !find_non_custom_references(registration, value, context.is_root_element())
+                .is_empty()
+    }
+
+    fn apply_custom_property_value(
+        stylist: &Stylist,
+        context: &mut computed::Context,
+        name: &Name,
+        registration: &PropertyDescriptors,
+        value: &CustomDeclarationValue,
+        deferred: bool,
+    ) -> Option<RevertKind> {
         match value {
             CustomDeclarationValue::Unparsed(unparsed_value) => {
-                if !has_references {
+                if !deferred {
                     // If the variable value has no references to other properties, perform
                     // substitution here instead of forcing a full traversal in `substitute_all`
                     // afterwards.
-                    substitute_references_if_needed_and_apply(
+                    return substitute_references_if_needed_and_apply(
                         name,
                         SubstitutionFunctionKind::Var,
                         unparsed_value,
-                        self.stylist,
+                        stylist,
                         context,
                         // We just checked there are no attr dependencies.
                         &mut AttributeTracker::new_dummy(),
                     );
-                    return;
                 }
                 let value = ComputedRegisteredValue::universal(Arc::clone(unparsed_value));
                 context
@@ -1813,12 +1865,7 @@ impl<'a> Cascade<'a> {
                     .insert_var(registration, name, value);
             },
             CustomDeclarationValue::CSSWideKeyword(keyword) => match keyword.revert_kind() {
-                Some(revert_kind) => {
-                    self.seen.custom.var.remove(name);
-                    self.reverted
-                        .custom
-                        .insert(name.clone(), (priority, revert_kind));
-                },
+                Some(revert_kind) => return Some(revert_kind),
                 None => match keyword {
                     CSSWideKeyword::Initial => {
                         // For non-inherited custom properties, 'initial' was handled in value_may_affect_style.
@@ -1855,6 +1902,52 @@ impl<'a> Cascade<'a> {
                     | CSSWideKeyword::Unset => unreachable!(),
                 },
             },
+        }
+        None
+    }
+
+    /// Apply the next declaration allowed by the rollback, starting from the base value used
+    /// before the cascade. If the replacement needs dependency traversal, return it to the caller.
+    fn revert_custom_property(
+        &mut self,
+        context: &mut computed::Context,
+        name: &Name,
+        mut kind: RevertKind,
+    ) -> Option<Arc<VariableValue>> {
+        let registration = self.stylist.get_custom_property_registration(name);
+        let initial_values = self.stylist.get_custom_property_initial_values();
+        let map = &mut context.builder.substitution_functions;
+        let candidates = self
+            .custom_property_candidates
+            .get_mut(name)
+            .expect("substituted custom property must retain its cascade candidates");
+        if let Some(base_value) = &candidates.base_value {
+            map.insert_var(registration, name, base_value.clone());
+        } else {
+            map.remove_var(registration, name);
+        }
+
+        loop {
+            let value = candidates.revert(kind)?;
+            if !Self::value_may_affect_style(context, name, registration, initial_values, value) {
+                return None;
+            }
+            let deferred = Self::custom_property_has_dependencies(context, registration, value);
+            if let Some(revert_kind) = Self::apply_custom_property_value(
+                self.stylist,
+                context,
+                name,
+                registration,
+                value,
+                deferred,
+            ) {
+                kind = revert_kind;
+                continue;
+            }
+            return match value {
+                CustomDeclarationValue::Unparsed(value) if deferred => Some(value.clone()),
+                _ => None,
+            };
         }
     }
 
@@ -2552,7 +2645,7 @@ fn substitute_all(
                         // turned out not to. Note that if this was already computed we would've
                         // bailed out in the as_universal() check.
                         let value = value.clone();
-                        substitute_references_if_needed_and_apply(
+                        let revert = substitute_references_if_needed_and_apply(
                             name,
                             kind,
                             &value,
@@ -2560,6 +2653,7 @@ fn substitute_all(
                             context.computed_context,
                             attribute_tracker,
                         );
+                        debug_assert!(revert.is_none());
                     }
                     return None;
                 }
@@ -2605,7 +2699,7 @@ fn substitute_all(
 
         let mut self_ref = false;
         let mut lowlink = index;
-        if let Some(v) = value.as_ref() {
+        if let Some(mut value) = value {
             debug_assert!(
                 matches!(
                     var,
@@ -2614,36 +2708,70 @@ fn substitute_all(
                 "Non-custom property has references?"
             );
 
-            // Visit the references in this value...
-            let value_is_in_cycle = visit_value_references(
-                &var,
-                &v.references,
-                &v.url_data,
-                index,
-                references_from_non_custom_properties,
-                context,
-                &mut lowlink,
-                &mut self_ref,
-                attribute_tracker,
-                &mut value_non_custom_refs,
-                /* in_cycle */ false,
-            );
+            loop {
+                let value_is_in_cycle = visit_value_references(
+                    &var,
+                    &value.references,
+                    &value.url_data,
+                    index,
+                    references_from_non_custom_properties,
+                    context,
+                    &mut lowlink,
+                    &mut self_ref,
+                    attribute_tracker,
+                    &mut value_non_custom_refs,
+                    /* in_cycle */ false,
+                );
 
-            // ... Then the non-custom properties this value depends on (font-size, line-height,
-            // color-scheme), as computed by `find_non_custom_references` above.
-            let is_root = context.computed_context.is_root_element();
-            if !value_is_in_cycle && registered && !value_non_custom_refs.is_empty() {
-                value_non_custom_refs.for_each_non_custom(is_root, |r| {
-                    let _ = visit_link(
-                        VarType::NonCustom(r),
-                        index,
-                        references_from_non_custom_properties,
-                        context,
-                        &mut lowlink,
-                        &mut self_ref,
-                        attribute_tracker,
-                    );
-                });
+                // A registered value can also depend on font-size, line-height, or color-scheme.
+                let is_root = context.computed_context.is_root_element();
+                if !value_is_in_cycle && registered && !value_non_custom_refs.is_empty() {
+                    value_non_custom_refs.for_each_non_custom(is_root, |r| {
+                        let _ = visit_link(
+                            VarType::NonCustom(r),
+                            index,
+                            references_from_non_custom_properties,
+                            context,
+                            &mut lowlink,
+                            &mut self_ref,
+                            attribute_tracker,
+                        );
+                    });
+                }
+
+                if self_ref || lowlink != index || context.stack.last() != Some(&index) {
+                    break;
+                }
+                let (name, kind) = match &var {
+                    VarType::Custom(name) => (name, SubstitutionFunctionKind::Var),
+                    VarType::Attr(name) => (name, SubstitutionFunctionKind::Attr),
+                    _ => break,
+                };
+                let Some(revert_kind) = substitute_references_if_needed_and_apply(
+                    name,
+                    kind,
+                    &value,
+                    context.stylist,
+                    context.computed_context,
+                    attribute_tracker,
+                ) else {
+                    break;
+                };
+                // Keep this node active while resolving the exposed declaration. Its references
+                // can still introduce a cycle with this property or one of its dependents.
+                let Some(replacement) = context.cascade.revert_custom_property(
+                    context.computed_context,
+                    name,
+                    revert_kind,
+                ) else {
+                    break;
+                };
+                value = replacement;
+                value_non_custom_refs = find_non_custom_references(
+                    context.stylist.get_custom_property_registration(name),
+                    &value,
+                    is_root,
+                );
             }
         } else if let VarType::NonCustom(non_custom) = var {
             // line-height's resolution depends on font-size's, so its node has a graph edge to the
@@ -2736,31 +2864,8 @@ fn substitute_all(
             return None;
         }
 
-        // Not in a loop, apply the value.
-        match var {
-            VarType::Custom(ref name) | VarType::Attr(ref name) => {
-                if let Some(ref v) = value {
-                    let kind = if matches!(var, VarType::Custom(..)) {
-                        SubstitutionFunctionKind::Var
-                    } else {
-                        SubstitutionFunctionKind::Attr
-                    };
-                    // We know we're not in a loop now, perform substitution.
-                    // TODO(emilio): Merge with the cycle detection loop instead?
-                    substitute_references_if_needed_and_apply(
-                        name,
-                        kind,
-                        v,
-                        context.stylist,
-                        context.computed_context,
-                        attribute_tracker,
-                    );
-                }
-            },
-            VarType::NonCustom(non_custom) => {
-                context.apply_prioritary_property(non_custom.to_prioritary_id(), attribute_tracker);
-            },
-            VarType::Value(_) => {},
+        if let VarType::NonCustom(non_custom) = var {
+            context.apply_prioritary_property(non_custom.to_prioritary_id(), attribute_tracker);
         }
         // All resolved, so return the signal value.
         None
