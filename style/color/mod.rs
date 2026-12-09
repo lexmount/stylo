@@ -235,6 +235,9 @@ bitflags! {
         const C2_IS_NONE = 1 << 2;
         /// Whether the alpha component is `none`.
         const ALPHA_IS_NONE = 1 << 3;
+        /// All flags that identify missing components, including alpha.
+        const MISSING_COMPONENTS = Self::C0_IS_NONE.bits()
+            | Self::C1_IS_NONE.bits() | Self::C2_IS_NONE.bits() | Self::ALPHA_IS_NONE.bits();
         /// Marks that this color is in the legacy color format. This flag is
         /// only valid for the `Srgb` color space.
         const IS_LEGACY_SRGB = 1 << 4;
@@ -260,10 +263,7 @@ pub struct AbsoluteColor {
 impl PartialEq for AbsoluteColor {
     // See https://github.com/w3c/csswg-drafts/issues/13157#issuecomment-4165667681
     fn eq(&self, other: &Self) -> bool {
-        let none_flags = ColorFlags::C0_IS_NONE
-            | ColorFlags::C1_IS_NONE
-            | ColorFlags::C2_IS_NONE
-            | ColorFlags::ALPHA_IS_NONE;
+        let none_flags = ColorFlags::MISSING_COMPONENTS;
         // If both colors have the same color-space, just compare components; note that
         // any `none` components only match `none` in the other color.
         if self.color_space == other.color_space {
@@ -494,6 +494,9 @@ impl AbsoluteColor {
     /// Returns true if this color is in the legacy color syntax.
     #[inline]
     pub fn is_legacy_syntax(&self) -> bool {
+        if self.flags.intersects(ColorFlags::MISSING_COMPONENTS) {
+            return false;
+        }
         // rgb(), rgba(), hsl(), hsla(), hwb(), hwba()
         match self.color_space {
             ColorSpace::Srgb => self.flags.contains(ColorFlags::IS_LEGACY_SRGB),

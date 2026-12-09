@@ -176,8 +176,8 @@ pub fn mix_many(
     let finalize = |result: AbsoluteColor| -> AbsoluteColor {
         if flags.contains(ColorMixFlags::RESULT_IN_MODERN_SYNTAX) {
             if result.is_legacy_syntax() {
-                // If the result *MUST* be in modern syntax, then make sure it is in a color space
-                // that allows the modern syntax. So hsl and hwb will be converted to srgb.
+                // Fully specified HSL and HWB serialize as sRGB. When a
+                // channel is missing, keep the original space and its flags.
                 let mut srgb = result.to_color_space(ColorSpace::Srgb);
                 srgb.flags.remove(ColorFlags::IS_LEGACY_SRGB);
                 srgb

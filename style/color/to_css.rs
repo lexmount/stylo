@@ -8,7 +8,7 @@ use super::{
     parsing::{NumberOrAngleComponent, NumberOrPercentageComponent},
     AbsoluteColor, ColorFlags, ColorSpace,
 };
-use crate::values::normalize;
+use crate::values::{normalize, serialize_specified_dimension};
 use cssparser::color::{clamp_unit_f32, serialize_color_alpha, OPAQUE};
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, ToCss};
@@ -71,14 +71,24 @@ impl ToCss for NumberOrAngleComponent {
     }
 }
 
+fn serialize_polar_percentage<W: Write>(
+    value: Option<f32>,
+    dest: &mut CssWriter<W>,
+) -> fmt::Result {
+    match value {
+        Some(value) => serialize_specified_dimension(value, "%", !value.is_finite(), dest),
+        None => dest.write_str("none"),
+    }
+}
+
 impl ToCss for AbsoluteColor {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
     where
         W: Write,
     {
+        let has_missing_components = self.flags.intersects(ColorFlags::MISSING_COMPONENTS);
         match self.color_space {
-            ColorSpace::Srgb if self.flags.contains(ColorFlags::IS_LEGACY_SRGB) => {
-                // The "none" keyword is not supported in the rgb/rgba legacy syntax.
+            ColorSpace::Srgb if self.is_legacy_syntax() => {
                 let has_alpha = self.alpha != OPAQUE;
 
                 dest.write_str(if has_alpha { "rgba(" } else { "rgb(" })?;
@@ -91,6 +101,20 @@ impl ToCss for AbsoluteColor {
                 // Legacy syntax does not allow none components.
                 serialize_color_alpha(dest, Some(self.alpha), true)?;
 
+                dest.write_char(')')
+            },
+            ColorSpace::Hsl | ColorSpace::Hwb if has_missing_components => {
+                dest.write_str(if self.color_space == ColorSpace::Hsl {
+                    "hsl("
+                } else {
+                    "hwb("
+                })?;
+                ModernComponent(&self.c0()).to_css(dest)?;
+                dest.write_char(' ')?;
+                serialize_polar_percentage(self.c1(), dest)?;
+                dest.write_char(' ')?;
+                serialize_polar_percentage(self.c2(), dest)?;
+                serialize_color_alpha(dest, self.alpha(), false)?;
                 dest.write_char(')')
             },
             ColorSpace::Hsl | ColorSpace::Hwb => {
@@ -121,10 +145,7 @@ impl ToCss for AbsoluteColor {
                 #[cfg(debug_assertions)]
                 match self.color_space {
                     ColorSpace::Srgb => {
-                        debug_assert!(
-                            !self.flags.contains(ColorFlags::IS_LEGACY_SRGB),
-                            "legacy srgb is not a color function"
-                        );
+                        debug_assert!(!self.is_legacy_syntax());
                     },
                     ColorSpace::SrgbLinear
                     | ColorSpace::DisplayP3
