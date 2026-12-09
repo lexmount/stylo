@@ -120,7 +120,8 @@ impl<ValueType: ColorComponentType> ColorComponent<ValueType> {
             Self::ChannelKeyword(channel_keyword) => match origin_color {
                 Some(origin_color) => {
                     match origin_color.get_component_by_channel_keyword(*channel_keyword) {
-                        Ok(value) => Self::Value(ValueType::from_value(value.unwrap_or(0.0))),
+                        Ok(Some(value)) => Self::Value(ValueType::from_value(value)),
+                        Ok(None) => Self::None,
                         Err(()) => Self::ChannelKeyword(*channel_keyword),
                     }
                 },
