@@ -149,13 +149,47 @@ impl CssUrl {
 
 impl PartialEq for CssUrl {
     fn eq(&self, other: &Self) -> bool {
-        // TODO(emilio): maybe we care about equality of the specified values if
-        // present? Seems not.
+        #[cfg(feature = "moli")]
+        {
+            let is_local = |url: &Self| {
+                url.original.as_ref().is_some_and(|text| text.starts_with('#'))
+            };
+            match (is_local(self), is_local(other)) {
+                (true, true) => return self.original == other.original,
+                (true, false) | (false, true) => return false,
+                (false, false) => {},
+            }
+            if self.resolved.is_none() && other.resolved.is_none() {
+                return self.original == other.original;
+            }
+        }
         self.resolved == other.resolved
     }
 }
 
 impl Eq for CssUrl {}
+
+#[cfg(all(test, feature = "moli"))]
+mod tests {
+    use super::*;
+    use crate::context::QuirksMode;
+    use crate::moli_declaration_block::style_context;
+    use crate::stylesheets::UrlExtraData;
+
+    #[test]
+    fn url_equality_keeps_unresolved_spellings_and_local_fragments_distinct() {
+        let invalid = |text| CssUrl::new_for_testing(text);
+        assert_eq!(invalid("first.png"), invalid("first.png"));
+        assert_ne!(invalid("first.png"), invalid("second.png"));
+
+        let base = UrlExtraData::from(Url::parse("https://example.test/page").unwrap());
+        let context = style_context(&base, QuirksMode::NoQuirks);
+        let url = |text: &str| CssUrl::new_from_string(text.into(), &context, CorsMode::None);
+        assert_eq!(url("first.png"), url("./first.png"));
+        assert_eq!(url("#paint"), url("#paint"));
+        assert_ne!(url("#paint"), url("https://example.test/page#paint"));
+    }
+}
 
 impl ToCss for CssUrl {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
