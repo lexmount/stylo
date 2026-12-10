@@ -14,8 +14,11 @@ use super::{
 };
 use crate::derives::*;
 use crate::values::{
-    computed, computed::color::Color as ComputedColor, generics::Optional, normalize,
-    specified::color::Color as SpecifiedColor,
+    computed,
+    computed::color::Color as ComputedColor,
+    generics::Optional,
+    normalize,
+    specified::{calc::CalcNode, color::Color as SpecifiedColor},
 };
 use cssparser::color::{clamp_floor_256_f32, OPAQUE};
 
@@ -131,6 +134,67 @@ impl ColorFunction<SpecifiedColor> {
 }
 
 impl<Color> ColorFunction<Color> {
+    /// Return whether an absolute modern color keeps its specified calculations.
+    pub(crate) fn preserves_specified_calculations(&self) -> bool {
+        self.specified_calculations().is_some()
+    }
+
+    /// Separate calculations from literal components so the literals can use
+    /// the same unit conversion, clamping, and serialization as absolute colors.
+    fn specified_calculations(
+        &self,
+    ) -> Option<(ColorFunction<ComputedColor>, [Option<&CalcNode>; 4])> {
+        if self.origin_color().is_some() {
+            return None;
+        }
+
+        fn calculation<T>(component: &ColorComponent<T>) -> Option<&CalcNode> {
+            match component {
+                ColorComponent::Calc(node) => Some(node),
+                _ => None,
+            }
+        }
+
+        fn literal<T: Clone>(component: &ColorComponent<T>) -> ColorComponent<T> {
+            match component {
+                ColorComponent::Calc(_) => ColorComponent::None,
+                _ => component.clone(),
+            }
+        }
+
+        macro_rules! split {
+            ($variant:ident, $first:expr, $second:expr, $third:expr, $alpha:expr $(, $space:expr)?) => {{
+                let calculations = [
+                    calculation($first),
+                    calculation($second),
+                    calculation($third),
+                    calculation($alpha),
+                ];
+                if calculations.iter().all(Option::is_none) {
+                    return None;
+                }
+                let literals = ColorFunction::$variant(
+                    None.into(),
+                    literal($first),
+                    literal($second),
+                    literal($third),
+                    literal($alpha),
+                    $($space,)?
+                );
+                Some((literals, calculations))
+            }};
+        }
+
+        match self {
+            Self::Lab(_, l, a, b, alpha) => split!(Lab, l, a, b, alpha),
+            Self::Lch(_, l, c, h, alpha) => split!(Lch, l, c, h, alpha),
+            Self::Oklab(_, l, a, b, alpha) => split!(Oklab, l, a, b, alpha),
+            Self::Oklch(_, l, c, h, alpha) => split!(Oklch, l, c, h, alpha),
+            Self::Color(_, r, g, b, alpha, space) => split!(Color, r, g, b, alpha, *space),
+            _ => None,
+        }
+    }
+
     /// Map the origin color to another type.
     pub fn map_origin_color<U>(
         &self,
@@ -480,6 +544,13 @@ impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
     where
         W: std::fmt::Write,
     {
+        if let Some((literals, calculations)) = self.specified_calculations() {
+            return literals
+                .to_absolute_color()
+                .map_err(|_| std::fmt::Error)?
+                .to_css_with_calculations(dest, calculations);
+        }
+
         let (origin_color, alpha, trailing_space) = match self {
             Self::Rgb(origin_color, _, _, _, alpha) => {
                 dest.write_str("rgb(")?;

@@ -199,7 +199,9 @@ pub fn parse_color_with(
             let name = name.clone();
             return input.parse_nested_block(|arguments| {
                 let color_function = parse_color_function(context, name, arguments)?;
-                if !color_function.has_origin_color() {
+                if !color_function.has_origin_color()
+                    && !color_function.preserves_specified_calculations()
+                {
                     if let Ok(ComputedColor::Absolute(resolved)) =
                         color_function.to_computed_color(None)
                     {
