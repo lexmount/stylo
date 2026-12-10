@@ -7,6 +7,7 @@
 //! [custom]: https://drafts.csswg.org/css-variables/
 
 use crate::applicable_declarations::RevertKind;
+use crate::computed_value_flags::ComputedValueFlags;
 use crate::custom_properties_map::{CustomPropertiesMap, OwnMap};
 use crate::device::Device;
 use crate::dom::AttributeTracker;
@@ -316,7 +317,10 @@ pub(crate) struct UnparsedSubstitutionArgument {
 }
 
 impl SubstitutionFunctionName {
-    fn parse_var(input: &mut Parser, url_data: &UrlExtraData) -> Result<Self, ParseError> {
+    fn parse_custom_property(
+        input: &mut Parser,
+        url_data: &UrlExtraData,
+    ) -> Result<Self, ParseError> {
         if let Ok(name) = input.try_parse(|input| input.expect_ident_cloned()) {
             return match custom_property_name_from_ident(&name) {
                 Some(name) => Ok(Self::Static(name)),
@@ -396,7 +400,7 @@ pub struct VariableValue {
     first_token_type: TokenSerializationType,
     last_token_type: TokenSerializationType,
 
-    /// var(), env(), attr() or non-custom property (e.g. through `em`) references.
+    /// Substitution function or non-custom property (e.g. through `em`) references.
     pub references: References,
 
     /// Was this variable value attr tainted before. Used to keep attr tainting
@@ -618,6 +622,38 @@ impl ComputedCustomProperties {
     }
 }
 
+/// Look up the inherited value even when the property's registration disables inheritance.
+pub(crate) fn inherited_custom_property_value<'a>(
+    name: &Name,
+    stylist: &'a Stylist,
+    context: &'a computed::Context<'_>,
+) -> Option<&'a ComputedRegisteredValue> {
+    let registration = stylist.get_custom_property_registration(name);
+    let properties = if let Some(info) = &context.container_info {
+        info.inherited_style()
+            .map(|style| style.custom_properties())
+    } else if context.is_root_element() {
+        None
+    } else {
+        if !registration.inherits() {
+            context
+                .style()
+                .add_flags(ComputedValueFlags::INHERITS_RESET_STYLE);
+        }
+        Some(context.inherited_custom_properties())
+    };
+    let value = properties
+        .unwrap_or_else(|| stylist.get_custom_property_initial_values())
+        .get(registration, name)?;
+    // The inherited value comes from an already-cascaded style.
+    debug_assert!(
+        !value
+            .as_universal()
+            .is_some_and(|value| value.has_references())
+    );
+    Some(value)
+}
+
 /// Both specified and computed values are VariableValues, the difference is
 /// whether var() functions are expanded.
 pub type SpecifiedValue = VariableValue;
@@ -627,10 +663,10 @@ pub type ComputedValue = VariableValue;
 
 /// Set of flags to references this custom property makes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, MallocSizeOf, ToShmem)]
-pub struct ReferenceFlags(u8);
+pub struct ReferenceFlags(u16);
 
 bitflags! {
-    impl ReferenceFlags : u8 {
+    impl ReferenceFlags : u16 {
         /// At least one custom property depends on font-relative units.
         const FONT_UNITS = 1 << 0;
         /// At least one custom property depends on root element's font-relative units.
@@ -653,6 +689,8 @@ bitflags! {
         const ENV = 1 << 6;
         /// At least one var() reference.
         const VAR = 1 << 7;
+        /// At least one inherit() reference.
+        const INHERIT = 1 << 8;
     }
 }
 
@@ -665,28 +703,21 @@ impl ReferenceFlags {
         // On the root element, rem etc refer to the root's own dependencies.
         if is_root_element {
             if self.intersects(Self::ROOT_FONT_UNITS) {
-                self.remove(Self::ROOT_FONT_UNITS);
                 self |= Self::FONT_UNITS;
             }
             if self.intersects(Self::ROOT_LH_UNITS) {
-                self.remove(Self::ROOT_FONT_UNITS);
                 self |= Self::LH_UNITS;
             }
         }
 
-        for (_, r) in self.iter_names() {
-            let single = match r {
-                Self::FONT_UNITS => SingleNonCustomReference::FontUnits,
-                Self::LH_UNITS => SingleNonCustomReference::LhUnits,
-                Self::COLOR_SCHEME => SingleNonCustomReference::ColorScheme,
-                Self::ROOT_FONT_UNITS
-                | Self::ROOT_LH_UNITS
-                | Self::VAR
-                | Self::ENV
-                | Self::ATTR => continue,
-                _ => unreachable!("Unexpected single bit value"),
-            };
-            f(single);
+        for (flag, reference) in [
+            (Self::FONT_UNITS, SingleNonCustomReference::FontUnits),
+            (Self::LH_UNITS, SingleNonCustomReference::LhUnits),
+            (Self::COLOR_SCHEME, SingleNonCustomReference::ColorScheme),
+        ] {
+            if self.intersects(flag) {
+                f(reference);
+            }
         }
     }
 
@@ -765,7 +796,7 @@ impl<T> IndexMut<SingleNonCustomReference> for NonCustomReferenceMap<T> {
     }
 }
 
-/// Substitution function source: var, env, attr.
+/// Substitution function source: var, env, attr, inherit.
 #[derive(Copy, Clone, Debug, MallocSizeOf, Hash, Eq, PartialEq, ToShmem, Parse)]
 pub enum SubstitutionFunctionKind {
     /// CSS variable / custom property
@@ -774,6 +805,8 @@ pub enum SubstitutionFunctionKind {
     Env,
     /// DOM attribute
     Attr,
+    /// Parent's computed value of a custom property
+    Inherit,
 }
 
 /// A wrapper map that encapsulates both the custom properties and attributes
@@ -1376,7 +1409,9 @@ fn parse_substitution_name(
     url_data: &UrlExtraData,
 ) -> Result<(SubstitutionFunctionName, AttributeData), ParseError> {
     let name = match kind {
-        SubstitutionFunctionKind::Var => SubstitutionFunctionName::parse_var(input, url_data)?,
+        SubstitutionFunctionKind::Var | SubstitutionFunctionKind::Inherit => {
+            SubstitutionFunctionName::parse_custom_property(input, url_data)?
+        },
         SubstitutionFunctionKind::Env => {
             // The environment only exposes unindexed names.
             SubstitutionFunctionName::Static(Atom::from(input.expect_ident()?.as_ref()))
@@ -1688,6 +1723,7 @@ fn parse_declaration_value_block(
                         SubstitutionFunctionKind::Var => ReferenceFlags::VAR,
                         SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
                         SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
+                        SubstitutionFunctionKind::Inherit => ReferenceFlags::INHERIT,
                     };
                     if let Some(argument) = name.argument_value() {
                         references.flags |= argument.references.flags;
@@ -1880,7 +1916,7 @@ pub fn handle_invalid_at_computed_value_time(
         .remove_var(registration, name);
 }
 
-/// Replace `var()`, `env()`, and `attr()` functions in a pre-existing variable value.
+/// Replace substitution functions in a pre-existing variable value.
 /// A cascade-dependent keyword leaves the value untouched and asks the caller to roll back.
 pub fn substitute_references_if_needed_and_apply(
     name: &Name,
@@ -1890,7 +1926,10 @@ pub fn substitute_references_if_needed_and_apply(
     context: &mut computed::Context,
     attribute_tracker: &mut AttributeTracker,
 ) -> Option<RevertKind> {
-    debug_assert_ne!(kind, SubstitutionFunctionKind::Env);
+    debug_assert!(matches!(
+        kind,
+        SubstitutionFunctionKind::Var | SubstitutionFunctionKind::Attr
+    ));
     let is_var = matches!(kind, SubstitutionFunctionKind::Var);
     let registration = stylist.get_custom_property_registration(name);
     if is_var && !value.has_references() && registration.is_universal() {
@@ -2004,7 +2043,9 @@ pub fn substitute_references_if_needed_and_apply(
                 .substitution_functions
                 .insert_attr(name, value);
         },
-        SubstitutionFunctionKind::Env => unreachable!("Kind cannot be env."),
+        SubstitutionFunctionKind::Env | SubstitutionFunctionKind::Inherit => {
+            unreachable!("Only custom properties and attributes have cascade entries")
+        },
     }
     None
 }
@@ -2369,6 +2410,11 @@ fn substitute_one_reference<'a>(
                 .get(&name, device, url_data)
                 .map(|v| Substitution::from_value(v, /* attr_tainted */ false))
         },
+        (SubstitutionFunctionKind::Inherit, Some((name, _))) => {
+            inherited_custom_property_value(&name, stylist, computed_context).map(|value| {
+                Substitution::from_value(value.to_variable_value(), value.attr_tainted)
+            })
+        },
         // https://drafts.csswg.org/css-values-5/#attr-substitution
         (SubstitutionFunctionKind::Attr, Some((name, attribute_data))) => {
             #[cfg(feature = "gecko")]
@@ -2476,7 +2522,7 @@ fn substitute_one_reference<'a>(
     Ok(substitution)
 }
 
-/// Replace `var()`, `env()`, and `attr()` functions. Return `Err(..)` for invalid at computed time.
+/// Replace substitution functions. Return `Err(..)` for invalid at computed time.
 fn substitute_internal<'a>(
     variable_value: &'a VariableValue,
     substitution_functions: &'a ComputedSubstitutionFunctions,
@@ -2503,7 +2549,7 @@ fn substitute_internal<'a>(
     )
 }
 
-/// Replace var(), env(), and attr() functions, returning the resulting CSS string.
+/// Replace substitution functions, returning the resulting CSS string.
 pub fn substitute<'a>(
     variable_value: &'a VariableValue,
     substitution_functions: &'a ComputedSubstitutionFunctions,

@@ -12,7 +12,8 @@ use crate::custom_properties::{
     ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
     ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
     get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time,
-    remove_and_insert_initial_value, substitute_references_if_needed_and_apply,
+    inherited_custom_property_value, remove_and_insert_initial_value,
+    substitute_references_if_needed_and_apply,
 };
 use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement};
 #[cfg(feature = "gecko")]
@@ -1822,7 +1823,7 @@ impl<'a> Cascade<'a> {
         value
             .references
             .flags
-            .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR)
+            .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR | ReferenceFlags::INHERIT)
             || !find_non_custom_references(registration, value, context.is_root_element())
                 .is_empty()
     }
@@ -1986,7 +1987,7 @@ impl<'a> Cascade<'a> {
 
         if !refs
             .flags
-            .intersects(ReferenceFlags::VAR | ReferenceFlags::ATTR)
+            .intersects(ReferenceFlags::VAR | ReferenceFlags::ATTR | ReferenceFlags::INHERIT)
         {
             return;
         }
@@ -2370,7 +2371,7 @@ fn substitute_all(
     /// property feeding a `NonCustom` node), creating graph edges to the referenced substitution
     /// functions and updating `lowlink`/`self_ref` accordingly.
     ///
-    /// We follow var()/attr()/env() fallbacks only when the primary substitution function is
+    /// We follow substitution fallbacks only when the primary substitution function is
     /// guaranteed-invalid (i.e. when the fallback is actually used). This matches the substitution
     /// order and the resolution of https://github.com/w3c/csswg-drafts/issues/11500: cycles (or
     /// dependencies) that only exist through an unused fallback don't count.
@@ -2441,6 +2442,18 @@ fn substitute_all(
                         .is_some();
                     break 'primary !present;
                 }
+                if next.substitution_kind == SubstitutionFunctionKind::Inherit {
+                    // The lookup itself cannot create an edge to this element's properties.
+                    let value = inherited_custom_property_value(
+                        &resolved_name,
+                        context.stylist,
+                        context.computed_context,
+                    );
+                    if let Some(value) = value.and_then(|value| value.as_universal()) {
+                        *non_custom_references |= value.references.flags;
+                    }
+                    break 'primary value.is_none();
+                }
 
                 let next_var = if next.substitution_kind == SubstitutionFunctionKind::Attr {
                     // A type()-less attr() within attr(... type()) can still have nested
@@ -2489,7 +2502,9 @@ fn substitute_all(
                         context.map().get_var(registration, &resolved_name)
                     },
                     SubstitutionFunctionKind::Attr => context.map().get_attr(&resolved_name),
-                    SubstitutionFunctionKind::Env => unreachable!("Handled above"),
+                    SubstitutionFunctionKind::Env | SubstitutionFunctionKind::Inherit => {
+                        unreachable!("Handled above")
+                    },
                 };
                 // The primary is guaranteed-invalid if it's absent from the map, or still
                 // present but unresolved (i.e. part of a cycle currently being resolved).
@@ -2609,11 +2624,9 @@ fn substitute_all(
                 let is_root = context.computed_context.is_root_element();
                 value_non_custom_refs = find_non_custom_references(registration, value, is_root);
                 registered = !registration.is_universal();
-                let has_dependency = value
-                    .references
-                    .flags
-                    .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR)
-                    || !value_non_custom_refs.is_empty();
+                let has_dependency = value.references.flags.intersects(
+                    ReferenceFlags::ATTR | ReferenceFlags::VAR | ReferenceFlags::INHERIT,
+                ) || !value_non_custom_refs.is_empty();
                 // Nothing to resolve.
                 if !has_dependency {
                     debug_assert!(
