@@ -4692,6 +4692,8 @@ impl CascadeData {
                 | CssRule::AppearanceBase(..)
                 | CssRule::CustomMedia(..)
                 | CssRule::PositionTry(..)
+                | CssRule::Function(..)
+                | CssRule::FunctionDeclarations(..)
                 | CssRule::ViewTransition(..) => {
                     // Not affected by device changes. @custom-media is handled by the potential
                     // @media rules referencing it being handled.
