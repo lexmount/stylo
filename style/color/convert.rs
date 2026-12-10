@@ -12,7 +12,7 @@
 //! NOTE: Matrices has to be transposed from the examples in the spec for use
 //! with the `euclid` library.
 
-use crate::color::ColorComponents;
+use crate::color::{ColorComponents, LCH_POWERLESS_EPSILON, OKLCH_POWERLESS_EPSILON};
 use crate::values::normalize;
 
 type Transform = euclid::default::Transform3D<f32>;
@@ -105,6 +105,13 @@ pub fn rgb_to_hsl(from: &ColorComponents) -> ColorComponents {
         0.0
     };
 
+    // Extended-range RGB can produce negative saturation. Rotate the hue
+    // to the equivalent positive saturation before testing for powerlessness.
+    let (hue, saturation) = if saturation < 0.0 {
+        (normalize_hue(hue + 180.0), -saturation)
+    } else {
+        (hue, saturation)
+    };
     ColorComponents(hue, saturation * 100.0, lightness * 100.0)
 }
 
@@ -156,14 +163,7 @@ pub fn orthogonal_to_polar(from: &ColorComponents, e: f32) -> ColorComponents {
 
     let chroma = (a * a + b * b).sqrt();
 
-    let hue = if a.abs() < e && b.abs() < e {
-        // For extremely small values of a and b ... the reported hue angle
-        // swinging about wildly and being essentially random ... this means
-        // the hue is powerless, and treated as missing when converted into LCH
-        // or Oklch.
-        f32::NAN
-    } else if chroma.abs() < e {
-        // Very small chroma values make the hue component powerless.
+    let hue = if chroma <= e {
         f32::NAN
     } else {
         normalize_hue(b.atan2(a).to_degrees())
@@ -827,7 +827,7 @@ impl ColorSpaceConversion for Lch {
         let lab = Lab::from_xyz(from);
 
         // Then convert the Lab to LCH.
-        orthogonal_to_polar(&lab, epsilon_for_range(0.0, 100.0))
+        orthogonal_to_polar(&lab, LCH_POWERLESS_EPSILON)
     }
 
     fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
@@ -925,7 +925,7 @@ impl ColorSpaceConversion for Oklch {
         let lab = Oklab::from_xyz(from);
 
         // Then convert Oklab to OkLCH.
-        orthogonal_to_polar(&lab, epsilon_for_range(0.0, 1.0))
+        orthogonal_to_polar(&lab, OKLCH_POWERLESS_EPSILON)
     }
 
     fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {

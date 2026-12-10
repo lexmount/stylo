@@ -20,6 +20,9 @@ pub use color_function::*;
 use component::ColorComponent;
 use cssparser::color::PredefinedColorSpace;
 
+const LCH_POWERLESS_EPSILON: f32 = 0.0015;
+const OKLCH_POWERLESS_EPSILON: f32 = 0.000004;
+
 /// Number of color-mix items to reserve on the stack to avoid heap allocations.
 pub const PRE_ALLOCATED_COLOR_MIX_ITEMS: usize = 3;
 
@@ -647,6 +650,55 @@ impl AbsoluteColor {
         })
     }
 
+    /// Mark a powerless hue as missing and zero any remaining colorfulness within its threshold.
+    /// <https://drafts.csswg.org/css-color-4/#powerless>
+    fn with_powerless_hue_as_missing(mut self) -> Self {
+        let (hue, flag) = match self.color_space {
+            ColorSpace::Hwb => {
+                let white = self.c1();
+                let black = self.c2();
+                let sum = white.unwrap_or(0.0) + black.unwrap_or(0.0);
+                if sum >= 99.999 {
+                    if sum < 100.0 {
+                        match (white, black) {
+                            (Some(white), Some(_)) => self.components.2 = 100.0 - white,
+                            (Some(_), None) => self.components.1 = 100.0,
+                            (None, Some(_)) => self.components.2 = 100.0,
+                            (None, None) => {},
+                        }
+                    }
+                    (&mut self.components.0, ColorFlags::C0_IS_NONE)
+                } else {
+                    return self;
+                }
+            },
+            space => {
+                let epsilon = match space {
+                    ColorSpace::Hsl => 0.001,
+                    ColorSpace::Lch => LCH_POWERLESS_EPSILON,
+                    ColorSpace::Oklch => OKLCH_POWERLESS_EPSILON,
+                    _ => return self,
+                };
+                let colorfulness = self.c1().map(crate::values::normalize).unwrap_or(0.0);
+                if colorfulness > epsilon {
+                    return self;
+                }
+
+                // Zero only the small positive saturation or chroma. Keep
+                // an explicitly missing component and any negative value.
+                self.components.1 = colorfulness.min(0.0);
+                if space == ColorSpace::Hsl {
+                    (&mut self.components.0, ColorFlags::C0_IS_NONE)
+                } else {
+                    (&mut self.components.2, ColorFlags::C2_IS_NONE)
+                }
+            },
+        };
+        *hue = 0.0;
+        self.flags.insert(flag);
+        self
+    }
+
     /// Convert this color to the specified color space.
     pub fn to_color_space(&self, color_space: ColorSpace) -> Self {
         use ColorSpace::*;
@@ -676,10 +728,10 @@ impl AbsoluteColor {
             (Srgb, Hwb) => convert::rgb_to_hwb(&components),
             (Hsl, Srgb) => convert::hsl_to_rgb(&components),
             (Hwb, Srgb) => convert::hwb_to_rgb(&components),
-            (Lab, Lch) | (Oklab, Oklch) => convert::orthogonal_to_polar(
-                &components,
-                convert::epsilon_for_range(0.0, if color_space == Lch { 100.0 } else { 1.0 }),
-            ),
+            (Hsl, Hwb) => convert::rgb_to_hwb(&convert::hsl_to_rgb(&components)),
+            (Hwb, Hsl) => convert::rgb_to_hsl(&convert::hwb_to_rgb(&components)),
+            (Lab, Lch) => convert::orthogonal_to_polar(&components, LCH_POWERLESS_EPSILON),
+            (Oklab, Oklch) => convert::orthogonal_to_polar(&components, OKLCH_POWERLESS_EPSILON),
             (Lch, Lab) | (Oklch, Oklab) => convert::polar_to_orthogonal(&components),
 
             // All other conversions need to convert to XYZ first.
@@ -743,13 +795,20 @@ impl AbsoluteColor {
             nan_to_missing!(result.2),
             self.alpha(),
         )
+        .with_powerless_hue_as_missing()
     }
 
     /// Convert for interpolation or relative color resolution, carrying
     /// missing analogous components and sets forward.
     /// <https://drafts.csswg.org/css-color-4/#interpolation-missing>
     fn to_color_space_with_missing_components(&self, color_space: ColorSpace) -> Self {
-        let converted = self.to_color_space(color_space);
+        if self.color_space == color_space {
+            return *self;
+        }
+
+        let converted = self
+            .with_powerless_hue_as_missing()
+            .to_color_space(color_space);
         let channel_flags = [
             ColorFlags::C0_IS_NONE,
             ColorFlags::C1_IS_NONE,
@@ -757,7 +816,7 @@ impl AbsoluteColor {
         ];
         let missing =
             self.flags & ColorFlags::MISSING_COMPONENTS.difference(ColorFlags::ALPHA_IS_NONE);
-        if self.color_space == color_space || missing.is_empty() {
+        if missing.is_empty() {
             return converted;
         }
 
