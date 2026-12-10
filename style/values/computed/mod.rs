@@ -28,6 +28,7 @@ use crate::properties::{ComputedValues, StyleBuilder};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
 use crate::rule_cache::RuleCacheConditions;
 use crate::rule_tree::{CascadeLevel, RuleCascadeFlags};
+use crate::selector_map::PrecomputedHashMap;
 use crate::stylesheets::container_rule::{
     ContainerInfo, ContainerSizeQuery, ContainerSizeQueryResult,
 };
@@ -179,6 +180,12 @@ pub mod tree_counting;
 pub mod ui;
 pub mod url;
 
+pub(crate) struct FunctionScope<'a> {
+    pub(crate) parent_variables: &'a ComputedCustomProperties,
+    pub(crate) registrations: &'a PrecomputedHashMap<Name, PropertyDescriptors>,
+    pub(crate) initial_values: Option<&'a ComputedCustomProperties>,
+}
+
 /// A `Context` is all the data a specified value could ever need to compute
 /// itself and be transformed to a computed value.
 pub struct Context<'a> {
@@ -187,8 +194,8 @@ pub struct Context<'a> {
     /// border-*-style, outline-style, font-family, writing-mode...
     pub builder: StyleBuilder<'a>,
 
-    /// The calling context's computed variables when cascading a custom function body.
-    pub(crate) function_parent_variables: Option<&'a ComputedCustomProperties>,
+    /// The variables and local registrations of a custom function invocation.
+    pub(crate) function_scope: Option<FunctionScope<'a>>,
 
     /// A cached computed system font value, for use by gecko.
     ///
@@ -258,14 +265,19 @@ impl<'a> Context<'a> {
     }
 
     #[inline]
-    pub(crate) fn custom_property_registration<'stylist>(
+    pub(crate) fn custom_property_registration<'registration>(
         &self,
-        stylist: &'stylist Stylist,
+        stylist: &'registration Stylist,
         name: &Name,
-    ) -> &'stylist PropertyDescriptors {
-        if self.function_parent_variables.is_some() {
-            // Element registrations are not visible in the function body.
-            PropertyDescriptors::unregistered()
+    ) -> &'registration PropertyDescriptors
+    where
+        'a: 'registration,
+    {
+        if let Some(ref scope) = self.function_scope {
+            scope
+                .registrations
+                .get(name)
+                .unwrap_or_else(|| PropertyDescriptors::unregistered())
         } else {
             stylist.get_custom_property_registration(name)
         }
@@ -282,7 +294,7 @@ impl<'a> Context<'a> {
         let mut tree_counting_caches = TreeCountingCaches::default();
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, None, None, None),
-            function_parent_variables: None,
+            function_scope: None,
             cached_system_font: None,
             in_media_query: true,
             in_container_query: false,
@@ -325,7 +337,7 @@ impl<'a> Context<'a> {
         let quirks_mode = device.quirks_mode();
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, stylist, style, None),
-            function_parent_variables: None,
+            function_scope: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: true,
@@ -362,7 +374,7 @@ impl<'a> Context<'a> {
         }
         Self {
             builder,
-            function_parent_variables: None,
+            function_scope: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: false,
@@ -390,7 +402,7 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             builder,
-            function_parent_variables: None,
+            function_scope: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: false,
@@ -415,7 +427,7 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             builder: StyleBuilder::new(stylist.device(), Some(stylist), None, None, None, false),
-            function_parent_variables: None,
+            function_scope: None,
             cached_system_font: None,
             // Because font-relative values are disallowed in @property initial values, we do not
             // need to keep track of whether we're in a media query, whether we're in a container

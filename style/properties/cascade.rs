@@ -11,9 +11,9 @@ use crate::context::TreeCountingCaches;
 use crate::custom_properties::{
     ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
     ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
-    compute_value, get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time,
-    inherited_custom_property_value, parse_name, remove_and_insert_initial_value, substitute,
-    substitute_references_if_needed_and_apply,
+    compute_function_argument, compute_value, get_attr_value_for_cycle_resolution,
+    handle_invalid_at_computed_value_time, inherited_custom_property_value, parse_name,
+    remove_and_insert_initial_value, substitute, substitute_references_if_needed_and_apply,
 };
 use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement};
 #[cfg(feature = "gecko")]
@@ -35,14 +35,17 @@ use crate::shared_lock::StylesheetGuards;
 use crate::style_adjuster::StyleAdjuster;
 use crate::stylesheets::UrlExtraData;
 use crate::stylesheets::container_rule::ContainerSizeQuery;
-use crate::stylesheets::function_rule::{FunctionDeclarations, FunctionDescriptorName};
+use crate::stylesheets::function_rule::{
+    FunctionDeclarations, FunctionDescriptorName, FunctionParameter,
+};
 use crate::stylesheets::layer_rule::LayerOrder;
 use crate::stylist::Stylist;
 use crate::values::computed::ToComputedValue;
 #[cfg(feature = "gecko")]
 use crate::values::specified::length::FontBaseSize;
 use crate::values::specified::position::PositionTryFallbacksTryTactic;
-use crate::values::{computed, specified};
+use crate::values::{Parser, computed, specified};
+use cssparser::Delimiter;
 use rustc_hash::FxHashMap;
 use selectors::matching::ElementSelectorFlags;
 use servo_arc::Arc;
@@ -50,7 +53,7 @@ use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::cmp;
 use std::collections::hash_map::Entry;
-use style_traits::ToCss;
+use style_traits::{ParseError, StyleParseErrorKind, ToCss};
 
 /// Whether we're resolving a style with the purposes of reparenting for ::first-line.
 #[derive(Copy, Clone)]
@@ -829,15 +832,76 @@ impl<'a> KeyframeCustomPropertiesBuilder<'a> {
     }
 }
 
-/// Compute the result of a parameterless custom function. The caller supplies the
-/// applicable descriptors in source order, with conditional rules already evaluated.
+/// A custom function call and the descriptors enabled at the call site.
+pub struct CustomFunctionInvocation<'a> {
+    /// Declared parameters in positional order.
+    pub parameters: &'a [FunctionParameter],
+    /// The CSS between the parentheses of the call.
+    pub arguments: &'a str,
+    /// Applicable descriptors in source order.
+    pub body: &'a FunctionDeclarations,
+}
+
+fn parse_function_arguments(
+    css: &str,
+    url_data: &UrlExtraData,
+    limit: usize,
+) -> Result<Vec<Option<VariableValue>>, ()> {
+    let mut input = Parser::new(css);
+    let mut arguments = Vec::new();
+    while !input.is_exhausted() {
+        if arguments.len() == limit {
+            return Err(());
+        }
+        let value = input
+            .parse_until_before(Delimiter::Comma, |input| {
+                if input.is_exhausted() {
+                    return Ok(None);
+                }
+                if input
+                    .try_parse(|input| input.expect_curly_bracket_block())
+                    .is_ok()
+                {
+                    let argument = input.parse_nested_block(|input| {
+                        if input.is_exhausted() {
+                            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                        }
+                        VariableValue::parse(input, None, url_data)
+                    })?;
+                    return Ok(Some(argument));
+                }
+                // A top-level brace block can only appear as the entire argument.
+                let state = input.state();
+                while let Ok(token) = input.next() {
+                    if matches!(token, cssparser::Token::CurlyBracketBlock) {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                    }
+                }
+                input.reset(&state);
+                VariableValue::parse(input, None, url_data).map(Some)
+            })
+            .map_err(|_| ())?;
+        arguments.push(value);
+        if !input.is_exhausted() {
+            input.expect_comma().map_err(|_| ())?;
+        }
+    }
+    Ok(arguments)
+}
+
+/// Evaluate the function's arguments and body against the caller's computed style.
 pub fn compute_custom_function_body<E: TElement>(
     stylist: &Stylist,
     element: E,
     caller_style: &ComputedValues,
     caller_property: &Name,
-    body: &FunctionDeclarations,
+    invocation: CustomFunctionInvocation<'_>,
 ) -> Result<String, ()> {
+    let CustomFunctionInvocation {
+        parameters,
+        arguments,
+        body,
+    } = invocation;
     let mut locals = PrecomputedHashMap::default();
     let mut result = None;
     for (name, value) in &body.descriptors {
@@ -845,27 +909,32 @@ pub fn compute_custom_function_body<E: TElement>(
             FunctionDescriptorName::Result => result = Some(value),
             FunctionDescriptorName::Variable(name) => {
                 let name = Name::from(parse_name(name.0.as_ref()).expect("parsed function local"));
-                let keyword =
-                    CSSWideKeyword::parse(&mut crate::values::Parser::new(value.css_text()));
-                let value = match keyword {
-                    Ok(CSSWideKeyword::Inherit) => {
-                        locals.remove(&name);
-                        continue;
-                    },
-                    Ok(_) => CustomDeclarationValue::CSSWideKeyword(CSSWideKeyword::Initial),
-                    Err(()) => CustomDeclarationValue::Unparsed(value.clone()),
-                };
+                let value = CustomDeclarationValue::Unparsed(value.clone());
                 locals.insert(name.clone(), CustomDeclaration { name, value });
             },
         }
     }
     let result = result.ok_or(())?;
     let return_type = &body.return_type;
-    if locals.is_empty() && !result.has_references() && return_type.is_universal() {
+    let caller_variables = caller_style.custom_properties();
+    let caller_value = caller_variables.get_for_cssom(caller_property);
+    let argument_url = caller_value
+        .and_then(ComputedRegisteredValue::as_universal)
+        .map_or(&result.url_data, |value| &value.url_data);
+    let mut arguments = parse_function_arguments(arguments, argument_url, parameters.len())?;
+    if caller_value.is_some_and(|value| value.attr_tainted) {
+        for argument in arguments.iter_mut().flatten() {
+            argument.explicitly_attr_tainted = true;
+        }
+    }
+    if parameters.is_empty()
+        && locals.is_empty()
+        && !result.has_references()
+        && return_type.is_universal()
+    {
         return Ok(result.css_text().to_owned());
     }
 
-    let caller_variables = caller_style.custom_properties();
     let mut parent = ComputedCustomProperties {
         inherited: caller_variables.inherited.clone(),
         non_inherited: Default::default(),
@@ -877,6 +946,27 @@ pub fn compute_custom_function_body<E: TElement>(
     }
     parent.inherited.remove(caller_property);
 
+    let parameter_names = parameters
+        .iter()
+        .map(|parameter| {
+            Name::from(parse_name(parameter.name.0.as_ref()).expect("parsed function parameter"))
+        })
+        .collect::<Vec<_>>();
+    let registrations = parameter_names
+        .iter()
+        .zip(parameters)
+        .map(|(name, parameter)| {
+            (
+                name.clone(),
+                PropertyDescriptors {
+                    syntax: Some(parameter.syntax.clone()),
+                    inherits: None,
+                    initial_value: None,
+                },
+            )
+        })
+        .collect::<PrecomputedHashMap<_, _>>();
+    let mut parameter_values = ComputedCustomProperties::default();
     let mut conditions = RuleCacheConditions::default();
     let mut tree_counting = TreeCountingCaches::default();
     let mut context = computed::Context::new(
@@ -888,17 +978,66 @@ pub fn compute_custom_function_body<E: TElement>(
         &element,
         &mut tree_counting,
     );
-    context.function_parent_variables = Some(&parent);
-    let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, parent.clone());
+    context.function_scope = Some(computed::FunctionScope {
+        parent_variables: &parent,
+        registrations: &registrations,
+        initial_values: None,
+    });
     let priority = CascadePriority::new(
         CascadeLevel::same_tree_author_normal(),
         LayerOrder::root(),
         RuleCascadeFlags::empty(),
     );
+    let mut attributes = AttributeTracker::new(&element);
+    let mut bindings = parent.clone();
+    if !parameters.is_empty() {
+        // Arguments are evaluated in the caller's scope. Parameter defaults are
+        // cascaded separately so they see the other parameters before any locals.
+        context.builder.substitution_functions =
+            ComputedSubstitutionFunctions::new(Some(parent.clone()), None);
+        let mut defaults = Vec::new();
+        for (index, (name, parameter)) in parameter_names.iter().zip(parameters).enumerate() {
+            bindings.inherited.remove(name);
+            let argument = arguments.get(index).and_then(Option::as_ref);
+            let computed = argument.and_then(|argument| {
+                compute_function_argument(
+                    argument,
+                    &registrations[name],
+                    stylist,
+                    &context,
+                    &mut attributes,
+                )
+            });
+            if let Some(value) = computed {
+                bindings.inherited.insert(name, value);
+            } else if let Some(ref default) = parameter.default_value {
+                defaults.push(CustomDeclaration {
+                    name: name.clone(),
+                    value: CustomDeclarationValue::Unparsed(default.clone()),
+                });
+            }
+        }
+        let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
+        for default in &defaults {
+            cascade.cascade(&mut context, default, priority);
+        }
+        cascade.build(&mut context, &mut attributes);
+        bindings = context
+            .builder
+            .substitution_functions
+            .custom_properties
+            .clone();
+    }
+    for name in &parameter_names {
+        if let Some(value) = bindings.inherited.get(name) {
+            parameter_values.inherited.insert(name, value.clone());
+        }
+    }
+    context.function_scope.as_mut().unwrap().initial_values = Some(&parameter_values);
+    let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
     for local in locals.values() {
         cascade.cascade(&mut context, local, priority);
     }
-    let mut attributes = AttributeTracker::new(&element);
     cascade.build(&mut context, &mut attributes);
 
     let (css, attr_taint) = if result.has_references() {
@@ -2205,7 +2344,7 @@ impl<'a> Cascade<'a> {
                         debug_assert!(registration.inherits(), "Should've been handled earlier");
                         // Don't bother overwriting an existing value with the initial value
                         // specified in the registration.
-                        if context.function_parent_variables.is_none()
+                        if context.function_scope.is_none()
                             && let Some(initial_value) = initial_values.get(registration, name)
                         {
                             return existing_value != initial_value;

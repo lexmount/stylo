@@ -628,8 +628,8 @@ pub(crate) fn inherited_custom_property_value<'a>(
     stylist: &'a Stylist,
     context: &'a computed::Context<'_>,
 ) -> Option<&'a ComputedRegisteredValue> {
-    if let Some(properties) = context.function_parent_variables {
-        return properties.get_for_cssom(name);
+    if let Some(ref scope) = context.function_scope {
+        return scope.parent_variables.get_for_cssom(name);
     }
     let registration = stylist.get_custom_property_registration(name);
     let properties = if let Some(info) = &context.container_info {
@@ -1883,7 +1883,7 @@ pub fn handle_invalid_at_computed_value_time(
     registration: &PropertyDescriptors,
     context: &mut computed::Context,
 ) {
-    if !registration.is_universal() {
+    if context.function_scope.is_none() && !registration.is_universal() {
         // For the root element, inherited maps are empty. We should just
         // use the initial value if any, rather than removing the name.
         if registration.inherits() && !context.builder.is_root_element {
@@ -1935,7 +1935,11 @@ pub fn substitute_references_if_needed_and_apply(
     ));
     let is_var = matches!(kind, SubstitutionFunctionKind::Var);
     let registration = context.custom_property_registration(stylist, name);
-    if is_var && !value.has_references() && registration.is_universal() {
+    if is_var
+        && !value.has_references()
+        && registration.is_universal()
+        && context.function_scope.is_none()
+    {
         // Trivial path: no references and no need to compute the value, just apply it directly.
         let computed_value = ComputedRegisteredValue::universal(Arc::clone(value));
         context
@@ -1975,13 +1979,28 @@ pub fn substitute_references_if_needed_and_apply(
         };
 
         if let Ok(kw) = css_wide_kw {
-            if let Some(parent) = context.function_parent_variables {
-                let inherited = (kw == CSSWideKeyword::Inherit)
-                    .then(|| parent.get_for_cssom(name))
-                    .flatten();
+            if let Some(ref scope) = context.function_scope {
+                let value =
+                    match kw {
+                        CSSWideKeyword::Initial => scope
+                            .initial_values
+                            .and_then(|values| values.get_for_cssom(name))
+                            .cloned(),
+                        CSSWideKeyword::Inherit => scope
+                            .parent_variables
+                            .get_for_cssom(name)
+                            .and_then(|value| {
+                                let variable = value.to_variable_value();
+                                let url_data = variable.url_data.clone();
+                                Substitution::from_value(variable, value.attr_tainted)
+                                    .into_value(&url_data, registration, context)
+                                    .ok()
+                            }),
+                        _ => None,
+                    };
                 let variables = &mut context.builder.substitution_functions;
-                if let Some(value) = inherited {
-                    variables.insert_var(registration, name, value.clone());
+                if let Some(value) = value {
+                    variables.insert_var(registration, name, value);
                 } else {
                     variables.remove_var(registration, name);
                 }
@@ -2587,6 +2606,33 @@ pub fn substitute<'a>(
         css: v.css,
         attr_taint,
     })
+}
+
+/// Resolve an argument in the caller's context and compute its parameter type.
+pub(crate) fn compute_function_argument(
+    value: &VariableValue,
+    registration: &PropertyDescriptors,
+    stylist: &Stylist,
+    context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+) -> Option<ComputedRegisteredValue> {
+    let mut substitution = substitute_internal(
+        value,
+        &context.builder.substitution_functions,
+        stylist,
+        context,
+        attribute_tracker,
+        &mut SmallVec::new(),
+        None,
+    )
+    .ok()?;
+    substitution.attr_tainted |= value.explicitly_attr_tainted;
+    if CSSWideKeyword::parse(&mut Parser::new(&substitution.css)).is_ok() {
+        return None;
+    }
+    substitution
+        .into_value(&value.url_data, registration, context)
+        .ok()
 }
 
 #[cfg(test)]
