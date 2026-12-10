@@ -1016,7 +1016,6 @@ impl<'a> Cascade<'a> {
         context: &mut computed::Context,
         shorthand_cache: &'cache mut ShorthandsWithPropertyReferencesCache,
         declaration: &'decl PropertyDeclaration,
-        scope: CascadeLevel,
         attribute_tracker: &mut AttributeTracker,
         lookup: Option<PropertyDependencyLookup<'_>>,
     ) -> Cow<'decl, PropertyDeclaration>
@@ -1047,8 +1046,7 @@ impl<'a> Cascade<'a> {
             context.builder.stylist.is_some(),
             "Need a Stylist to substitute variables!"
         );
-        let old_scope = std::mem::replace(&mut context.scope, scope);
-        let result = declaration.value.substitute_variables(
+        declaration.value.substitute_variables(
             declaration.id,
             context.builder.substitution_functions(),
             context.builder.stylist.unwrap(),
@@ -1056,9 +1054,7 @@ impl<'a> Cascade<'a> {
             shorthand_cache,
             attribute_tracker,
             lookup,
-        );
-        context.scope = old_scope;
-        result
+        )
     }
 
     fn apply_one_prioritary_property(
@@ -1292,7 +1288,6 @@ impl<'a> Cascade<'a> {
             context,
             cache,
             declaration,
-            priority.cascade_level(),
             attribute_tracker,
             lookup,
         );
@@ -2017,22 +2012,6 @@ impl<'a> Cascade<'a> {
     ) -> Option<RevertKind> {
         match value {
             CustomDeclarationValue::Unparsed(unparsed_value) => {
-                // Substitution may run after the declaration's cascade priority has been lost.
-                // Copy the tokens only for calls crossing a shadow boundary.
-                #[cfg(feature = "moli")]
-                let mut scoped;
-                #[cfg(feature = "moli")]
-                let unparsed_value = if priority.cascade_level().shadow_order()
-                    != CascadeLevel::same_tree_author_normal().shadow_order()
-                    && unparsed_value.references.has_functions
-                {
-                    scoped = unparsed_value.clone();
-                    Arc::make_mut(&mut scoped).references.function_scope =
-                        Some(priority.cascade_level());
-                    &scoped
-                } else {
-                    unparsed_value
-                };
                 if !deferred {
                     // If the variable value has no references to other properties, perform
                     // substitution here instead of forcing a full traversal in `substitute_all`
@@ -2180,7 +2159,10 @@ impl<'a> Cascade<'a> {
         let value = &v.value.variable_value;
         let refs = &value.references;
 
-        if !refs.depends_on_substitution() {
+        if !refs
+            .flags
+            .intersects(ReferenceFlags::VAR | ReferenceFlags::ATTR | ReferenceFlags::INHERIT)
+        {
             return;
         }
 
@@ -2267,10 +2249,6 @@ impl<'a> Cascade<'a> {
         };
         match value {
             CustomDeclarationValue::Unparsed(value) => {
-                #[cfg(feature = "moli")]
-                if value.references.has_functions {
-                    return true;
-                }
                 // Don't bother overwriting an existing value with the same
                 // specified value.
                 if let Some(existing_value) = existing_value.as_universal() {
@@ -2598,11 +2576,6 @@ fn substitute_all(
                 let _ = refs_stack.pop();
                 continue;
             };
-            #[cfg(feature = "moli")]
-            if matches!(next.substitution_kind, SubstitutionFunctionKind::Function) {
-                // Function recursion is guarded by the substitution traversal.
-                continue;
-            }
             let needs_fallback = 'primary: {
                 if let Some(argument) = next.argument_value() {
                     // The first argument is evaluated before looking up the name.
@@ -2706,8 +2679,6 @@ fn substitute_all(
                     SubstitutionFunctionKind::Env | SubstitutionFunctionKind::Inherit => {
                         unreachable!("Handled above")
                     },
-                    #[cfg(feature = "moli")]
-                    SubstitutionFunctionKind::Function => unreachable!("Handled above"),
                 };
                 // The primary is guaranteed-invalid if it's absent from the map, or still
                 // present but unresolved (i.e. part of a cycle currently being resolved).
@@ -2828,8 +2799,9 @@ fn substitute_all(
                 value_non_custom_refs =
                     find_non_custom_references(registration, value.references.flags, is_root);
                 registered = !registration.is_universal();
-                let has_dependency =
-                    value.references.depends_on_substitution() || !value_non_custom_refs.is_empty();
+                let has_dependency = value.references.flags.intersects(
+                    ReferenceFlags::ATTR | ReferenceFlags::VAR | ReferenceFlags::INHERIT,
+                ) || !value_non_custom_refs.is_empty();
                 // Nothing to resolve.
                 if !has_dependency {
                     debug_assert!(

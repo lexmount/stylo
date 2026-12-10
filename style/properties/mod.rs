@@ -932,21 +932,8 @@ fn parse_non_custom_property_declaration_value_into(
     }
     saw_arbitrary_substitution_functions =
         saw_arbitrary_substitution_functions || input.seen_arbitrary_substitution_functions();
-    if invalid {
+    if !saw_arbitrary_substitution_functions || invalid {
         return Err(err);
-    }
-    if !saw_arbitrary_substitution_functions {
-        #[cfg(not(feature = "moli"))]
-        return Err(err);
-        // cssparser tracks a fixed list of function names. Reject ordinary
-        // invalid declarations cheaply, then let VariableValue check the tokens.
-        #[cfg(feature = "moli")]
-        {
-            let source = input.slice_from(start_pos);
-            if !source.contains('(') || !(source.contains("--") || source.contains('\\')) {
-                return Err(err);
-            }
-        }
     }
     input.reset(start);
     let value = custom_properties::VariableValue::parse(
@@ -954,10 +941,6 @@ fn parse_non_custom_property_declaration_value_into(
         Some(&context.namespaces.prefixes),
         context.url_data,
     )?;
-    #[cfg(feature = "moli")]
-    if !saw_arbitrary_substitution_functions && !value.references.has_functions {
-        return Err(err);
-    }
     parsed_custom(declarations, value);
     Ok(())
 }

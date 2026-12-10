@@ -1035,18 +1035,6 @@ pub trait TElement:
 
 /// Provides element-level context needed during style computation.
 pub trait ElementContext {
-    /// Look up a dashed function in the declaring tree and match its container conditions.
-    #[cfg(feature = "moli")]
-    fn function_result(
-        &self,
-        _stylist: &crate::stylist::Stylist,
-        _name: &crate::Atom,
-        _scope: &mut crate::custom_properties::FunctionScope,
-        _flags: &mut crate::computed_value_flags::ComputedValueFlags,
-    ) -> crate::custom_properties::FunctionValue {
-        crate::custom_properties::FunctionValue::Unknown
-    }
-
     /// Opaque handle to the element.
     fn opaque_element(&self) -> Option<OpaqueElement>;
 
@@ -1063,21 +1051,6 @@ pub trait ElementContext {
 }
 
 impl<T: TElement> ElementContext for T {
-    #[cfg(feature = "moli")]
-    fn function_result(
-        &self,
-        stylist: &crate::stylist::Stylist,
-        name: &crate::Atom,
-        scope: &mut crate::custom_properties::FunctionScope,
-        flags: &mut crate::computed_value_flags::ComputedValueFlags,
-    ) -> crate::custom_properties::FunctionValue {
-        use crate::custom_properties::FunctionValue;
-        let Some(rule) = stylist.lookup_function(name, scope, *self) else {
-            return FunctionValue::Unknown;
-        };
-        FunctionValue::Defined(rule.evaluate(stylist, *self, flags))
-    }
-
     fn opaque_element(&self) -> Option<OpaqueElement> {
         Some(self.opaque())
     }
