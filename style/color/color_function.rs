@@ -462,13 +462,16 @@ impl ColorFunction<ComputedColor> {
             .origin_color()
             .map(|o| ComputedColor::Absolute(o.resolve_to_absolute(current_color)));
         let resolved = self.to_computed_value(None, origin);
-        resolved.to_absolute_color().unwrap_or_else(|_| {
-            debug_assert!(
-                false,
-                "the color could not be resolved even with a currentcolor specified?"
-            );
-            AbsoluteColor::TRANSPARENT_BLACK
-        })
+        resolved
+            .to_absolute_color()
+            .map(AbsoluteColor::with_normalized_lch_hue)
+            .unwrap_or_else(|_| {
+                debug_assert!(
+                    false,
+                    "the color could not be resolved even with a currentcolor specified?"
+                );
+                AbsoluteColor::TRANSPARENT_BLACK
+            })
     }
 }
 
