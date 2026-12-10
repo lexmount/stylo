@@ -41,7 +41,7 @@ use super::{
     PropertyDeclarationId, PropertyId, NonCustomPropertyId,
     NonCustomPropertyIdSet, PrioritaryPropertyIdSet, PropertyFlags, SourcePropertyDeclaration,
     LonghandIdSet, VariableDeclaration, CustomDeclaration,
-    WideKeywordDeclaration, NonCustomPropertyIterator, TransitionPropertyIterator,
+    WideKeywordDeclaration, SystemFontDeclaration, NonCustomPropertyIterator, TransitionPropertyIterator,
 };
 use debug_unreachable::debug_unreachable;
 
@@ -1070,6 +1070,16 @@ impl ShorthandId {
             % endfor
         ];
 
+        #[cfg(feature = "moli")]
+        if self == Self::Font {
+            if let Ok(font) = input.try_parse(|input| input.parse_entirely(SystemFont::parse)) {
+                for id in self.longhands() {
+                    declarations.push(PropertyDeclaration::SystemFont(SystemFontDeclaration { id, font }));
+                }
+                return Ok(());
+            }
+        }
+
         (PARSE_INTO[self as usize])(declarations, context, input)
     }
 }
@@ -1156,6 +1166,9 @@ impl PropertyDeclaration {
     #[inline]
     pub fn id(&self) -> PropertyDeclarationId<'_> {
         match *self {
+            PropertyDeclaration::SystemFont(ref declaration) => {
+                return PropertyDeclarationId::Longhand(declaration.id);
+            }
             PropertyDeclaration::Custom(ref declaration) => {
                 return PropertyDeclarationId::Custom(&declaration.name)
             }
@@ -1202,7 +1215,7 @@ impl PropertyDeclaration {
                     keyword,
                 })
             }
-            PropertyDeclaration::Custom(..) => return self.clone(),
+            PropertyDeclaration::SystemFont(..) | PropertyDeclaration::Custom(..) => return self.clone(),
             % for prop in data.longhands:
             PropertyDeclaration::${prop.camel_case}(..) => {},
             % endfor

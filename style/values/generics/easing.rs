@@ -23,7 +23,7 @@ use crate::derives::*;
 #[value_info(ty = "TIMING_FUNCTION")]
 #[repr(u8, C)]
 pub enum TimingFunction<Integer, Number, LinearStops> {
-    /// `linear | ease | ease-in | ease-out | ease-in-out`
+    /// `linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end`
     Keyword(TimingKeyword),
     /// `cubic-bezier(<number>, <number>, <number>, <number>)`
     #[allow(missing_docs)]
@@ -35,11 +35,10 @@ pub enum TimingFunction<Integer, Number, LinearStops> {
         x2: Number,
         y2: Number,
     },
-    /// `step-start | step-end | steps(<integer>, [ <step-position> ]?)`
+    /// `steps(<integer>, [ <step-position> ]?)`
     /// `<step-position> = jump-start | jump-end | jump-none | jump-both | start | end`
     #[css(comma, function)]
     #[typed(skip)]
-    #[value_info(other_values = "step-start,step-end")]
     Steps(Integer, #[css(skip_if = "is_end")] StepPosition),
     /// linear([<linear-stop>]#)
     /// <linear-stop> = <output> && <linear-stop-length>?
@@ -74,6 +73,8 @@ pub enum TimingKeyword {
     EaseIn,
     EaseOut,
     EaseInOut,
+    StepStart,
+    StepEnd,
 }
 
 /// Before flag, defined as per https://drafts.csswg.org/css-easing/#before-flag

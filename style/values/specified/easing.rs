@@ -13,7 +13,6 @@ use crate::values::specified::number::parse_number_with_clamping_mode;
 use crate::values::specified::percentage::ToPercentage;
 use crate::values::specified::{AnimationName, Integer, Number, Percentage};
 use cssparser::{Delimiter, Parser, Token, match_ignore_ascii_case};
-use selectors::parser::SelectorParseErrorKind;
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{ParseError, StyleParseErrorKind};
 
@@ -24,18 +23,6 @@ impl Parse for TimingFunction {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(keyword) = input.try_parse(TimingKeyword::parse) {
             return Ok(GenericTimingFunction::Keyword(keyword));
-        }
-        if let Ok(ident) = input.try_parse(|i| i.expect_ident_cloned()) {
-            let position = match_ignore_ascii_case! { &ident,
-                "step-start" => StepPosition::Start,
-                "step-end" => StepPosition::End,
-                _ => {
-                    return Err(ParseError::custom(
-                        SelectorParseErrorKind::UnexpectedIdent
-                    ));
-                },
-            };
-            return Ok(GenericTimingFunction::Steps(Integer::new(1), position));
         }
         let function = input.expect_function()?.clone();
         input.parse_nested_block(move |i| {
@@ -189,11 +176,19 @@ impl TimingFunction {
                     y2: y2.resolve()?,
                 }
             },
-            GenericTimingFunction::Keyword(keyword) => GenericTimingFunction::Keyword(*keyword),
+            GenericTimingFunction::Keyword(keyword) => compute_keyword(*keyword),
             GenericTimingFunction::LinearFunction(function) => {
                 GenericTimingFunction::LinearFunction(function.clone())
             },
         })
+    }
+}
+
+fn compute_keyword(keyword: TimingKeyword) -> ComputedTimingFunction {
+    match keyword {
+        TimingKeyword::StepStart => GenericTimingFunction::Steps(1, StepPosition::Start),
+        TimingKeyword::StepEnd => GenericTimingFunction::Steps(1, StepPosition::End),
+        keyword => GenericTimingFunction::Keyword(keyword),
     }
 }
 
@@ -216,7 +211,7 @@ impl ToComputedValue for TimingFunction {
                     y2: y2.to_computed_value(context),
                 }
             },
-            GenericTimingFunction::Keyword(keyword) => GenericTimingFunction::Keyword(*keyword),
+            GenericTimingFunction::Keyword(keyword) => compute_keyword(*keyword),
             GenericTimingFunction::LinearFunction(function) => {
                 GenericTimingFunction::LinearFunction(function.clone())
             },

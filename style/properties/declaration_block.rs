@@ -52,6 +52,11 @@ use style_traits::{
 };
 use thin_vec::ThinVec;
 
+#[cfg(feature = "moli")]
+mod compact_all;
+#[cfg(feature = "moli")]
+use compact_all::CompactAll;
+
 /// A set of property declarations including animations and transitions.
 #[derive(Default)]
 pub struct AnimationDeclarations {
@@ -81,6 +86,19 @@ enum DeclarationUpdate {
     /// The given declaration cannot be updated in-place, and an existing
     /// one needs to be removed at the given position.
     AppendAndRemove { pos: usize },
+}
+
+fn same_declared_value(left: &PropertyDeclaration, right: &PropertyDeclaration) -> bool {
+    #[cfg(feature = "moli")]
+    if let (PropertyDeclaration::WithVariables(a), PropertyDeclaration::WithVariables(b)) =
+        (left, right)
+    {
+        if a.value.from_shorthand.is_some() && b.value.from_shorthand.is_some() {
+            return Arc::ptr_eq(&a.value, &b.value);
+        }
+        return a == b && a.value.variable_value.url_data == b.value.variable_value.url_data;
+    }
+    left == right
 }
 
 /// A struct describes how a declaration block should be updated by
@@ -242,6 +260,9 @@ pub struct PropertyDeclarationBlock {
     /// The set of properties that are present in the block.
     property_ids: PropertyDeclarationIdSet,
 
+    #[cfg(feature = "moli")]
+    compact_all: Option<Box<CompactAll>>,
+
     /// Whether this declaration block may be mutated by CSSOM without copying.
     /// Set when a declaration is shared across elements and needs to be copied, even when not in
     /// the rule tree, e.g. via the style attribute or the XUL prototype caches.
@@ -260,6 +281,8 @@ impl to_shmem::ToShmem for PropertyDeclarationBlock {
             declarations: ManuallyDrop::into_inner(declarations),
             declarations_importance: ManuallyDrop::into_inner(declarations_importance),
             property_ids: ManuallyDrop::into_inner(property_ids),
+            #[cfg(feature = "moli")]
+            compact_all: ManuallyDrop::into_inner(self.compact_all.to_shmem(builder)?),
             immutable,
         }))
     }
@@ -271,6 +294,8 @@ impl Clone for PropertyDeclarationBlock {
             declarations: self.declarations.clone(),
             declarations_importance: self.declarations_importance.clone(),
             property_ids: self.property_ids.clone(),
+            #[cfg(feature = "moli")]
+            compact_all: self.compact_all.clone(),
             immutable: AtomicBool::new(false),
         }
     }
@@ -281,6 +306,10 @@ impl PartialEq for PropertyDeclarationBlock {
         // property_ids must be equal if declarations are equal, so we don't
         // need to compare them explicitly.
         // immutable doesn't matter for equality either.
+        #[cfg(feature = "moli")]
+        if self.compact_all != other.compact_all {
+            return false;
+        }
         self.declarations == other.declarations
             && self.declarations_importance == other.declarations_importance
     }
@@ -408,12 +437,16 @@ impl PropertyDeclarationBlock {
     /// Returns the number of declarations in the block.
     #[inline]
     pub fn len(&self) -> usize {
-        self.declarations.len()
+        self.for_cascade().declarations.len()
     }
 
     /// Returns whether the block is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
+        #[cfg(feature = "moli")]
+        if self.compact_all.is_some() {
+            return false;
+        }
         self.declarations.is_empty()
     }
 
@@ -424,6 +457,8 @@ impl PropertyDeclarationBlock {
             declarations: ThinVec::new(),
             declarations_importance: SmallBitVec::new(),
             property_ids: PropertyDeclarationIdSet::default(),
+            #[cfg(feature = "moli")]
+            compact_all: None,
             immutable: AtomicBool::new(false),
         }
     }
@@ -438,25 +473,40 @@ impl PropertyDeclarationBlock {
             declarations,
             declarations_importance: SmallBitVec::from_elem(1, importance.important()),
             property_ids,
+            #[cfg(feature = "moli")]
+            compact_all: None,
             immutable: AtomicBool::new(false),
         }
+    }
+
+    #[inline]
+    fn for_cascade(&self) -> &Self {
+        #[cfg(feature = "moli")]
+        return self.with_compact_all_for_cascade();
+
+        #[cfg(not(feature = "moli"))]
+        self
     }
 
     /// The declarations in this block
     #[inline]
     pub fn declarations(&self) -> &[PropertyDeclaration] {
-        &self.declarations
+        &self.for_cascade().declarations
     }
 
     /// The `important` flags for declarations in this block
     #[inline]
     pub fn declarations_importance(&self) -> &SmallBitVec {
-        &self.declarations_importance
+        &self.for_cascade().declarations_importance
     }
 
     /// Iterate over `(PropertyDeclaration, Importance)` pairs
     #[inline]
     pub fn declaration_importance_iter(&self) -> DeclarationImportanceIterator<'_> {
+        self.for_cascade().explicit_declarations()
+    }
+
+    fn explicit_declarations(&self) -> DeclarationImportanceIterator<'_> {
         DeclarationImportanceIterator::new(&self.declarations, &self.declarations_importance)
     }
 
@@ -485,7 +535,7 @@ impl PropertyDeclarationBlock {
     /// which should be maintained whenever `declarations` is changed.
     #[inline]
     pub fn any_important(&self) -> bool {
-        !self.declarations_importance.all_false()
+        !self.declarations_importance().all_false()
     }
 
     /// Returns whether this block contains any declaration without `!important`.
@@ -494,26 +544,26 @@ impl PropertyDeclarationBlock {
     /// which should be maintained whenever `declarations` is changed.
     #[inline]
     pub fn any_normal(&self) -> bool {
-        !self.declarations_importance.all_true()
+        !self.declarations_importance().all_true()
     }
 
     /// Returns a `PropertyDeclarationIdSet` representing the properties that are changed in
     /// this block.
     #[inline]
     pub fn property_ids(&self) -> &PropertyDeclarationIdSet {
-        &self.property_ids
+        &self.for_cascade().property_ids
     }
 
     /// Returns whether this block contains a declaration of a given property id.
     #[inline]
     pub fn contains(&self, id: PropertyDeclarationId) -> bool {
-        self.property_ids.contains(id)
+        self.property_ids().contains(id)
     }
 
     /// Returns whether this block contains any reset longhand.
     #[inline]
     pub fn contains_any_reset(&self) -> bool {
-        self.property_ids.contains_any_reset()
+        self.property_ids().contains_any_reset()
     }
 
     /// Get a declaration for a given property.
@@ -525,10 +575,17 @@ impl PropertyDeclarationBlock {
         &self,
         property: PropertyDeclarationId,
     ) -> Option<(&PropertyDeclaration, Importance)> {
-        if !self.contains(property) {
+        self.for_cascade().get_explicit(property)
+    }
+
+    fn get_explicit(
+        &self,
+        property: PropertyDeclarationId,
+    ) -> Option<(&PropertyDeclaration, Importance)> {
+        if !self.property_ids.contains(property) {
             return None;
         }
-        self.declaration_importance_iter()
+        self.explicit_declarations()
             .find(|(declaration, _)| declaration.id() == property)
     }
 
@@ -584,6 +641,11 @@ impl PropertyDeclarationBlock {
         property: &PropertyId,
         dest: &mut CssStringWriter,
     ) -> fmt::Result {
+        #[cfg(feature = "moli")]
+        if let Some(result) = self.compact_all_value(property, dest) {
+            return result;
+        }
+
         // Step 1.1: done when parsing a string to PropertyId
 
         // Step 1.2
@@ -607,10 +669,14 @@ impl PropertyDeclarationBlock {
 
         // Step 2
         match property.as_shorthand() {
+            #[cfg(feature = "moli")]
+            Ok(ShorthandId::All) if self.compact_all.is_some() => {
+                self.compact_all.as_ref().unwrap().importance
+            },
             Ok(shorthand) => {
                 // Step 2.1 & 2.2 & 2.3
                 if shorthand.longhands().all(|l| {
-                    self.get(PropertyDeclarationId::Longhand(l))
+                    self.get_explicit(PropertyDeclarationId::Longhand(l))
                         .is_some_and(|(_, importance)| importance.important())
                 }) {
                     Importance::Important
@@ -620,7 +686,7 @@ impl PropertyDeclarationBlock {
             },
             Err(longhand_or_custom) => {
                 // Step 3
-                self.get(longhand_or_custom)
+                self.get_explicit(longhand_or_custom)
                     .map_or(Importance::Normal, |(_, importance)| importance)
             },
         }
@@ -660,6 +726,20 @@ impl PropertyDeclarationBlock {
         mut drain: SourcePropertyDeclarationDrain,
         importance: Importance,
     ) -> bool {
+        #[cfg(feature = "moli")]
+        if !matches!(drain.all_shorthand, AllShorthand::NotSet) {
+            debug_assert_eq!(drain.declarations.len(), 0);
+            if self
+                .compact_all
+                .as_ref()
+                .is_some_and(|all| all.importance.important() && !importance.important())
+            {
+                return false;
+            }
+            self.store_compact_all(drain.all_shorthand, importance);
+            return true;
+        }
+
         let all_shorthand_len = match drain.all_shorthand {
             AllShorthand::NotSet => 0,
             AllShorthand::CSSWideKeyword(_) | AllShorthand::WithVariables(_) => {
@@ -710,17 +790,47 @@ impl PropertyDeclarationBlock {
             }
 
             if let Some(index) = index_to_remove {
-                self.declarations.remove(index);
-                self.declarations_importance.remove(index);
-                self.declarations.push(declaration);
-                self.declarations_importance.push(importance.important());
-                return true;
+                self.remove_explicit_entry_at(index);
             }
         }
 
+        #[cfg(feature = "moli")]
+        if let Some(all) = &mut self.compact_all {
+            all.invalidate();
+        }
         self.declarations.push(declaration);
         self.declarations_importance.push(importance.important());
         true
+    }
+
+    /// Reuse an existing pending shorthand source for a CSSOM write with the
+    /// same tokens and URL context. Every longhand in this write must use that
+    /// source even if the current block contains other, independent sources.
+    #[cfg(feature = "moli")]
+    pub(crate) fn reuse_pending_shorthand_source(&self, source: &mut SourcePropertyDeclaration) {
+        let Some(PropertyDeclaration::WithVariables(first)) = source.declarations.first() else {
+            return;
+        };
+        if first.value.from_shorthand.is_none() {
+            return;
+        }
+        let Some(shared) = source.declarations.iter().find_map(|declaration| {
+            let (PropertyDeclaration::WithVariables(existing), _) =
+                self.get_explicit(declaration.id())?
+            else {
+                return None;
+            };
+            (existing.value == first.value
+                && existing.value.variable_value.url_data == first.value.variable_value.url_data)
+                .then(|| existing.value.clone())
+        }) else {
+            return;
+        };
+        for declaration in &mut source.declarations {
+            if let PropertyDeclaration::WithVariables(variable) = declaration {
+                variable.value = shared.clone();
+            }
+        }
     }
 
     /// Prepares updating this declaration block with the given
@@ -734,6 +844,17 @@ impl PropertyDeclarationBlock {
     ) -> bool {
         debug_assert!(updates.updates.is_empty());
         // Check whether we are updating for an all shorthand change.
+        #[cfg(feature = "moli")]
+        if !matches!(source_declarations.all_shorthand, AllShorthand::NotSet) {
+            return self.compact_all.as_ref().is_none_or(|all| {
+                all.value != source_declarations.all_shorthand
+                    || all.importance != importance
+                    || self
+                        .declarations
+                        .iter()
+                        .any(|decl| decl.id().is_longhand_of(ShorthandId::All))
+            });
+        }
         if !matches!(source_declarations.all_shorthand, AllShorthand::NotSet) {
             debug_assert!(source_declarations.declarations.is_empty());
             return source_declarations
@@ -762,7 +883,7 @@ impl PropertyDeclarationBlock {
                 .declarations
                 .iter()
                 .map(|declaration| {
-                    if !self.contains(declaration.id()) {
+                    if !self.property_ids.contains(declaration.id()) {
                         return DeclarationUpdate::Append;
                     }
                     let longhand_id = declaration.id().as_longhand();
@@ -779,7 +900,9 @@ impl PropertyDeclarationBlock {
                                         return DeclarationUpdate::AppendAndRemove { pos };
                                     }
                                     let important = self.declarations_importance[pos];
-                                    if decl == declaration && important == importance.important() {
+                                    if same_declared_value(decl, declaration)
+                                        && important == importance.important()
+                                    {
                                         return DeclarationUpdate::None;
                                     }
                                     return DeclarationUpdate::UpdateInPlace { pos };
@@ -800,7 +923,9 @@ impl PropertyDeclarationBlock {
                         .find(|&(_, decl)| decl.id() == declaration.id())
                         .map_or(DeclarationUpdate::Append, |(pos, decl)| {
                             let important = self.declarations_importance[pos];
-                            if decl == declaration && important == importance.important() {
+                            if same_declared_value(decl, declaration)
+                                && important == importance.important()
+                            {
                                 DeclarationUpdate::None
                             } else {
                                 DeclarationUpdate::UpdateInPlace { pos }
@@ -834,6 +959,16 @@ impl PropertyDeclarationBlock {
         updates: &mut SourcePropertyDeclarationUpdate,
     ) {
         let important = importance.important();
+        #[cfg(feature = "moli")]
+        {
+            if !matches!(drain.all_shorthand, AllShorthand::NotSet) {
+                self.replace_compact_all(drain.all_shorthand, importance);
+                return;
+            }
+            if let Some(all) = &mut self.compact_all {
+                all.invalidate();
+            }
+        }
         if !matches!(drain.all_shorthand, AllShorthand::NotSet) {
             debug_assert!(updates.updates.is_empty());
             for decl in drain.all_shorthand.declarations() {
@@ -883,8 +1018,7 @@ impl PropertyDeclarationBlock {
                 .rev()
                 .filter(|update| update.remove)
                 .for_each(|update| {
-                    self.declarations.remove(update.pos);
-                    self.declarations_importance.remove(update.pos);
+                    self.remove_explicit_entry_at(update.pos);
                 });
             // Fixup pos field for updates.
             let mut removed_count = 0;
@@ -924,8 +1058,12 @@ impl PropertyDeclarationBlock {
     /// `property`.
     #[inline]
     pub fn first_declaration_to_remove(&self, property: &PropertyId) -> Option<usize> {
+        #[cfg(feature = "moli")]
+        if property.as_shorthand() == Ok(ShorthandId::All) {
+            return self.all_removal_start();
+        }
         if let Err(longhand_or_custom) = property.as_shorthand() {
-            if !self.contains(longhand_or_custom) {
+            if !self.property_ids.contains(longhand_or_custom) {
                 return None;
             }
         }
@@ -939,13 +1077,28 @@ impl PropertyDeclarationBlock {
     #[inline]
     fn remove_declaration_at(&mut self, i: usize) {
         self.property_ids.remove(self.declarations[i].id());
-        self.declarations_importance.remove(i);
-        self.declarations.remove(i);
+        self.remove_explicit_entry_at(i);
+    }
+
+    fn remove_explicit_entry_at(&mut self, index: usize) {
+        #[cfg(feature = "moli")]
+        if let Some(all) = &mut self.compact_all {
+            if index < all.index {
+                all.index -= 1;
+            }
+            all.invalidate();
+        }
+        self.declarations_importance.remove(index);
+        self.declarations.remove(index);
     }
 
     /// Clears all the declarations from this block.
     #[inline]
     pub fn clear(&mut self) {
+        #[cfg(feature = "moli")]
+        {
+            self.compact_all = None;
+        }
         self.declarations_importance.clear();
         self.declarations.clear();
         self.property_ids.clear();
@@ -961,6 +1114,11 @@ impl PropertyDeclarationBlock {
             Some(first_declaration),
             self.first_declaration_to_remove(property)
         );
+        #[cfg(feature = "moli")]
+        if property.as_shorthand() == Ok(ShorthandId::All) {
+            self.remove_all();
+            return;
+        }
         debug_assert!(self.declarations[first_declaration]
             .id()
             .is_or_is_longhand_of(property));
@@ -973,7 +1131,7 @@ impl PropertyDeclarationBlock {
         };
 
         let mut i = first_declaration;
-        let mut len = self.len();
+        let mut len = self.declarations.len();
         while i < len {
             if !self.declarations[i].id().is_longhand_of(shorthand) {
                 i += 1;
@@ -1066,6 +1224,8 @@ impl PropertyDeclarationBlock {
             declarations,
             property_ids,
             declarations_importance: SmallBitVec::from_elem(len, false),
+            #[cfg(feature = "moli")]
+            compact_all: None,
             immutable: AtomicBool::new(false),
         }
     }
@@ -1074,11 +1234,11 @@ impl PropertyDeclarationBlock {
     /// property.
     pub fn has_css_wide_keyword(&self, property: &PropertyId) -> bool {
         if let Err(longhand_or_custom) = property.as_shorthand() {
-            if !self.property_ids.contains(longhand_or_custom) {
+            if !self.property_ids().contains(longhand_or_custom) {
                 return false;
             }
         }
-        self.declarations.iter().any(|decl| {
+        self.declarations().iter().any(|decl| {
             decl.id().is_or_is_longhand_of(property) && decl.get_css_wide_keyword().is_some()
         })
     }
@@ -1089,6 +1249,10 @@ impl PropertyDeclarationBlock {
     ///
     /// https://drafts.csswg.org/cssom/#serialize-a-css-declaration-block
     pub fn to_css(&self, dest: &mut CssStringWriter) -> fmt::Result {
+        #[cfg(feature = "moli")]
+        if self.compact_all.is_some() {
+            return self.serialize_compact_all(dest);
+        }
         let mut is_first_serialization = true; // trailing serializations should have a prepended space
 
         // Step 1 -> dest = result list
@@ -1325,10 +1489,15 @@ impl PropertyDeclarationBlock {
             //     its important flag set.
             //
             //     Append serialized declaration to list.
+            let value = AppendableValue::Declaration(declaration);
+            #[cfg(feature = "moli")]
+            let value = declaration
+                .with_variables_from_shorthand(ShorthandId::All)
+                .map_or(value, |all| AppendableValue::Css(&all.variable_value.css));
             append_serialization(
                 dest,
                 &property,
-                AppendableValue::Declaration(declaration),
+                value,
                 importance,
                 &mut is_first_serialization,
             )?;
@@ -1356,6 +1525,9 @@ pub enum AppendableValue<'a, 'b: 'a> {
     /// A raw CSS string, coming for example from a property with CSS variables,
     /// or when storing a serialized shorthand value before appending directly.
     Css(&'a str),
+    /// A system font keyword serialized from its opaque font longhands.
+    #[cfg(feature = "moli")]
+    SystemFont(crate::values::specified::font::SystemFont),
 }
 
 /// Potentially appends whitespace after the first (property: value;) pair.
@@ -1378,6 +1550,8 @@ pub fn append_declaration_value<'a, 'b: 'a>(
 ) -> fmt::Result {
     match appendable_value {
         AppendableValue::Css(css) => dest.write_str(css),
+        #[cfg(feature = "moli")]
+        AppendableValue::SystemFont(font) => font.to_css(&mut CssWriter::new(dest)),
         AppendableValue::Declaration(decl) => decl.to_css(dest),
         AppendableValue::DeclarationsForShorthand(shorthand, decls) => {
             shorthand.longhands_to_css(decls, dest)
@@ -1506,6 +1680,9 @@ struct PropertyDeclarationParser<'a, 'b: 'a, 'i> {
 pub struct DeclarationParserState<'i> {
     /// The output block where results are stored.
     output_block: PropertyDeclarationBlock,
+    /// The number of valid entries, including shorthand expansions, before deduplication.
+    #[cfg(feature = "moli")]
+    parsed_declaration_count: usize,
     /// Declarations from the last declaration parsed. (note that a shorthand might expand to
     /// multiple declarations).
     declarations: SourcePropertyDeclaration,
@@ -1532,7 +1709,23 @@ impl<'i> DeclarationParserState<'i> {
 
     /// Takes the parsed declarations.
     pub fn take_declarations(&mut self) -> PropertyDeclarationBlock {
+        #[cfg(feature = "moli")]
+        {
+            self.parsed_declaration_count = 0;
+        }
         std::mem::take(&mut self.output_block)
+    }
+
+    #[cfg(feature = "moli")]
+    pub(crate) fn take_cssom_declarations(
+        &mut self,
+        mode: QuirksMode,
+        mutable: bool,
+    ) -> PropertyDeclarationBlock {
+        let parsed_declaration_count = self.parsed_declaration_count;
+        let mut block = self.take_declarations();
+        block.order_cssom_declaration_list(mode, mutable, parsed_declaration_count);
+        block
     }
 
     /// Parse a single declaration value.
@@ -1569,6 +1762,11 @@ impl<'i> DeclarationParserState<'i> {
         // In case there is still unparsed text in the declaration, we should roll back.
         input.expect_exhausted()?;
         let has_parsed_declarations = self.has_parsed_declarations();
+        #[cfg(feature = "moli")]
+        {
+            self.parsed_declaration_count += self.declarations.declarations.len()
+                + usize::from(!matches!(self.declarations.all_shorthand, AllShorthand::NotSet));
+        }
         self.output_block
             .extend(self.declarations.drain(), self.importance);
         // We've successfully parsed a declaration, so forget about
@@ -1769,6 +1967,36 @@ pub fn parse_property_declaration_list(
     input: &mut Parser,
     selectors: &[SelectorList<SelectorImpl>],
 ) -> PropertyDeclarationBlock {
+    let mut state = parse_declaration_list(context, input, selectors);
+    #[cfg(feature = "moli")]
+    if context.stylesheet_origin == Origin::Author
+        && [
+            CssRuleType::Style,
+            CssRuleType::Keyframe,
+            CssRuleType::NestedDeclarations,
+        ]
+        .into_iter()
+        .any(|rule| context.rule_types().contains(rule))
+    {
+        return state.take_cssom_declarations(context.quirks_mode, false);
+    }
+    state.take_declarations()
+}
+
+/// Parse a replacement specified declaration list supplied through `cssText`.
+#[cfg(feature = "moli")]
+pub fn parse_cssom_declaration_list(
+    context: &ParserContext,
+    input: &mut Parser,
+) -> PropertyDeclarationBlock {
+    parse_declaration_list(context, input, &[]).take_cssom_declarations(context.quirks_mode, true)
+}
+
+fn parse_declaration_list<'i>(
+    context: &ParserContext,
+    input: &mut Parser<'i>,
+    selectors: &[SelectorList<SelectorImpl>],
+) -> DeclarationParserState<'i> {
     let mut state = DeclarationParserState::default();
     let mut parser = PropertyDeclarationParser {
         context,
@@ -1784,5 +2012,5 @@ pub fn parse_property_declaration_list(
         }
     }
     parser.state.report_errors_if_needed(context, selectors);
-    state.output_block
+    state
 }
