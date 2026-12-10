@@ -628,6 +628,9 @@ pub(crate) fn inherited_custom_property_value<'a>(
     stylist: &'a Stylist,
     context: &'a computed::Context<'_>,
 ) -> Option<&'a ComputedRegisteredValue> {
+    if let Some(properties) = context.function_parent_variables {
+        return properties.get_for_cssom(name);
+    }
     let registration = stylist.get_custom_property_registration(name);
     let properties = if let Some(info) = &context.container_info {
         info.inherited_style()
@@ -1931,7 +1934,7 @@ pub fn substitute_references_if_needed_and_apply(
         SubstitutionFunctionKind::Var | SubstitutionFunctionKind::Attr
     ));
     let is_var = matches!(kind, SubstitutionFunctionKind::Var);
-    let registration = stylist.get_custom_property_registration(name);
+    let registration = context.custom_property_registration(stylist, name);
     if is_var && !value.has_references() && registration.is_universal() {
         // Trivial path: no references and no need to compute the value, just apply it directly.
         let computed_value = ComputedRegisteredValue::universal(Arc::clone(value));
@@ -1972,6 +1975,18 @@ pub fn substitute_references_if_needed_and_apply(
         };
 
         if let Ok(kw) = css_wide_kw {
+            if let Some(parent) = context.function_parent_variables {
+                let inherited = (kw == CSSWideKeyword::Inherit)
+                    .then(|| parent.get_for_cssom(name))
+                    .flatten();
+                let variables = &mut context.builder.substitution_functions;
+                if let Some(value) = inherited {
+                    variables.insert_var(registration, name, value.clone());
+                } else {
+                    variables.remove_var(registration, name);
+                }
+                return None;
+            }
             if let Some(revert_kind) = kw.revert_kind() {
                 return Some(revert_kind);
             }
@@ -2122,7 +2137,7 @@ pub struct SubstitutionResult<'a> {
     pub attr_taint: AttrTaint,
 }
 
-fn compute_value(
+pub(crate) fn compute_value(
     css: &str,
     url_data: &UrlExtraData,
     registration: &PropertyDescriptors,
@@ -2364,7 +2379,7 @@ fn substitute_one_reference<'a>(
     );
     let substitution = match (reference.substitution_kind, argument) {
         (SubstitutionFunctionKind::Var, Some((name, _))) => {
-            let registration = stylist.get_custom_property_registration(&name);
+            let registration = computed_context.custom_property_registration(stylist, &name);
             match substitution_functions.get_var(registration, &name) {
                 None => None,
                 // If the referenced value is itself still unresolved (i.e. it has references),

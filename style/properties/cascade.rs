@@ -11,8 +11,8 @@ use crate::context::TreeCountingCaches;
 use crate::custom_properties::{
     ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
     ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
-    get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time,
-    inherited_custom_property_value, remove_and_insert_initial_value,
+    compute_value, get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time,
+    inherited_custom_property_value, parse_name, remove_and_insert_initial_value, substitute,
     substitute_references_if_needed_and_apply,
 };
 use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement};
@@ -35,6 +35,7 @@ use crate::shared_lock::StylesheetGuards;
 use crate::style_adjuster::StyleAdjuster;
 use crate::stylesheets::UrlExtraData;
 use crate::stylesheets::container_rule::ContainerSizeQuery;
+use crate::stylesheets::function_rule::{FunctionDeclarations, FunctionDescriptorName};
 use crate::stylesheets::layer_rule::LayerOrder;
 use crate::stylist::Stylist;
 use crate::values::computed::ToComputedValue;
@@ -49,6 +50,7 @@ use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::cmp;
 use std::collections::hash_map::Entry;
+use style_traits::ToCss;
 
 /// Whether we're resolving a style with the purposes of reparenting for ::first-line.
 #[derive(Copy, Clone)]
@@ -825,6 +827,104 @@ impl<'a> KeyframeCustomPropertiesBuilder<'a> {
             attribute_tracker,
         );
     }
+}
+
+/// Compute the result of a parameterless custom function. The caller supplies the
+/// applicable descriptors in source order, with conditional rules already evaluated.
+pub fn compute_custom_function_body<E: TElement>(
+    stylist: &Stylist,
+    element: E,
+    caller_style: &ComputedValues,
+    caller_property: &Name,
+    body: &FunctionDeclarations,
+) -> Result<String, ()> {
+    let mut locals = PrecomputedHashMap::default();
+    let mut result = None;
+    for (name, value) in &body.descriptors {
+        match name {
+            FunctionDescriptorName::Result => result = Some(value),
+            FunctionDescriptorName::Variable(name) => {
+                let name = Name::from(parse_name(name.0.as_ref()).expect("parsed function local"));
+                let keyword =
+                    CSSWideKeyword::parse(&mut crate::values::Parser::new(value.css_text()));
+                let value = match keyword {
+                    Ok(CSSWideKeyword::Inherit) => {
+                        locals.remove(&name);
+                        continue;
+                    },
+                    Ok(_) => CustomDeclarationValue::CSSWideKeyword(CSSWideKeyword::Initial),
+                    Err(()) => CustomDeclarationValue::Unparsed(value.clone()),
+                };
+                locals.insert(name.clone(), CustomDeclaration { name, value });
+            },
+        }
+    }
+    let result = result.ok_or(())?;
+    let return_type = &body.return_type;
+    if locals.is_empty() && !result.has_references() && return_type.is_universal() {
+        return Ok(result.css_text().to_owned());
+    }
+
+    let caller_variables = caller_style.custom_properties();
+    let mut parent = ComputedCustomProperties {
+        inherited: caller_variables.inherited.clone(),
+        non_inherited: Default::default(),
+    };
+    for index in 0..caller_variables.non_inherited.len() {
+        if let Some((name, Some(value))) = caller_variables.non_inherited.get_index(index) {
+            parent.inherited.insert(name, value.clone());
+        }
+    }
+    parent.inherited.remove(caller_property);
+
+    let mut conditions = RuleCacheConditions::default();
+    let mut tree_counting = TreeCountingCaches::default();
+    let mut context = computed::Context::new(
+        StyleBuilder::for_inheritance(stylist.device(), Some(stylist), Some(caller_style), None),
+        stylist.quirks_mode(),
+        &mut conditions,
+        ContainerSizeQuery::for_element(element, None, false),
+        RuleCascadeFlags::empty(),
+        &element,
+        &mut tree_counting,
+    );
+    context.function_parent_variables = Some(&parent);
+    let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, parent.clone());
+    let priority = CascadePriority::new(
+        CascadeLevel::same_tree_author_normal(),
+        LayerOrder::root(),
+        RuleCascadeFlags::empty(),
+    );
+    for local in locals.values() {
+        cascade.cascade(&mut context, local, priority);
+    }
+    let mut attributes = AttributeTracker::new(&element);
+    cascade.build(&mut context, &mut attributes);
+
+    let (css, attr_taint) = if result.has_references() {
+        let substituted = substitute(
+            result,
+            &context.builder.substitution_functions,
+            stylist,
+            &context,
+            &mut attributes,
+        )?;
+        (substituted.css, substituted.attr_taint)
+    } else {
+        (Cow::Borrowed(result.css_text()), Default::default())
+    };
+    if return_type.is_universal()
+        || CSSWideKeyword::parse(&mut crate::values::Parser::new(&css)).is_ok()
+    {
+        return Ok(css.into_owned());
+    }
+    let registration = PropertyDescriptors {
+        syntax: Some(return_type.clone()),
+        inherits: None,
+        initial_value: None,
+    };
+    compute_value(&css, &result.url_data, &registration, &context, attr_taint)
+        .map(|value| value.to_css_string())
 }
 
 pub(crate) struct Cascade<'a> {
@@ -1768,7 +1868,7 @@ impl<'a> Cascade<'a> {
             Entry::Vacant(v) => v,
         };
 
-        let registration = self.stylist.get_custom_property_registration(name);
+        let registration = context.custom_property_registration(self.stylist, name);
         let initial_values = self.stylist.get_custom_property_initial_values();
         if !Self::value_may_affect_style(context, name, registration, initial_values, value) {
             entry.insert(false);
@@ -1915,7 +2015,7 @@ impl<'a> Cascade<'a> {
         name: &Name,
         mut kind: RevertKind,
     ) -> Option<Arc<VariableValue>> {
-        let registration = self.stylist.get_custom_property_registration(name);
+        let registration = context.custom_property_registration(self.stylist, name);
         let initial_values = self.stylist.get_custom_property_initial_values();
         let map = &mut context.builder.substitution_functions;
         let candidates = self
@@ -2105,7 +2205,9 @@ impl<'a> Cascade<'a> {
                         debug_assert!(registration.inherits(), "Should've been handled earlier");
                         // Don't bother overwriting an existing value with the initial value
                         // specified in the registration.
-                        if let Some(initial_value) = initial_values.get(registration, name) {
+                        if context.function_parent_variables.is_none()
+                            && let Some(initial_value) = initial_values.get(registration, name)
+                        {
                             return existing_value != initial_value;
                         }
                     },
@@ -2333,7 +2435,8 @@ fn substitute_all(
                     // This variable is in a loop. Resolve to invalid.
                     handle_invalid_at_computed_value_time(
                         name,
-                        self.stylist.get_custom_property_registration(name),
+                        self.computed_context
+                            .custom_property_registration(self.stylist, name),
                         self.computed_context,
                     );
                 },
@@ -2497,8 +2600,8 @@ fn substitute_all(
                 let resolved = match kind {
                     SubstitutionFunctionKind::Var => {
                         let registration = context
-                            .stylist
-                            .get_custom_property_registration(&resolved_name);
+                            .computed_context
+                            .custom_property_registration(context.stylist, &resolved_name);
                         context.map().get_var(registration, &resolved_name)
                     },
                     SubstitutionFunctionKind::Attr => context.map().get_attr(&resolved_name),
@@ -2607,7 +2710,9 @@ fn substitute_all(
             VarType::Custom(ref name) | VarType::Attr(ref name) => {
                 let map = &context.computed_context.builder.substitution_functions;
                 let (registration, value, kind) = if matches!(var, VarType::Custom(..)) {
-                    let registration = context.stylist.get_custom_property_registration(name);
+                    let registration = context
+                        .computed_context
+                        .custom_property_registration(context.stylist, name);
                     (
                         registration,
                         map.get_var(registration, name)?.as_universal()?,
@@ -2762,7 +2867,9 @@ fn substitute_all(
                 };
                 value = replacement;
                 value_non_custom_refs = find_non_custom_references(
-                    context.stylist.get_custom_property_registration(name),
+                    context
+                        .computed_context
+                        .custom_property_registration(context.stylist, name),
                     &value,
                     is_root,
                 );
