@@ -476,6 +476,16 @@ impl AbsoluteColor {
         }
     }
 
+    /// Set non-finite numeric hues to zero in computed LCH and OKLCH colors.
+    pub(crate) fn with_normalized_lch_hue(mut self) -> Self {
+        if matches!(self.color_space, ColorSpace::Lch | ColorSpace::Oklch)
+            && !self.components.2.is_finite()
+        {
+            self.components.2 = 0.0;
+        }
+        self
+    }
+
     /// Returns a copy of this color with a modified alpha value.
     pub fn with_alpha(&self, alpha: impl Into<ComponentDetails>) -> Self {
         let mut result = *self;
