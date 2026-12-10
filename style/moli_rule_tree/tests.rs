@@ -9,7 +9,7 @@ use crate::{
     stylesheets::{
         AllowImportRules, CssRuleType, CssRuleTypes, DocumentStyleSheet, Origin, RulesMutateError,
         StylesheetInDocument, StylesheetLoader, UrlExtraData,
-        import_rule::{ImportLayer, ImportRule, ImportSheet, ImportSupportsCondition},
+        import_rule::{ImportLayer, ImportModifiers, ImportRule, ImportSheet},
         keyframes_rule::{Keyframe, KeyframeSelectors},
     },
     values::CssUrl,
@@ -53,8 +53,7 @@ impl StylesheetLoader for TestLoader {
         source_location: SourceLocation,
         lock: &SharedRwLock,
         media: Arc<Locked<MediaList>>,
-        supports: Option<ImportSupportsCondition>,
-        layer: ImportLayer,
+        modifiers: ImportModifiers,
     ) -> Arc<Locked<ImportRule>> {
         let sheet = Stylesheet::from_str(
             "",
@@ -70,8 +69,9 @@ impl StylesheetLoader for TestLoader {
         Arc::new(lock.wrap(ImportRule {
             url,
             stylesheet: ImportSheet::new(Arc::new(sheet)),
-            supports,
-            layer,
+            supports: modifiers.supports,
+            layer: modifiers.layer,
+            scope: modifiers.scope,
             source_location,
         }))
     }
