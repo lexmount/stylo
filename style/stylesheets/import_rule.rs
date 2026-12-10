@@ -12,6 +12,7 @@ use crate::shared_lock::{DeepCloneWithLock, SharedRwLock, SharedRwLockReadGuard,
 use crate::stylesheets::{
     CssRule, CssRuleType, StylesheetInDocument,
     layer_rule::LayerName,
+    scope_rule::ScopeBounds,
     supports_rule::{SupportsCondition, parse_condition_or_declaration},
 };
 use crate::values::CssUrl;
@@ -107,9 +108,10 @@ impl DeepCloneWithLock for ImportSheet {
 }
 
 /// The layer specified in an import rule (can be none, anonymous, or named).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum ImportLayer {
     /// No layer specified
+    #[default]
     None,
 
     /// Anonymous layer (`layer`)
@@ -127,6 +129,72 @@ pub struct ImportSupportsCondition {
 
     /// If the import is enabled, from the result of the import condition.
     pub enabled: bool,
+}
+
+/// The modifiers between an import's URL and media query list.
+#[derive(Debug, Default)]
+pub struct ImportModifiers {
+    /// The layer assigned to the imported stylesheet.
+    pub layer: ImportLayer,
+    /// The scope limiting the imported style rules.
+    pub scope: Option<ScopeBounds>,
+    /// A condition that enables the import when its feature is supported.
+    pub supports: Option<ImportSupportsCondition>,
+}
+
+impl ImportModifiers {
+    pub(crate) fn parse(
+        input: &mut Parser,
+        context: &mut ParserContext,
+    ) -> Result<Self, ParseError> {
+        let mut modifiers = Self::default();
+        loop {
+            if matches!(modifiers.layer, ImportLayer::None) {
+                if input
+                    .try_parse(|input| input.expect_ident_matching("layer"))
+                    .is_ok()
+                {
+                    modifiers.layer = ImportLayer::Anonymous;
+                    continue;
+                }
+                if let Ok(name) = input.try_parse(|input| {
+                    input.expect_function_matching("layer")?;
+                    input.parse_nested_block(|input| LayerName::parse(context, input))
+                }) {
+                    modifiers.layer = ImportLayer::Named(name);
+                    continue;
+                }
+            }
+            if modifiers.scope.is_none() {
+                if input
+                    .try_parse(|input| input.expect_ident_matching("scope"))
+                    .is_ok()
+                {
+                    modifiers.scope = Some(ScopeBounds::default());
+                    continue;
+                }
+                if let Ok(bounds) = input.try_parse(|input| {
+                    input.expect_function_matching("scope")?;
+                    input.parse_nested_block(|input| ScopeBounds::parse_import(context, input))
+                }) {
+                    modifiers.scope = Some(bounds);
+                    continue;
+                }
+            }
+            if modifiers.supports.is_none()
+                && input
+                    .try_parse(|input| input.expect_function_matching("supports"))
+                    .is_ok()
+            {
+                let condition = input.parse_nested_block(parse_condition_or_declaration)?;
+                let enabled =
+                    context.nest_for_rule(CssRuleType::Style, |context| condition.eval(context));
+                modifiers.supports = Some(ImportSupportsCondition { condition, enabled });
+                continue;
+            }
+            return Ok(modifiers);
+        }
+    }
 }
 
 impl ToCss for ImportLayer {
@@ -165,53 +233,33 @@ pub struct ImportRule {
     /// A `layer()` function name.
     pub layer: ImportLayer,
 
+    /// A `scope` or `scope()` modifier for the imported style rules.
+    pub scope: Option<ScopeBounds>,
+
     /// The line and column of the rule's source code.
     pub source_location: SourceLocation,
 }
 
 impl ImportRule {
-    /// Parses the layer() / layer / supports() part of the import header, as per
-    /// https://drafts.csswg.org/css-cascade-5/#at-import:
-    ///
-    ///     [ layer | layer(<layer-name>) ]?
-    ///     [ supports([ <supports-condition> | <declaration> ]) ]?
-    ///
-    /// We do this here so that the import preloader can look at this without having to parse the
-    /// whole import rule or parse the media query list or what not.
-    pub fn parse_layer_and_supports(
-        input: &mut Parser,
-        context: &mut ParserContext,
-    ) -> Result<(ImportLayer, Option<ImportSupportsCondition>), ParseError> {
-        let layer = if input
-            .try_parse(|input| input.expect_ident_matching("layer"))
-            .is_ok()
-        {
-            ImportLayer::Anonymous
-        } else {
-            input
-                .try_parse(|input| {
-                    input.expect_function_matching("layer")?;
-                    input
-                        .parse_nested_block(|input| LayerName::parse(context, input))
-                        .map(ImportLayer::Named)
-                })
-                .ok()
-                .unwrap_or(ImportLayer::None)
-        };
-
-        let supports = if input
-            .try_parse(|input| input.expect_function_matching("supports"))
-            .is_ok()
-        {
-            let condition = input.parse_nested_block(parse_condition_or_declaration)?;
-            let enabled =
-                context.nest_for_rule(CssRuleType::Style, |context| condition.eval(context));
-            Some(ImportSupportsCondition { condition, enabled })
-        } else {
-            None
-        };
-
-        Ok((layer, supports))
+    pub(crate) fn write_modifiers<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
+        if !matches!(self.layer, ImportLayer::None) {
+            dest.write_char(' ')?;
+            self.layer.to_css(dest)?;
+        }
+        if let Some(bounds) = &self.scope {
+            dest.write_str(" scope")?;
+            if !bounds.is_empty() {
+                dest.write_char('(')?;
+                bounds.write_prelude(dest)?;
+                dest.write_char(')')?;
+            }
+        }
+        if let Some(supports) = &self.supports {
+            dest.write_str(" supports(")?;
+            supports.condition.to_css(dest)?;
+            dest.write_char(')')?;
+        }
+        Ok(())
     }
 }
 
@@ -230,6 +278,7 @@ impl DeepCloneWithLock for ImportRule {
             stylesheet: self.stylesheet.deep_clone_with_lock(lock, guard),
             supports: self.supports.clone(),
             layer: self.layer.clone(),
+            scope: self.scope.clone(),
             source_location: self.source_location,
         }
     }
@@ -239,17 +288,7 @@ impl ToCssWithGuard for ImportRule {
     fn to_css(&self, guard: &SharedRwLockReadGuard, dest: &mut CssStringWriter) -> fmt::Result {
         dest.write_str("@import ")?;
         self.url.to_css(&mut CssWriter::new(dest))?;
-
-        if !matches!(self.layer, ImportLayer::None) {
-            dest.write_char(' ')?;
-            self.layer.to_css(&mut CssWriter::new(dest))?;
-        }
-
-        if let Some(ref supports) = self.supports {
-            dest.write_str(" supports(")?;
-            supports.condition.to_css(&mut CssWriter::new(dest))?;
-            dest.write_char(')')?;
-        }
+        self.write_modifiers(&mut CssWriter::new(dest))?;
 
         if let Some(media) = self.stylesheet.media(guard) {
             if !media.is_empty() {
