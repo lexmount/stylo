@@ -21,10 +21,10 @@ use cssparser::{Parser, SourceLocation, ToCss};
 use malloc_size_of::{
     MallocSizeOfOps, MallocUnconditionalShallowSizeOf, MallocUnconditionalSizeOf,
 };
+use selectors::OpaqueElement;
 use selectors::context::{MatchingContext, QuirksMode};
 use selectors::matching::matches_selector;
 use selectors::parser::{Component, ParseRelative, Selector, SelectorList};
-use selectors::OpaqueElement;
 use servo_arc::Arc;
 use std::fmt::{self, Write};
 use style_traits::{CssStringWriter, CssWriter, ParseError};
@@ -54,18 +54,9 @@ impl DeepCloneWithLock for ScopeRule {
 impl ToCssWithGuard for ScopeRule {
     fn to_css(&self, guard: &SharedRwLockReadGuard, dest: &mut CssStringWriter) -> fmt::Result {
         dest.write_str("@scope")?;
-        {
-            let mut writer = CssWriter::new(dest);
-            if let Some(start) = self.bounds.start.as_ref() {
-                writer.write_str(" (")?;
-                start.to_css(&mut writer)?;
-                writer.write_char(')')?;
-            }
-            if let Some(end) = self.bounds.end.as_ref() {
-                writer.write_str(" to (")?;
-                end.to_css(&mut writer)?;
-                writer.write_char(')')?;
-            }
+        if !self.bounds.is_empty() {
+            dest.write_char(' ')?;
+            self.bounds.write_prelude(&mut CssWriter::new(dest))?;
         }
         self.rules.read_with(guard).to_css_block(guard, dest)
     }
@@ -82,7 +73,7 @@ impl ScopeRule {
 }
 
 /// Bounds of the scope.
-#[derive(Debug, Clone, ToShmem)]
+#[derive(Debug, Clone, Default, ToShmem)]
 pub struct ScopeBounds {
     /// Start of the scope.
     pub start: Option<SelectorList<SelectorImpl>>,
@@ -91,6 +82,11 @@ pub struct ScopeBounds {
 }
 
 impl ScopeBounds {
+    /// Whether this scope has neither an explicit root selector nor a limit.
+    pub fn is_empty(&self) -> bool {
+        self.start.is_none() && self.end.is_none()
+    }
+
     #[cfg(feature = "gecko")]
     fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
         fn bound_size_of(
@@ -127,29 +123,33 @@ fn parse_scope(
             // `@scope {}` is valid.
             return Ok(None);
         }
-        input.parse_nested_block(|input| {
-            let selector_parser = SelectorParser {
-                stylesheet_origin: context.stylesheet_origin,
-                namespaces: &context.namespaces,
-                url_data: context.url_data,
-                for_supports_rule: false,
-            };
-            let parse_relative = if for_end {
-                ParseRelative::ForScope
-            } else {
-                parse_relative
-            };
-            Ok(Some(SelectorList::parse_disallow_pseudo(
-                &selector_parser,
-                input,
-                parse_relative,
-            )?))
-        })
+        let parse_relative = if for_end {
+            ParseRelative::ForScope
+        } else {
+            parse_relative
+        };
+        input
+            .parse_nested_block(|input| parse_scope_selectors(context, input, parse_relative))
+            .map(Some)
     })
 }
 
+fn parse_scope_selectors(
+    context: &ParserContext,
+    input: &mut Parser,
+    parse_relative: ParseRelative,
+) -> Result<SelectorList<SelectorImpl>, ParseError> {
+    let selector_parser = SelectorParser {
+        stylesheet_origin: context.stylesheet_origin,
+        namespaces: &context.namespaces,
+        url_data: context.url_data,
+        for_supports_rule: false,
+    };
+    SelectorList::parse_disallow_pseudo(&selector_parser, input, parse_relative)
+}
+
 impl ScopeBounds {
-    /// Parse a container condition.
+    /// Parse the prelude of an `@scope` rule.
     pub fn parse(
         context: &ParserContext,
         input: &mut Parser,
@@ -158,6 +158,44 @@ impl ScopeBounds {
         let start = parse_scope(context, input, parse_relative, false)?;
         let end = parse_scope(context, input, parse_relative, true)?;
         Ok(Self { start, end })
+    }
+
+    /// Parse an import's `scope()` function body.
+    pub(crate) fn parse_import(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Self, ParseError> {
+        // An empty scope() has historically been used for an implicit import scope.
+        if let Ok(bounds) = input.try_parse(|input| {
+            input.parse_entirely(|input| Self::parse(context, input, ParseRelative::No))
+        }) {
+            return Ok(bounds);
+        }
+        let start = parse_scope_selectors(context, input, ParseRelative::No)?;
+        Ok(Self {
+            start: Some(start),
+            end: None,
+        })
+    }
+
+    pub(crate) fn write_prelude<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        if let Some(start) = &self.start {
+            dest.write_char('(')?;
+            start.to_css(dest)?;
+            dest.write_char(')')?;
+        }
+        if let Some(end) = &self.end {
+            if self.start.is_some() {
+                dest.write_char(' ')?;
+            }
+            dest.write_str("to (")?;
+            end.to_css(dest)?;
+            dest.write_char(')')?;
+        }
+        Ok(())
     }
 }
 

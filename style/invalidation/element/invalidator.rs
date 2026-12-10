@@ -11,6 +11,7 @@ use crate::invalidation::element::invalidation_map::{
     Dependency, DependencyInvalidationKind, NormalDependencyInvalidationKind,
     RelativeDependencyInvalidationKind, ScopeDependencyInvalidationKind,
 };
+use crate::invalidation::element::restyle_hints::RestyleHint;
 use selectors::matching::matches_compound_selector_from;
 use selectors::matching::{CompoundSelectorMatchingResult, MatchingContext};
 use selectors::parser::{Combinator, Component, Selector, SelectorVisitor};
@@ -177,6 +178,15 @@ where
 
     /// Executes an action when any descendant of `Self` is invalidated.
     fn invalidated_descendants(&mut self, element: E, child: E);
+
+    /// Marks all descendants of an import scope boundary for restyling.
+    fn invalidated_scope_descendants(&mut self, element: E) {
+        if let Some(mut data) = element.mutate_data() {
+            data.hint.insert(RestyleHint::RESTYLE_DESCENDANTS);
+        }
+        #[cfg(feature = "moli")]
+        element.note_style_invalidation(RestyleHint::RESTYLE_DESCENDANTS);
+    }
 
     /// Executes an action when an element in a relative selector is reached.
     /// Lets the dependency to be borrowed for further processing out of the
@@ -1114,6 +1124,12 @@ where
                 if let DependencyInvalidationKind::Scope(scope_kind) =
                     dependency.invalidation_kind()
                 {
+                    if scope_kind == ScopeDependencyInvalidationKind::ImportBoundary {
+                        self.processor.invalidated_scope_descendants(self.element);
+                        result.invalidated_self = true;
+                        result.matched = true;
+                        continue;
+                    }
                     if scope_kind == ScopeDependencyInvalidationKind::ImplicitScope {
                         if let Some(ref deps) = dependency.next {
                             for dep in deps.as_ref().slice() {
