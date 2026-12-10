@@ -94,16 +94,15 @@ pub fn rgb_to_hsl(from: &ColorComponents) -> ColorComponents {
 
     let lightness = (min + max) / 2.0;
     let delta = max - min;
+    let epsilon = epsilon_for_range(0.0, 1.0);
 
-    let saturation = if delta != 0.0 {
-        if lightness == 0.0 || lightness == 1.0 {
+    // Avoid amplifying rounding errors near black and white.
+    let saturation =
+        if delta == 0.0 || lightness.abs() <= epsilon || (1.0 - lightness).abs() < epsilon {
             0.0
         } else {
             (max - lightness) / lightness.min(1.0 - lightness)
-        }
-    } else {
-        0.0
-    };
+        };
 
     // Extended-range RGB can produce negative saturation. Rotate the hue
     // to the equivalent positive saturation before testing for powerlessness.
