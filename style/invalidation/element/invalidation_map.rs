@@ -131,6 +131,8 @@ pub enum ScopeDependencyInvalidationKind {
     ImplicitScope,
     /// This dependency's subject is an end scope condition
     ScopeEnd,
+    /// An import's boundary can affect every style in the subject's subtree.
+    ImportBoundary,
 }
 
 /// Invalidation kind merging normal and relative dependencies.
