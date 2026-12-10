@@ -1140,6 +1140,7 @@ where
         // outside and to the left of `:has` in question.
         // e.g. Element under consideration can only be the anchor to `:has` in
         // `.foo .bar ~ .baz:has()`, iff it matches `.foo .bar ~ .baz`.
+        let mut hint = RestyleHint::empty();
         let invalidated_self = {
             let mut invalidated = false;
             let mut dependencies_to_invalidate: SmallVec<[&Dependency; 1]> =
@@ -1170,7 +1171,10 @@ where
 
                 if let DependencyInvalidationKind::Scope(scope_kind) = invalidation_kind {
                     if d.selector.is_rightmost(d.selector_offset) {
-                        if scope_kind == ScopeDependencyInvalidationKind::ScopeEnd {
+                        if scope_kind == ScopeDependencyInvalidationKind::ImportBoundary {
+                            hint.insert(RestyleHint::RESTYLE_DESCENDANTS);
+                            invalidated = true;
+                        } else if scope_kind == ScopeDependencyInvalidationKind::ScopeEnd {
                             let invalidations = note_scope_dependency_force_at_subject(
                                 d,
                                 self.matching_context.current_host,
@@ -1215,9 +1219,10 @@ where
         };
 
         if invalidated_self {
-            self.data.hint.insert(RestyleHint::RESTYLE_SELF);
+            hint.insert(RestyleHint::RESTYLE_SELF);
+            self.data.hint.insert(hint);
             #[cfg(feature = "moli")]
-            element.note_style_invalidation(RestyleHint::RESTYLE_SELF);
+            element.note_style_invalidation(hint);
             self.note_affected(element);
         }
         invalidated_self

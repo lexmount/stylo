@@ -268,6 +268,7 @@ where
     descendant_invalidations: &'a mut DescendantInvalidationLists<'selectors>,
     sibling_invalidations: &'a mut InvalidationVector<'selectors>,
     invalidates_self: bool,
+    invalidates_descendants: bool,
 }
 
 /// An invalidation processor for style changes due to state and attribute
@@ -520,7 +521,7 @@ where
                 shadow_rule_datas.push((data, host.opaque()))
             });
 
-        let invalidated_self = {
+        let (invalidated_self, invalidated_descendants) = {
             let mut collector = Collector {
                 wrapper,
                 element,
@@ -528,6 +529,7 @@ where
                 descendant_invalidations,
                 sibling_invalidations,
                 invalidates_self: false,
+                invalidates_descendants: false,
             };
 
             let document_origins = if !matches_document_author_rules {
@@ -551,7 +553,10 @@ where
                     .collect_dependencies_in_invalidation_map(data.invalidation_map(), &changes);
             }
 
-            collector.invalidates_self
+            (
+                collector.invalidates_self,
+                collector.invalidates_descendants,
+            )
         };
 
         // If we generated a ton of descendant invalidations, it's probably not
@@ -565,7 +570,7 @@ where
         // We don't look at slotted_descendants because those don't propagate
         // down more than one level anyway.
         let mut hint = RestyleHint::empty();
-        if descendant_invalidations.dom_descendants.len() > 150 {
+        if invalidated_descendants || descendant_invalidations.dom_descendants.len() > 150 {
             hint.insert(RestyleHint::RESTYLE_DESCENDANTS);
         }
         if invalidated_self {
@@ -709,6 +714,11 @@ where
             }
 
             if dependency.selector.is_rightmost(dependency.selector_offset) {
+                if scope_kind == ScopeDependencyInvalidationKind::ImportBoundary {
+                    self.invalidates_self = true;
+                    self.invalidates_descendants = true;
+                    return;
+                }
                 let force_add = any_next_has_scope_in_negation(dependency);
                 if scope_kind == ScopeDependencyInvalidationKind::ScopeEnd || force_add {
                     let invalidations = note_scope_dependency_force_at_subject(

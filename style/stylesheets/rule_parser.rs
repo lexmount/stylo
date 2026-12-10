@@ -22,7 +22,7 @@ use crate::stylesheets::document_rule::DocumentCondition;
 use crate::stylesheets::font_feature_values_rule::{
     FontFeatureValuesBlockType, parse_family_name_list,
 };
-use crate::stylesheets::import_rule::{ImportLayer, ImportRule, ImportSupportsCondition};
+use crate::stylesheets::import_rule::ImportModifiers;
 use crate::stylesheets::keyframes_rule::parse_keyframe_list;
 use crate::stylesheets::layer_rule::{LayerBlockRule, LayerName, LayerStatementRule};
 use crate::stylesheets::scope_rule::{ScopeBounds, ScopeRule};
@@ -403,12 +403,7 @@ pub enum AtRulePrelude {
     /// A @document rule, with its conditional.
     Document(DocumentCondition),
     /// A @import rule prelude.
-    Import(
-        CssUrl,
-        Arc<Locked<MediaList>>,
-        Option<ImportSupportsCondition>,
-        ImportLayer,
-    ),
+    Import(CssUrl, Arc<Locked<MediaList>>, ImportModifiers),
     /// A @margin rule prelude.
     Margin(MarginRuleType),
     /// A @namespace rule prelude.
@@ -481,13 +476,12 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
                 let url =
                     CssUrl::new_from_untainted_string(url_string, &self.context, CorsMode::None);
 
-                let (layer, supports) =
-                    ImportRule::parse_layer_and_supports(input, &mut self.context)?;
+                let modifiers = ImportModifiers::parse(input, &mut self.context)?;
 
                 let media = MediaList::parse(&mut self.context, input);
                 let media = Arc::new(self.shared_lock.wrap(media));
 
-                return Ok(AtRulePrelude::Import(url, media, supports, layer));
+                return Ok(AtRulePrelude::Import(url, media, modifiers));
             },
             AtRuleType::Namespace => {
                 if !self.check_state(State::Namespaces) {
@@ -558,7 +552,7 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
         start: &ParserState,
     ) -> Result<Self::AtRule, ()> {
         match prelude {
-            AtRulePrelude::Import(url, media, supports, layer) => {
+            AtRulePrelude::Import(url, media, modifiers) => {
                 let loader = self
                     .loader
                     .expect("Expected a stylesheet loader for @import");
@@ -568,8 +562,7 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
                     start.source_location(),
                     self.shared_lock,
                     media,
-                    supports,
-                    layer,
+                    modifiers,
                 );
 
                 self.state = State::Imports;
