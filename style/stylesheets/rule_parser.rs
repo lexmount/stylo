@@ -22,6 +22,7 @@ use crate::stylesheets::document_rule::DocumentCondition;
 use crate::stylesheets::font_feature_values_rule::{
     FontFeatureValuesBlockType, parse_family_name_list,
 };
+use crate::stylesheets::function_rule::{FunctionRule, FunctionSignature};
 use crate::stylesheets::import_rule::ImportModifiers;
 use crate::stylesheets::keyframes_rule::parse_keyframe_list;
 use crate::stylesheets::layer_rule::{LayerBlockRule, LayerName, LayerStatementRule};
@@ -315,6 +316,7 @@ pub enum AtRuleType {
     Keyframes(Option<VendorPrefix>),
     Page,
     Property,
+    Function,
     Document,
     Import,
     Namespace,
@@ -343,6 +345,7 @@ impl AtRuleType {
             "-moz-keyframes" if cfg!(feature = "gecko") => Self::Keyframes(Some(VendorPrefix::Moz)),
             "page" => Self::Page,
             "property" if crate::pref!("layout.css.properties-and-values.enabled") => Self::Property,
+            "function" if cfg!(feature = "moli") => Self::Function,
             "-moz-document" if cfg!(feature = "gecko") => Self::Document,
             "import" => Self::Import,
             "namespace" => Self::Namespace,
@@ -400,6 +403,8 @@ pub enum AtRulePrelude {
     Page(PageSelectors),
     /// A @property rule prelude.
     Property(PropertyRuleName),
+    /// An @function rule prelude, with its typed signature.
+    Function(FunctionSignature),
     /// A @document rule, with its conditional.
     Document(DocumentCondition),
     /// A @import rule prelude.
@@ -697,6 +702,9 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
                     .map_err(|_| ParseError::custom(StyleParseErrorKind::UnexpectedIdent))?;
                 AtRulePrelude::Property(PropertyRuleName(Atom::from(name)))
             },
+            AtRuleType::Function => {
+                AtRulePrelude::Function(FunctionSignature::parse(&self.context, input)?)
+            },
             AtRuleType::Document => {
                 let cond = DocumentCondition::parse(&self.context, input)?;
                 AtRulePrelude::Document(cond)
@@ -768,6 +776,7 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
             | AtRulePrelude::Keyframes(..)
             | AtRulePrelude::Page(..)
             | AtRulePrelude::Property(..)
+            | AtRulePrelude::Function(..)
             | AtRulePrelude::Import(..)
             | AtRulePrelude::PositionTry(..)
             | AtRulePrelude::ViewTransition => !self.in_style_or_page_rule(),
@@ -1039,6 +1048,17 @@ impl<'a, 'i> AtRuleParser<'i> for NestedRuleParser<'a, 'i> {
                 let rule_data = parse_property_block(&p.context, input, name, source_location)?;
                 Ok::<CssRule, ParseError>(CssRule::Property(Arc::new(rule_data)))
             })?,
+            AtRulePrelude::Function(signature) => {
+                let lock = self.shared_lock;
+                let rules = self.nest_for_rule(CssRuleType::Function, |p| {
+                    FunctionRule::parse_body(&mut p.context, lock, &signature.return_type, input)
+                });
+                CssRule::Function(Arc::new(FunctionRule {
+                    signature,
+                    rules,
+                    source_location,
+                }))
+            },
             AtRulePrelude::Document(condition) => {
                 if !cfg!(feature = "gecko") {
                     unreachable!()

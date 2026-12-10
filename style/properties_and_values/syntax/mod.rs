@@ -72,18 +72,7 @@ impl Descriptor {
         }
 
         loop {
-            let name = Self::try_parse_component_name(input).map_err(|err| {
-                StyleParseError::custom(StyleParseErrorKind::PropertySyntaxField(err))
-            })?;
-
-            let multiplier = if name.is_pre_multiplied() {
-                None
-            } else {
-                Self::try_parse_multiplier(input)
-            };
-
-            let component = Component { multiplier, name };
-            components.push(component);
+            components.push(Self::parse_component(input)?);
             let Ok(delim) = input.next() else { break };
 
             if delim != &Token::Delim('|') {
@@ -99,6 +88,25 @@ impl Descriptor {
             components,
             specified: None,
         })
+    }
+
+    pub(crate) fn from_single_component(input: &mut CSSParser) -> Result<Self, StyleParseError> {
+        Ok(Self {
+            components: vec![Self::parse_component(input)?],
+            specified: None,
+        })
+    }
+
+    fn parse_component(input: &mut CSSParser) -> Result<Component, StyleParseError> {
+        let name = Self::try_parse_component_name(input).map_err(|err| {
+            StyleParseError::custom(StyleParseErrorKind::PropertySyntaxField(err))
+        })?;
+        let multiplier = if name.is_pre_multiplied() {
+            None
+        } else {
+            Self::try_parse_multiplier(input)
+        };
+        Ok(Component { multiplier, name })
     }
 
     fn try_parse_multiplier(input: &mut CSSParser) -> Option<Multiplier> {

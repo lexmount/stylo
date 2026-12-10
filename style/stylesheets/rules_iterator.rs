@@ -93,6 +93,8 @@ where
             | CssRule::FontFeatureValues(_)
             | CssRule::FontPaletteValues(_)
             | CssRule::NestedDeclarations(_)
+            | CssRule::Function(_)
+            | CssRule::FunctionDeclarations(_)
             | CssRule::PositionTry(_)
             | CssRule::ViewTransition(_) => &[],
             CssRule::Page(ref page_rule) => {
