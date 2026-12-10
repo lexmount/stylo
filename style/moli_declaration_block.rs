@@ -1284,10 +1284,12 @@ mod tests {
             block.set_property("mask-composite", "source-over", false),
             CssSetResult::ParseError
         );
+        // The prefixed spelling also accepts the standard keywords.
         assert_eq!(
             block.set_property("-webkit-mask-composite", "add", false),
-            CssSetResult::ParseError
+            CssSetResult::ModifiedExisting
         );
+        assert_eq!(block.property_value("mask-composite").as_deref(), Some("add"));
     }
 
     #[cfg(feature = "moli")]
