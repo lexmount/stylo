@@ -122,8 +122,9 @@ pub fn hwb_to_rgb(from: &ColorComponents) -> ColorComponents {
     // Convert missing components to 0.0.
     let ColorComponents(hue, whiteness, blackness) = from.map(normalize);
 
-    let whiteness = whiteness / 100.0;
-    let blackness = blackness / 100.0;
+    // Keep the gray ratio defined when a color component is infinite.
+    let whiteness = whiteness.clamp(f32::MIN, f32::MAX) / 100.0;
+    let blackness = blackness.clamp(f32::MIN, f32::MAX) / 100.0;
 
     if whiteness + blackness >= 1.0 {
         let gray = whiteness / (whiteness + blackness);
