@@ -11,6 +11,7 @@ mod document_rule;
 mod font_face_rule;
 pub mod font_feature_values_rule;
 pub mod font_palette_values_rule;
+pub mod function_rule;
 pub mod import_rule;
 pub mod keyframes_rule;
 pub mod layer_rule;
@@ -39,7 +40,7 @@ use crate::gecko_bindings::sugar::refptr::RefCounted;
 #[cfg(feature = "gecko")]
 use crate::gecko_bindings::{bindings, structs};
 use crate::parser::{NestingContext, ParserContext};
-use crate::properties::{parse_property_declaration_list, PropertyDeclarationBlock};
+use crate::properties::{PropertyDeclarationBlock, parse_property_declaration_list};
 use crate::shared_lock::{DeepCloneWithLock, Locked};
 use crate::shared_lock::{SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard};
 use cssparser::parse_one_rule;
@@ -60,6 +61,7 @@ pub use self::document_rule::DocumentRule;
 pub use self::font_face_rule::FontFaceRule;
 pub use self::font_feature_values_rule::FontFeatureValuesRule;
 pub use self::font_palette_values_rule::FontPaletteValuesRule;
+pub use self::function_rule::{FunctionDeclarations, FunctionRule};
 pub use self::import_rule::ImportRule;
 pub use self::keyframes_rule::KeyframesRule;
 pub use self::layer_rule::{LayerBlockRule, LayerStatementRule};
@@ -148,7 +150,9 @@ impl From<::url::Url> for UrlExtraData {
 #[cfg(not(feature = "gecko"))]
 impl ToShmem for UrlExtraData {
     fn to_shmem(&self, _builder: &mut SharedMemoryBuilder) -> to_shmem::Result<Self> {
-        unimplemented!("If servo wants to share stylesheets across processes, ToShmem for Url must be implemented");
+        unimplemented!(
+            "If servo wants to share stylesheets across processes, ToShmem for Url must be implemented"
+        );
     }
 }
 
@@ -359,6 +363,8 @@ pub enum CssRule {
     PositionTry(Arc<Locked<PositionTryRule>>),
     NestedDeclarations(Arc<Locked<NestedDeclarationsRule>>),
     ViewTransition(Arc<ViewTransitionRule>),
+    Function(Arc<FunctionRule>),
+    FunctionDeclarations(Arc<Locked<FunctionDeclarations>>),
 }
 
 impl CssRule {
@@ -429,6 +435,8 @@ impl CssRule {
 
                 rule.unconditional_shallow_size_of(ops) + rule.size_of(ops)
             },
+            CssRule::Function(ref rule) => rule.unconditional_shallow_size_of(ops),
+            CssRule::FunctionDeclarations(ref rule) => rule.unconditional_shallow_size_of(ops),
         }
     }
 
@@ -455,6 +463,7 @@ impl CssRule {
             | CssRule::FontFeatureValues(_)
             | CssRule::FontPaletteValues(_)
             | CssRule::NestedDeclarations(_)
+            | CssRule::FunctionDeclarations(_)
             | CssRule::PositionTry(_)
             | CssRule::ViewTransition(_) => &[],
             CssRule::Page(ref page_rule) => {
@@ -474,6 +483,7 @@ impl CssRule {
                 import_rule.stylesheet.rules(guard)
             },
             CssRule::Document(ref doc_rule) => doc_rule.rules.read_with(guard).0.as_slice(),
+            CssRule::Function(ref rule) => rule.rules.read_with(guard).0.as_slice(),
             CssRule::Container(ref container_rule) => {
                 container_rule.rules.read_with(guard).0.as_slice()
             },
@@ -535,6 +545,8 @@ pub enum CssRuleRef<'a> {
     PositionTry(&'a LockedPositionTryRule),
     NestedDeclarations(&'a LockedNestedDeclarationsRule),
     ViewTransition(&'a ViewTransitionRule),
+    Function(&'a FunctionRule),
+    FunctionDeclarations(&'a Locked<FunctionDeclarations>),
 }
 
 impl<'a> From<&'a CssRule> for CssRuleRef<'a> {
@@ -564,6 +576,8 @@ impl<'a> From<&'a CssRule> for CssRuleRef<'a> {
             CssRule::PositionTry(r) => CssRuleRef::PositionTry(r.as_ref()),
             CssRule::NestedDeclarations(r) => CssRuleRef::NestedDeclarations(r.as_ref()),
             CssRule::ViewTransition(r) => CssRuleRef::ViewTransition(r.as_ref()),
+            CssRule::Function(r) => CssRuleRef::Function(r.as_ref()),
+            CssRule::FunctionDeclarations(r) => CssRuleRef::FunctionDeclarations(r.as_ref()),
         }
     }
 }
@@ -614,6 +628,8 @@ pub enum CssRuleType {
     AppearanceBase = 26,
     // https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule
     ViewTransition = 27,
+    Function = 28,
+    FunctionDeclarations = 29,
 }
 
 impl CssRuleType {
@@ -720,6 +736,8 @@ impl CssRule {
             CssRule::PositionTry(_) => CssRuleType::PositionTry,
             CssRule::NestedDeclarations(_) => CssRuleType::NestedDeclarations,
             CssRule::ViewTransition(_) => CssRuleType::ViewTransition,
+            CssRule::Function(_) => CssRuleType::Function,
+            CssRule::FunctionDeclarations(_) => CssRuleType::FunctionDeclarations,
         }
     }
 
@@ -882,6 +900,12 @@ impl DeepCloneWithLock for CssRule {
             CssRule::ViewTransition(ref arc) => {
                 CssRule::ViewTransition(Arc::new(arc.deep_clone_with_lock(lock, guard)))
             },
+            CssRule::Function(ref arc) => {
+                CssRule::Function(Arc::new(arc.deep_clone_with_lock(lock, guard)))
+            },
+            CssRule::FunctionDeclarations(ref arc) => {
+                CssRule::FunctionDeclarations(Arc::new(lock.wrap(arc.read_with(guard).clone())))
+            },
         }
     }
 }
@@ -914,6 +938,8 @@ impl ToCssWithGuard for CssRule {
             CssRule::PositionTry(ref lock) => lock.read_with(guard).to_css(guard, dest),
             CssRule::NestedDeclarations(ref lock) => lock.read_with(guard).to_css(guard, dest),
             CssRule::ViewTransition(ref rule) => rule.to_css(guard, dest),
+            CssRule::Function(ref rule) => rule.to_css(guard, dest),
+            CssRule::FunctionDeclarations(ref rule) => rule.read_with(guard).to_css(guard, dest),
         }
     }
 }
