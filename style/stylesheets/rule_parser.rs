@@ -911,13 +911,12 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
             return;
         }
         let source_location = parser.declaration_parser_state.first_declaration_start();
+        #[cfg(not(feature = "moli"))]
         let declarations = parser.declaration_parser_state.take_declarations();
         #[cfg(feature = "moli")]
-        let declarations = {
-            let mut declarations = declarations;
-            declarations.order_cssom_declaration_list(parser.context.quirks_mode, false);
-            declarations
-        };
+        let declarations = parser
+            .declaration_parser_state
+            .take_cssom_declarations(parser.context.quirks_mode, false);
         if wants_first_declaration_block {
             debug_assert!(parser.first_declaration_block.is_empty(), "How?");
             parser.first_declaration_block = declarations;

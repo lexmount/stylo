@@ -673,6 +673,24 @@ mod tests {
 
     #[cfg(feature = "moli")]
     #[test]
+    fn authored_all_orders_declarations_based_on_the_parsed_entry_count() {
+        for source in [
+            "color: red !important; color: blue; all: initial;",
+            "color: red !important; all: initial; all: initial;",
+        ] {
+            let block = parse_declaration_block(source);
+            assert_eq!(block.property_value("color").as_deref(), Some("red"));
+            assert!(block.property_priority("color"));
+            let text = block.css_text();
+            assert!(text.contains("color: red !important;"));
+            let reparsed = parse_declaration_block(&text);
+            assert_eq!(reparsed.property_value("color").as_deref(), Some("red"));
+            assert!(reparsed.property_priority("color"));
+        }
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
     fn system_font_shorthand_survives_unrelated_writes() {
         static_prefs::set_pref!("layout.unimplemented", true);
         static_prefs::set_pref!("layout.variable_fonts.enabled", true);

@@ -1680,6 +1680,9 @@ struct PropertyDeclarationParser<'a, 'b: 'a, 'i> {
 pub struct DeclarationParserState<'i> {
     /// The output block where results are stored.
     output_block: PropertyDeclarationBlock,
+    /// The number of valid entries, including shorthand expansions, before deduplication.
+    #[cfg(feature = "moli")]
+    parsed_declaration_count: usize,
     /// Declarations from the last declaration parsed. (note that a shorthand might expand to
     /// multiple declarations).
     declarations: SourcePropertyDeclaration,
@@ -1706,7 +1709,23 @@ impl<'i> DeclarationParserState<'i> {
 
     /// Takes the parsed declarations.
     pub fn take_declarations(&mut self) -> PropertyDeclarationBlock {
+        #[cfg(feature = "moli")]
+        {
+            self.parsed_declaration_count = 0;
+        }
         std::mem::take(&mut self.output_block)
+    }
+
+    #[cfg(feature = "moli")]
+    pub(crate) fn take_cssom_declarations(
+        &mut self,
+        mode: QuirksMode,
+        mutable: bool,
+    ) -> PropertyDeclarationBlock {
+        let parsed_declaration_count = self.parsed_declaration_count;
+        let mut block = self.take_declarations();
+        block.order_cssom_declaration_list(mode, mutable, parsed_declaration_count);
+        block
     }
 
     /// Parse a single declaration value.
@@ -1743,6 +1762,11 @@ impl<'i> DeclarationParserState<'i> {
         // In case there is still unparsed text in the declaration, we should roll back.
         input.expect_exhausted()?;
         let has_parsed_declarations = self.has_parsed_declarations();
+        #[cfg(feature = "moli")]
+        {
+            self.parsed_declaration_count += self.declarations.declarations.len()
+                + usize::from(!matches!(self.declarations.all_shorthand, AllShorthand::NotSet));
+        }
         self.output_block
             .extend(self.declarations.drain(), self.importance);
         // We've successfully parsed a declaration, so forget about
@@ -1943,7 +1967,7 @@ pub fn parse_property_declaration_list(
     input: &mut Parser,
     selectors: &[SelectorList<SelectorImpl>],
 ) -> PropertyDeclarationBlock {
-    let block = parse_declaration_list(context, input, selectors);
+    let mut state = parse_declaration_list(context, input, selectors);
     #[cfg(feature = "moli")]
     if context.stylesheet_origin == Origin::Author
         && [
@@ -1954,11 +1978,9 @@ pub fn parse_property_declaration_list(
         .into_iter()
         .any(|rule| context.rule_types().contains(rule))
     {
-        let mut block = block;
-        block.order_cssom_declaration_list(context.quirks_mode, false);
-        return block;
+        return state.take_cssom_declarations(context.quirks_mode, false);
     }
-    block
+    state.take_declarations()
 }
 
 /// Parse a replacement specified declaration list supplied through `cssText`.
@@ -1967,16 +1989,14 @@ pub fn parse_cssom_declaration_list(
     context: &ParserContext,
     input: &mut Parser,
 ) -> PropertyDeclarationBlock {
-    let mut block = parse_declaration_list(context, input, &[]);
-    block.order_cssom_declaration_list(context.quirks_mode, true);
-    block
+    parse_declaration_list(context, input, &[]).take_cssom_declarations(context.quirks_mode, true)
 }
 
-fn parse_declaration_list(
+fn parse_declaration_list<'i>(
     context: &ParserContext,
-    input: &mut Parser,
+    input: &mut Parser<'i>,
     selectors: &[SelectorList<SelectorImpl>],
-) -> PropertyDeclarationBlock {
+) -> DeclarationParserState<'i> {
     let mut state = DeclarationParserState::default();
     let mut parser = PropertyDeclarationParser {
         context,
@@ -1992,5 +2012,5 @@ fn parse_declaration_list(
         }
     }
     parser.state.report_errors_if_needed(context, selectors);
-    state.output_block
+    state
 }

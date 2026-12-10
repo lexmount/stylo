@@ -143,8 +143,13 @@ impl PropertyDeclarationBlock {
 
     /// Order surviving declarations as a CSSOM declaration list. A mutable
     /// cssText replacement applies `all` after ordering by importance.
-    pub fn order_cssom_declaration_list(&mut self, mode: QuirksMode, mutable: bool) {
-        if mutable || mode == QuirksMode::Quirks || self.cssom_len() > 2 {
+    pub(super) fn order_cssom_declaration_list(
+        &mut self,
+        mode: QuirksMode,
+        mutable: bool,
+        parsed_declaration_count: usize,
+    ) {
+        if mutable || mode == QuirksMode::Quirks || parsed_declaration_count > 2 {
             let all = self.compact_all.as_ref();
             let mut saw_important = false;
             let needs_sort = (0..self.cssom_len()).any(|index| {
