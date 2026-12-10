@@ -692,7 +692,7 @@ class Longhand(Property):
                 "TextDecorationSkipInk",
                 "TextDecorationSkipSpaces",
                 "OutlineStyle",
-                "Overflow",
+                "OverflowValue",
                 "OverflowAnchor",
                 "OverflowWrap",
                 "OverscrollBehavior",
@@ -960,8 +960,7 @@ class PropertiesData(object):
         #   have consecutive discriminants.
         # The variable `variants` contain the same entries as `data.longhands` in
         # the same order, but must exist separately to the data source, because
-        # we then need to add three additional variants `WideKeywordDeclaration`,
-        # `VariableDeclaration` and `CustomDeclaration`.
+        # we then need to add the declaration variants with a dynamic property ID.
         self.declaration_variants = []
         for property in self.longhands:
             self.declaration_variants.append({
@@ -1001,6 +1000,12 @@ class PropertiesData(object):
                 "name": "WithVariables",
                 "type": "VariableDeclaration",
                 "doc": "An unparsed declaration.",
+                "copy": False,
+            },
+            {
+                "name": "SystemFont",
+                "type": "SystemFontDeclaration",
+                "doc": "A longhand specified by a system font shorthand.",
                 "copy": False,
             },
             {

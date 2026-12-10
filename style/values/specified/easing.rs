@@ -13,7 +13,6 @@ use crate::values::specified::number::parse_number_with_clamping_mode;
 use crate::values::specified::percentage::ToPercentage;
 use crate::values::specified::{AnimationName, Integer, Number, Percentage};
 use cssparser::{Delimiter, Parser, Token, match_ignore_ascii_case};
-use selectors::parser::SelectorParseErrorKind;
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{ParseError, StyleParseErrorKind};
 
@@ -24,13 +23,6 @@ impl Parse for TimingFunction {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(keyword) = input.try_parse(TimingKeyword::parse) {
             return Ok(GenericTimingFunction::Keyword(keyword));
-        }
-        if let Ok(ident) = input.try_parse(|i| i.expect_ident_cloned()) {
-            return match_ignore_ascii_case! { &ident,
-                "step-start" => Ok(GenericTimingFunction::StepStart),
-                "step-end" => Ok(GenericTimingFunction::StepEnd),
-                _ => Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent)),
-            };
         }
         let function = input.expect_function()?.clone();
         input.parse_nested_block(move |i| {
@@ -169,10 +161,6 @@ impl TimingFunction {
     /// Generate the ComputedTimingFunction without Context.
     pub fn to_computed_value_without_context(&self) -> Option<ComputedTimingFunction> {
         Some(match &self {
-            GenericTimingFunction::StepStart => {
-                GenericTimingFunction::Steps(1, StepPosition::Start)
-            },
-            GenericTimingFunction::StepEnd => GenericTimingFunction::Steps(1, StepPosition::End),
             GenericTimingFunction::Steps(steps, pos) => {
                 let mut steps = steps.resolve()?;
                 if *pos == StepPosition::JumpNone {
@@ -188,7 +176,7 @@ impl TimingFunction {
                     y2: y2.resolve()?,
                 }
             },
-            GenericTimingFunction::Keyword(keyword) => GenericTimingFunction::Keyword(*keyword),
+            GenericTimingFunction::Keyword(keyword) => compute_keyword(*keyword),
             GenericTimingFunction::LinearFunction(function) => {
                 GenericTimingFunction::LinearFunction(function.clone())
             },
@@ -196,14 +184,18 @@ impl TimingFunction {
     }
 }
 
+fn compute_keyword(keyword: TimingKeyword) -> ComputedTimingFunction {
+    match keyword {
+        TimingKeyword::StepStart => GenericTimingFunction::Steps(1, StepPosition::Start),
+        TimingKeyword::StepEnd => GenericTimingFunction::Steps(1, StepPosition::End),
+        keyword => GenericTimingFunction::Keyword(keyword),
+    }
+}
+
 impl ToComputedValue for TimingFunction {
     type ComputedValue = ComputedTimingFunction;
     fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
         match self {
-            GenericTimingFunction::StepStart => {
-                GenericTimingFunction::Steps(1, StepPosition::Start)
-            },
-            GenericTimingFunction::StepEnd => GenericTimingFunction::Steps(1, StepPosition::End),
             GenericTimingFunction::Steps(steps, pos) => {
                 let mut steps = steps.to_computed_value(context);
                 if *pos == StepPosition::JumpNone {
@@ -219,7 +211,7 @@ impl ToComputedValue for TimingFunction {
                     y2: y2.to_computed_value(context),
                 }
             },
-            GenericTimingFunction::Keyword(keyword) => GenericTimingFunction::Keyword(*keyword),
+            GenericTimingFunction::Keyword(keyword) => compute_keyword(*keyword),
             GenericTimingFunction::LinearFunction(function) => {
                 GenericTimingFunction::LinearFunction(function.clone())
             },
@@ -228,8 +220,6 @@ impl ToComputedValue for TimingFunction {
 
     fn from_computed_value(computed: &Self::ComputedValue) -> Self {
         match &computed {
-            ComputedTimingFunction::StepStart => Self::StepStart,
-            ComputedTimingFunction::StepEnd => Self::StepEnd,
             ComputedTimingFunction::Steps(steps, pos) => Self::Steps(Integer::new(*steps), *pos),
             ComputedTimingFunction::CubicBezier { x1, y1, x2, y2 } => Self::CubicBezier {
                 x1: Number::new(*x1),

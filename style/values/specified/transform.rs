@@ -30,12 +30,18 @@ pub type TransformOperation =
 /// A specified CSS `transform`
 pub type Transform = generic::Transform<TransformOperation>;
 
-/// The specified value of a CSS `<transform-origin>`
-pub type TransformOrigin = generic::TransformOrigin<
-    OriginComponent<HorizontalPositionKeyword>,
-    OriginComponent<VerticalPositionKeyword>,
-    Length,
->;
+/// The specified value of a CSS `<transform-origin>`.
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]
+#[typed(todo_derive_fields)]
+pub struct TransformOrigin {
+    /// The horizontal origin.
+    pub horizontal: OriginComponent<HorizontalPositionKeyword>,
+    /// The vertical origin.
+    pub vertical: OriginComponent<VerticalPositionKeyword>,
+    /// The depth, if specified.
+    #[css(skip_if = "Option::is_none")]
+    pub depth: Option<Length>,
+}
 
 #[cfg(feature = "gecko")]
 fn all_transform_boxes_are_enabled(_context: &ParserContext) -> bool {
@@ -82,13 +88,26 @@ pub enum TransformBox {
 }
 
 impl TransformOrigin {
+    /// Construct a specified transform origin.
+    pub fn new(
+        horizontal: OriginComponent<HorizontalPositionKeyword>,
+        vertical: OriginComponent<VerticalPositionKeyword>,
+        depth: Option<Length>,
+    ) -> Self {
+        Self {
+            horizontal,
+            vertical,
+            depth,
+        }
+    }
+
     /// Returns the initial specified value for `transform-origin`.
     #[inline]
     pub fn initial_value() -> Self {
         Self::new(
             OriginComponent::Length(LengthPercentage::Percentage(NoCalcPercentage::new(0.5))),
             OriginComponent::Length(LengthPercentage::Percentage(NoCalcPercentage::new(0.5))),
-            Length::zero(),
+            None,
         )
     }
 
@@ -97,7 +116,7 @@ impl TransformOrigin {
         Self::new(
             OriginComponent::Length(LengthPercentage::zero()),
             OriginComponent::Length(LengthPercentage::zero()),
-            Length::zero(),
+            None,
         )
     }
 }
@@ -382,11 +401,7 @@ pub enum OriginComponent<S> {
 
 impl Parse for TransformOrigin {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        let parse_depth = |input: &mut Parser| {
-            input
-                .try_parse(|i| Length::parse(context, i))
-                .unwrap_or(Length::zero())
-        };
+        let parse_depth = |input: &mut Parser| input.try_parse(|i| Length::parse(context, i)).ok();
         match input.try_parse(|i| OriginComponent::parse(context, i)) {
             Ok(x_origin @ OriginComponent::Center) => {
                 if let Ok(y_origin) = input.try_parse(|i| OriginComponent::parse(context, i)) {
@@ -399,8 +414,7 @@ impl Parse for TransformOrigin {
                     let depth = parse_depth(input);
                     return Ok(Self::new(x_origin, y_origin, depth));
                 }
-                let depth = Length::from_px(0.);
-                return Ok(Self::new(x_origin, y_origin, depth));
+                return Ok(Self::new(x_origin, y_origin, None));
             },
             Ok(x_origin) => {
                 if let Ok(y_origin) = input.try_parse(|i| OriginComponent::parse(context, i)) {
@@ -408,8 +422,7 @@ impl Parse for TransformOrigin {
                     return Ok(Self::new(x_origin, y_origin, depth));
                 }
                 let y_origin = OriginComponent::Center;
-                let depth = Length::from_px(0.);
-                return Ok(Self::new(x_origin, y_origin, depth));
+                return Ok(Self::new(x_origin, y_origin, None));
             },
             Err(_) => {},
         }
@@ -429,8 +442,31 @@ impl Parse for TransformOrigin {
             return Ok(Self::new(x_origin, y_origin, depth));
         }
         let x_origin = OriginComponent::Center;
-        let depth = Length::from_px(0.);
-        Ok(Self::new(x_origin, y_origin, depth))
+        Ok(Self::new(x_origin, y_origin, None))
+    }
+}
+
+impl ToComputedValue for TransformOrigin {
+    type ComputedValue = crate::values::computed::TransformOrigin;
+
+    fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
+        Self::ComputedValue::new(
+            self.horizontal.to_computed_value(context),
+            self.vertical.to_computed_value(context),
+            self.depth
+                .as_ref()
+                .map_or_else(crate::values::computed::Length::zero, |depth| {
+                    depth.to_computed_value(context)
+                }),
+        )
+    }
+
+    fn from_computed_value(computed: &Self::ComputedValue) -> Self {
+        Self::new(
+            OriginComponent::from_computed_value(&computed.horizontal),
+            OriginComponent::from_computed_value(&computed.vertical),
+            (!computed.depth.is_zero()).then(|| Length::from_computed_value(&computed.depth)),
+        )
     }
 }
 

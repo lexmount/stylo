@@ -662,6 +662,9 @@ pub mod ${property.ident} {
             context: &ParserContext,
             input: &mut Parser,
         ) -> Result<(), ParseError> {
+            % if shorthand.name == "-webkit-mask-box-image":
+            crate::properties::shorthands::${shorthand.ident}::parse_parts(declarations, context, input)
+            % else:
             #[allow(unused_imports)]
             use crate::properties::{NonCustomPropertyId, LonghandId};
             % if not shorthand.kind and "IS_LEGACY_SHORTHAND" not in shorthand.flags:
@@ -681,6 +684,7 @@ pub mod ${property.ident} {
                 % endif
                 % endfor
             })
+            % endif
         }
 
         /// Try to serialize a given shorthand to a string.

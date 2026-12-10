@@ -1549,6 +1549,11 @@ impl<'a> Cascade<'a> {
         let mut declaration =
             self.substitute_variables_if_needed(context, cache, declaration, attribute_tracker);
 
+        #[cfg(feature = "moli")]
+        if let PropertyDeclaration::SystemFont(value) = &*declaration {
+            declaration = Cow::Owned(value.for_cascade());
+        }
+
         // When document colors are disabled, do special handling of
         // properties that are marked as ignored in that mode.
         let origin = priority.cascade_level().origin();

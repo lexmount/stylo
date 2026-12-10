@@ -9,6 +9,9 @@ pub use crate::logical_geometry::WritingModeProperty;
 use crate::parser::{Parse, ParserContext};
 use crate::properties::{LonghandId, PropertyDeclarationId, PropertyId};
 pub use crate::typed_om::{KeywordValue, ToTyped, TypedValue};
+use crate::values::CustomIdent;
+pub use crate::values::computed::Overflow;
+use crate::values::computed::{Context, ToComputedValue};
 use crate::values::generics::box_::{
     BaselineShiftKeyword, BlockEllipsis, GenericBaselineShift, GenericContainIntrinsicSize,
     GenericLineClamp, GenericOverflowClipMargin, GenericPerspective, GenericScrollbarInset,
@@ -16,7 +19,6 @@ use crate::values::generics::box_::{
 };
 use crate::values::specified::length::{LengthPercentage, NonNegativeLength};
 use crate::values::specified::{AllowQuirks, NonNegativeNumberOrPercentage, PositiveInteger};
-use crate::values::CustomIdent;
 use cssparser::Parser;
 use num_traits::FromPrimitive;
 use std::fmt::{self, Write};
@@ -2101,51 +2103,65 @@ impl BreakWithin {
     PartialEq,
     SpecifiedValueInfo,
     ToCss,
-    ToComputedValue,
-    ToResolvedValue,
     ToShmem,
     ToTyped,
 )]
 #[repr(u8)]
-pub enum Overflow {
+pub enum OverflowValue {
     Visible,
     Hidden,
     Scroll,
     Auto,
     Clip,
+    Overlay,
 }
 
 // This can be derived once we remove or keep `-moz-hidden-unscrollable`
 // indefinitely.
-impl Parse for Overflow {
+impl Parse for OverflowValue {
     fn parse(_: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Ok(try_match_ident_ignore_ascii_case! { input,
             "visible" => Self::Visible,
             "hidden" => Self::Hidden,
             "scroll" => Self::Scroll,
-            "auto" | "overlay" => Self::Auto,
+            "auto" => Self::Auto,
+            "overlay" => Self::Overlay,
             "clip" => Self::Clip,
             "-moz-hidden-unscrollable" if crate::pref!("layout.css.overflow-moz-hidden-unscrollable.enabled") => {
-                Overflow::Clip
+                Self::Clip
             },
         })
     }
 }
 
-impl Overflow {
-    /// Return true if the value will create a scrollable box.
-    #[inline]
-    pub fn is_scrollable(&self) -> bool {
-        matches!(*self, Self::Hidden | Self::Scroll | Self::Auto)
+impl OverflowValue {
+    pub(crate) fn as_computed(self) -> Overflow {
+        use crate::values::computed::Overflow as Computed;
+        match self {
+            Self::Visible => Computed::Visible,
+            Self::Hidden => Computed::Hidden,
+            Self::Scroll => Computed::Scroll,
+            Self::Auto | Self::Overlay => Computed::Auto,
+            Self::Clip => Computed::Clip,
+        }
     }
-    /// Convert the value to a scrollable value if it's not already scrollable.
-    /// This maps `visible` to `auto` and `clip` to `hidden`.
-    #[inline]
-    pub fn to_scrollable(&self) -> Self {
-        match *self {
-            Self::Hidden | Self::Scroll | Self::Auto => *self,
-            Self::Visible => Self::Auto,
-            Self::Clip => Self::Hidden,
+}
+
+impl ToComputedValue for OverflowValue {
+    type ComputedValue = Overflow;
+
+    fn to_computed_value(&self, _: &Context) -> Self::ComputedValue {
+        self.as_computed()
+    }
+
+    fn from_computed_value(computed: &Self::ComputedValue) -> Self {
+        use crate::values::computed::Overflow as Computed;
+        match *computed {
+            Computed::Visible => Self::Visible,
+            Computed::Hidden => Self::Hidden,
+            Computed::Scroll => Self::Scroll,
+            Computed::Auto => Self::Auto,
+            Computed::Clip => Self::Clip,
         }
     }
 }

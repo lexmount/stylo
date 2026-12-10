@@ -169,6 +169,46 @@ impl ToTyped for WideKeywordDeclaration {
     }
 }
 
+/// A font longhand supplied by a system font shorthand. It is an opaque
+/// specified value whose used font or reset value is selected during cascade.
+#[derive(Clone, PartialEq, ToShmem, MallocSizeOf)]
+pub struct SystemFontDeclaration {
+    id: LonghandId,
+    font: crate::values::specified::font::SystemFont,
+}
+
+impl SystemFontDeclaration {
+    #[cfg(feature = "moli")]
+    pub(crate) fn for_cascade(&self) -> PropertyDeclaration {
+        use crate::values::specified::font::*;
+
+        let font = self.font;
+        match self.id {
+            LonghandId::FontFamily => PropertyDeclaration::FontFamily(FontFamily::System(font)),
+            LonghandId::FontSize => PropertyDeclaration::FontSize(FontSize::System(font)),
+            LonghandId::FontStyle => PropertyDeclaration::FontStyle(FontStyle::System(font)),
+            LonghandId::FontWidth => PropertyDeclaration::FontWidth(FontWidth::System(font)),
+            LonghandId::FontWeight => PropertyDeclaration::FontWeight(FontWeight::System(font)),
+            id => PropertyDeclaration::css_wide_keyword(id, CSSWideKeyword::Initial),
+        }
+    }
+}
+
+impl ToCss for SystemFontDeclaration {
+    fn to_css<W>(&self, _: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        Ok(())
+    }
+}
+
+impl ToTyped for SystemFontDeclaration {
+    fn to_typed(&self, _: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        Err(())
+    }
+}
+
 /// An unparsed declaration that contains `var()` functions.
 #[derive(Clone, PartialEq, ToCss, ToShmem, MallocSizeOf, ToTyped)]
 pub struct VariableDeclaration {
@@ -415,7 +455,7 @@ impl PropertyId {
     pub fn parse_enabled_for_all_content(name: &str) -> Result<Self, ()> {
         let id = Self::parse_unchecked(name, None)?;
 
-        if !id.enabled_for_all_content() {
+        if !id.enabled_for_all_content() || !id.has_public_spelling() {
             return Err(());
         }
 
@@ -427,7 +467,9 @@ impl PropertyId {
     #[inline]
     pub fn parse(name: &str, context: &ParserContext) -> Result<Self, ()> {
         let id = Self::parse_unchecked(name, context.use_counters)?;
-        if !id.allowed_in(context) {
+        if !id.allowed_in(context)
+            || (context.stylesheet_origin == Origin::Author && !id.has_public_spelling())
+        {
             return Err(());
         }
         Ok(id)
@@ -440,10 +482,25 @@ impl PropertyId {
     #[inline]
     pub fn parse_ignoring_rule_type(name: &str, context: &ParserContext) -> Result<Self, ()> {
         let id = Self::parse_unchecked(name, None)?;
-        if !id.allowed_in_ignoring_rule_type(context) {
+        if !id.allowed_in_ignoring_rule_type(context)
+            || (context.stylesheet_origin == Origin::Author && !id.has_public_spelling())
+        {
             return Err(());
         }
         Ok(id)
+    }
+
+    /// Whether this spelling is exposed to web content in the current engine.
+    pub fn has_public_spelling(&self) -> bool {
+        !cfg!(feature = "moli")
+            || self.non_custom_id().is_none_or(|id| {
+                let name = id.name();
+                !name.starts_with("-moz-")
+                    && !name.starts_with("-x-")
+                    && id
+                        .as_longhand()
+                        .is_none_or(|longhand| longhand.cssom_name() == name)
+            })
     }
 
     /// Returns a property id from Gecko's NonCustomCSSPropertyId.
@@ -592,6 +649,20 @@ impl LonghandId {
         NonCustomPropertyId::from(*self).name()
     }
 
+    /// The public name used when enumerating and serializing declarations.
+    pub fn cssom_name(self) -> &'static str {
+        #[cfg(feature = "servo")]
+        match self {
+            Self::FontWidth => return "font-stretch",
+            #[cfg(feature = "moli")]
+            Self::MaskPositionX => return "-webkit-mask-position-x",
+            #[cfg(feature = "moli")]
+            Self::MaskPositionY => return "-webkit-mask-position-y",
+            _ => {},
+        }
+        self.name()
+    }
+
     /// Returns whether the longhand property is inherited by default.
     #[inline]
     pub fn inherited(self) -> bool {
@@ -703,9 +774,34 @@ impl ShorthandId {
         let rest = || declarations.iter().skip(1);
 
         // https://drafts.csswg.org/css-variables/#variables-in-shorthands
-        if let Some(css) = first_declaration.with_variables_from_shorthand(self) {
-            if rest().all(|d| d.with_variables_from_shorthand(self) == Some(css)) {
-                return Some(AppendableValue::Css(css));
+        if let Some(value) = first_declaration.with_variables_from_shorthand(self) {
+            if rest().all(|declaration| {
+                declaration
+                    .with_variables_from_shorthand(self)
+                    .is_some_and(|other| {
+                        if cfg!(feature = "moli") {
+                            Arc::ptr_eq(value, other)
+                        } else {
+                            value == other
+                        }
+                    })
+            }) {
+                return Some(AppendableValue::Css(value.cssom_text()));
+            }
+            return None;
+        }
+
+        #[cfg(feature = "moli")]
+        if let PropertyDeclaration::SystemFont(first) = first_declaration {
+            if self == ShorthandId::Font
+                && rest().all(|d| matches!(d, PropertyDeclaration::SystemFont(value) if value.font == first.font))
+            {
+                return Some(AppendableValue::SystemFont(first.font));
+            }
+            if self == ShorthandId::FontVariant
+                && rest().all(|d| matches!(d, PropertyDeclaration::SystemFont(_)))
+            {
+                return Some(AppendableValue::Css("normal"));
             }
             return None;
         }
@@ -764,7 +860,7 @@ fn parse_non_custom_property_declaration_value_into(
         &mut Parser,
     ) -> Result<(), ParseError>,
     parsed_wide_keyword: impl FnOnce(&mut SourcePropertyDeclaration, CSSWideKeyword),
-    parsed_custom: impl FnOnce(&mut SourcePropertyDeclaration, custom_properties::VariableValue),
+    parsed_custom: impl FnOnce(&mut SourcePropertyDeclaration, custom_properties::VariableValue, bool),
 ) -> Result<(), ParseError> {
     let mut starts_with_curly_block = false;
     if let Ok(token) = input.next() {
@@ -828,19 +924,51 @@ fn parse_non_custom_property_declaration_value_into(
         Some(&context.namespaces.prefixes),
         context.url_data,
     )?;
-    parsed_custom(declarations, value);
+    let authored = input.slice_from(start.position()).trim_ascii_start();
+    let eof_open_var = cfg!(feature = "moli")
+        && authored
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("var("))
+        && !authored.contains(')')
+        && value.css.strip_suffix(')') == Some(authored);
+    parsed_custom(declarations, value, eof_open_var);
     Ok(())
 }
 
+fn parse_mask_composite_keyword(
+    context: &ParserContext,
+    input: &mut Parser,
+    _legacy: bool,
+) -> Result<longhands::mask_composite::single_value::SpecifiedValue, ParseError> {
+    use longhands::mask_composite::single_value;
+    #[cfg(feature = "servo")]
+    use single_value::SpecifiedValue;
+
+    let value = single_value::parse(context, input)?;
+    #[cfg(feature = "servo")]
+    if !_legacy
+        && !matches!(
+            value,
+            SpecifiedValue::Add
+                | SpecifiedValue::Subtract
+                | SpecifiedValue::Intersect
+                | SpecifiedValue::Exclude
+        )
+    {
+        return Err(ParseError::custom(
+            style_traits::StyleParseErrorKind::UnspecifiedError,
+        ));
+    }
+    Ok(value)
+}
+
 impl PropertyDeclaration {
-    fn with_variables_from_shorthand(&self, shorthand: ShorthandId) -> Option<&str> {
-        match *self {
-            PropertyDeclaration::WithVariables(ref declaration) => {
-                let s = declaration.value.from_shorthand?;
-                if s != shorthand {
-                    return None;
-                }
-                Some(&*declaration.value.variable_value.css)
+    fn with_variables_from_shorthand(&self, shorthand: ShorthandId) -> Option<&Arc<UnparsedValue>> {
+        match self {
+            PropertyDeclaration::WithVariables(declaration)
+                if declaration.value.from_shorthand == Some(shorthand) =>
+            {
+                Some(&declaration.value)
             },
             _ => None,
         }
@@ -878,9 +1006,9 @@ impl PropertyDeclaration {
             return false;
         }
         match *self {
-            PropertyDeclaration::CSSWideKeyword(..) | PropertyDeclaration::WithVariables(..) => {
-                false
-            },
+            PropertyDeclaration::CSSWideKeyword(..)
+            | PropertyDeclaration::WithVariables(..)
+            | PropertyDeclaration::SystemFont(..) => false,
             PropertyDeclaration::Custom(..) => {
                 unreachable!("Serializing a custom property as part of shorthand?")
             },
@@ -974,6 +1102,17 @@ impl PropertyDeclaration {
                     input,
                     &start,
                     |declarations, input| {
+                        #[cfg(feature = "servo")]
+                        if longhand_id == LonghandId::MaskComposite {
+                            let legacy = non_custom_id.name() == "-webkit-mask-composite";
+                            let list = input.parse_comma_separated(|input| {
+                                parse_mask_composite_keyword(context, input, legacy)
+                            })?;
+                            declarations.push(PropertyDeclaration::MaskComposite(
+                                longhands::mask_composite::SpecifiedValue(list.into()),
+                            ));
+                            return Ok(());
+                        }
                         let decl = input
                             .parse_entirely(|input| longhand_id.parse_value(context, input))?;
                         declarations.push(decl);
@@ -982,11 +1121,12 @@ impl PropertyDeclaration {
                     |declarations, wk| {
                         declarations.push(PropertyDeclaration::css_wide_keyword(longhand_id, wk));
                     },
-                    |declarations, variable_value| {
+                    |declarations, variable_value, eof_open_var| {
                         declarations.push(PropertyDeclaration::WithVariables(VariableDeclaration {
                             id: longhand_id,
                             value: Arc::new(UnparsedValue {
                                 variable_value,
+                                eof_open_var,
                                 from_shorthand: None,
                                 legacy_mask_composite: context.legacy_mask_composite,
                             }),
@@ -1013,9 +1153,10 @@ impl PropertyDeclaration {
                             }
                         }
                     },
-                    |declarations, variable_value| {
+                    |declarations, variable_value, eof_open_var| {
                         let unparsed = Arc::new(UnparsedValue {
                             variable_value,
+                            eof_open_var,
                             from_shorthand: Some(shorthand_id),
                             legacy_mask_composite: context.legacy_mask_composite,
                         });
@@ -1094,7 +1235,7 @@ impl<'a> ToCss for PropertyDeclarationId<'a> {
         W: Write,
     {
         match *self {
-            PropertyDeclarationId::Longhand(id) => dest.write_str(id.name()),
+            PropertyDeclarationId::Longhand(id) => dest.write_str(id.cssom_name()),
             PropertyDeclarationId::Custom(name) => {
                 dest.write_str("--")?;
                 serialize_atom_name(name, dest)
@@ -1149,7 +1290,7 @@ impl<'a> PropertyDeclarationId<'a> {
     /// Returns the name of the property without CSS escaping.
     pub fn name(&self) -> Cow<'static, str> {
         match *self {
-            PropertyDeclarationId::Longhand(id) => id.name().into(),
+            PropertyDeclarationId::Longhand(id) => id.cssom_name().into(),
             PropertyDeclarationId::Custom(name) => {
                 let mut s = String::new();
                 write!(&mut s, "--{}", name).unwrap();
@@ -1571,6 +1712,8 @@ pub struct SourcePropertyDeclarationDrain<'a> {
 pub struct UnparsedValue {
     /// The variable value, references and so on.
     pub(super) variable_value: custom_properties::VariableValue,
+    /// CSSOM preserves the missing closer that substitution needs to recover.
+    eof_open_var: bool,
     /// The shorthand this came from.
     from_shorthand: Option<ShorthandId>,
     /// Preserve the input grammar across deferred var()/env() substitution.
@@ -1584,7 +1727,7 @@ impl ToCss for UnparsedValue {
     {
         // https://drafts.csswg.org/css-variables/#variables-in-shorthands
         if self.from_shorthand.is_none() {
-            self.variable_value.to_css(dest)?;
+            dest.write_str(self.cssom_text())?;
         }
         Ok(())
     }
@@ -1610,12 +1753,21 @@ pub type ShorthandsWithPropertyReferencesCache =
     FxHashMap<(ShorthandId, LonghandId), PropertyDeclaration>;
 
 impl UnparsedValue {
+    fn cssom_text(&self) -> &str {
+        let css = &self.variable_value.css;
+        if self.eof_open_var {
+            return css.strip_suffix(')').unwrap_or(css);
+        }
+        css
+    }
+
     /// Retain deferred shorthand/alias parsing while adopting the cascade's URL context.
     pub(crate) fn with_url_data(&self, url_data: &crate::stylesheets::UrlExtraData) -> Self {
         let mut variable_value = self.variable_value.clone();
         variable_value.url_data = url_data.clone();
         Self {
             variable_value,
+            eof_open_var: self.eof_open_var,
             from_shorthand: self.from_shorthand,
             legacy_mask_composite: self.legacy_mask_composite,
         }
@@ -1750,6 +1902,7 @@ impl UnparsedValue {
     }
 }
 /// A parsed all-shorthand value.
+#[derive(Clone, Debug, Eq, PartialEq, ToShmem)]
 pub enum AllShorthand {
     /// Not present.
     NotSet,

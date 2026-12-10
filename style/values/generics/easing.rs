@@ -24,7 +24,7 @@ use style_traits::{CssWriter, ToCss};
 #[value_info(ty = "TIMING_FUNCTION")]
 #[repr(u8, C)]
 pub enum TimingFunction<Integer, Number, LinearStops> {
-    /// `linear | ease | ease-in | ease-out | ease-in-out`
+    /// `linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end`
     Keyword(TimingKeyword),
     /// `cubic-bezier(<number>, <number>, <number>, <number>)`
     #[allow(missing_docs)]
@@ -47,10 +47,6 @@ pub enum TimingFunction<Integer, Number, LinearStops> {
     #[css(function = "linear")]
     #[typed(skip)]
     LinearFunction(LinearStops),
-    /// The specified `step-start` keyword, before computed-value expansion.
-    StepStart,
-    /// The specified `step-end` keyword, before computed-value expansion.
-    StepEnd,
 }
 
 impl<Integer: ToCss, Number: ToCss, LinearStops: ToCss> ToCss
@@ -61,9 +57,9 @@ impl<Integer: ToCss, Number: ToCss, LinearStops: ToCss> ToCss
         W: fmt::Write,
     {
         match self {
+            Self::Keyword(TimingKeyword::StepStart) => dest.write_str("steps(1, start)"),
+            Self::Keyword(TimingKeyword::StepEnd) => dest.write_str("steps(1)"),
             Self::Keyword(keyword) => keyword.to_css(dest),
-            Self::StepStart => dest.write_str("steps(1, start)"),
-            Self::StepEnd => dest.write_str("steps(1)"),
             Self::CubicBezier { x1, y1, x2, y2 } => {
                 dest.write_str("cubic-bezier(")?;
                 x1.to_css(dest)?;
@@ -118,6 +114,8 @@ pub enum TimingKeyword {
     EaseIn,
     EaseOut,
     EaseInOut,
+    StepStart,
+    StepEnd,
 }
 
 /// Before flag, defined as per https://drafts.csswg.org/css-easing/#before-flag

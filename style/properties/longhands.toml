@@ -233,6 +233,7 @@ vector = { need_index = true }
 animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 spec = "https://drafts.csswg.org/css-animations-2/#animation-duration"
+rule_types_allowed = ["style", "scope"]
 affects = ""
 
 [animation-fill-mode]
@@ -1571,7 +1572,7 @@ animation_type = "discrete"
 affects = ""
 
 [overflow-block]
-type = "Overflow"
+type = "OverflowValue"
 initial = "computed::Overflow::Visible"
 struct = "box"
 logical_group = "overflow"
@@ -1589,7 +1590,7 @@ spec = "https://drafts.csswg.org/css-overflow/#propdef-overflow-clip-margin"
 affects = "overflow"
 
 [overflow-inline]
-type = "Overflow"
+type = "OverflowValue"
 initial = "computed::Overflow::Visible"
 struct = "box"
 logical_group = "overflow"
@@ -1610,7 +1611,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [overflow-x]
-type = "Overflow"
+type = "OverflowValue"
 initial = "computed::Overflow::Visible"
 struct = "box"
 logical_group = "overflow"
@@ -1620,7 +1621,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [overflow-y]
-type = "Overflow"
+type = "OverflowValue"
 initial = "computed::Overflow::Visible"
 struct = "box"
 logical_group = "overflow"
@@ -4045,6 +4046,53 @@ spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
 animation_type = "discrete"
 affects = "layout"
 keyword = { values = ["fill", "contain", "cover", "none", "scale-down"] }
+
+# The prefixed mask-box-image longhands have the border-image grammar but
+# independent values and initial values.
+[-webkit-mask-box-image-source]
+engine = "servo"
+type = "Image"
+initial = "computed::Image::None"
+struct = "svg"
+animation_type = "discrete"
+spec = "https://drafts.fxtf.org/css-masking/#the-mask-border-source"
+affects = ""
+
+[-webkit-mask-box-image-slice]
+engine = "servo"
+type = "BorderImageSlice"
+initial = "computed::BorderImageSlice { offsets: generics::rect::Rect::all(generics::NonNegative(computed::NumberOrPercentage::Number(0.))), fill: false }"
+struct = "svg"
+boxed = true
+spec = "https://drafts.fxtf.org/css-masking/#the-mask-border-slice"
+affects = ""
+
+[-webkit-mask-box-image-width]
+engine = "servo"
+type = "BorderImageWidth"
+initial = "computed::BorderImageWidth::all(computed::BorderImageSideWidth::Auto)"
+struct = "svg"
+boxed = true
+spec = "https://drafts.fxtf.org/css-masking/#the-mask-border-width"
+affects = ""
+
+[-webkit-mask-box-image-outset]
+engine = "servo"
+type = "NonNegativeLengthOrNumberRect"
+initial = "generics::rect::Rect::all(computed::NonNegativeLengthOrNumber::zero())"
+struct = "svg"
+boxed = true
+spec = "https://drafts.fxtf.org/css-masking/#the-mask-border-outset"
+affects = ""
+
+[-webkit-mask-box-image-repeat]
+engine = "servo"
+type = "BorderImageRepeat"
+initial = "computed::BorderImageRepeat::stretch()"
+struct = "svg"
+animation_type = "discrete"
+spec = "https://drafts.fxtf.org/css-masking/#the-mask-border-repeat"
+affects = ""
 
 [mask-type]
 struct = "svg"

@@ -168,6 +168,11 @@ sub_properties = ["border-image-outset", "border-image-repeat", "border-image-sl
 extra_prefixes = ["moz:layout.css.prefixes.border-image", "webkit"]
 spec = "https://drafts.csswg.org/css-backgrounds-3/#border-image"
 
+[-webkit-mask-box-image]
+engine = "servo"
+sub_properties = ["-webkit-mask-box-image-source", "-webkit-mask-box-image-slice", "-webkit-mask-box-image-width", "-webkit-mask-box-image-outset", "-webkit-mask-box-image-repeat"]
+spec = "https://drafts.fxtf.org/css-masking/#the-mask-border"
+
 [border]
 sub_properties = [
   "border-top-width",
@@ -243,15 +248,15 @@ derive_serialize = true
 
 [background]
 sub_properties = [
-  "background-color",
+  "background-image",
   "background-position-x",
   "background-position-y",
+  "background-size",
   "background-repeat",
   "background-attachment",
-  "background-image",
-  "background-size",
   "background-origin",
-  "background-clip"
+  "background-clip",
+  "background-color"
 ]
 spec = "https://drafts.csswg.org/css-backgrounds/#the-background"
 
