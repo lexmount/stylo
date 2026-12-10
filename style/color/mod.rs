@@ -156,6 +156,20 @@ pub enum ColorSpace {
     XyzD65,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AnalogousComponent {
+    Red,
+    Green,
+    Blue,
+    Lightness,
+    Colorfulness,
+    Hue,
+    OpponentA,
+    OpponentB,
+    Whiteness,
+    Blackness,
+}
+
 impl ColorSpace {
     /// Returns whether this is a `<rectangular-color-space>`.
     #[inline]
@@ -172,6 +186,14 @@ impl ColorSpace {
     /// Returns true if the color has RGB or XYZ components.
     #[inline]
     pub fn is_rgb_or_xyz_like(&self) -> bool {
+        self.analogous_components()[0] == AnalogousComponent::Red
+    }
+
+    fn analogous_components(&self) -> [AnalogousComponent; 3] {
+        use AnalogousComponent::*;
+
+        // The XYZ axes have the same analogues as the RGB channels. HWB
+        // whiteness and blackness are only analogous to themselves.
         match self {
             Self::Srgb
             | Self::SrgbLinear
@@ -181,8 +203,11 @@ impl ColorSpace {
             | Self::ProphotoRgb
             | Self::Rec2020
             | Self::XyzD50
-            | Self::XyzD65 => true,
-            _ => false,
+            | Self::XyzD65 => [Red, Green, Blue],
+            Self::Lab | Self::Oklab => [Lightness, OpponentA, OpponentB],
+            Self::Lch | Self::Oklch => [Lightness, Colorfulness, Hue],
+            Self::Hsl => [Hue, Colorfulness, Lightness],
+            Self::Hwb => [Hue, Whiteness, Blackness],
         }
     }
 
@@ -631,8 +656,6 @@ impl AbsoluteColor {
         }
 
         // Missing components are treated as 0 for the conversion math.
-        // Carry-forward of `none` to analogous channels is handled at call
-        // sites where needed.
         macro_rules! missing_to_zero {
             ($c:expr) => {{
                 crate::values::normalize($c.unwrap_or(0.0))
@@ -719,6 +742,48 @@ impl AbsoluteColor {
             nan_to_missing!(result.1),
             nan_to_missing!(result.2),
             self.alpha(),
+        )
+    }
+
+    /// Convert for interpolation or relative color resolution, carrying
+    /// missing analogous components and sets forward.
+    /// <https://drafts.csswg.org/css-color-4/#interpolation-missing>
+    fn to_color_space_with_missing_components(&self, color_space: ColorSpace) -> Self {
+        let converted = self.to_color_space(color_space);
+        let channel_flags = [
+            ColorFlags::C0_IS_NONE,
+            ColorFlags::C1_IS_NONE,
+            ColorFlags::C2_IS_NONE,
+        ];
+        let missing =
+            self.flags & ColorFlags::MISSING_COMPONENTS.difference(ColorFlags::ALPHA_IS_NONE);
+        if self.color_space == color_space || missing.is_empty() {
+            return converted;
+        }
+
+        let source = self.color_space.analogous_components();
+        let target = color_space.analogous_components();
+        // The channels without individual analogues form a set. Carry the
+        // whole set when every source channel in it is missing.
+        let all_unmatched_missing = source
+            .iter()
+            .zip(channel_flags)
+            .all(|(component, flag)| target.contains(component) || missing.contains(flag));
+        let [first_missing, second_missing, third_missing] = target.map(|component| {
+            source
+                .iter()
+                .position(|&source| source == component)
+                .map_or(all_unmatched_missing, |index| {
+                    missing.contains(channel_flags[index])
+                })
+        });
+
+        Self::new(
+            color_space,
+            converted.c0().filter(|_| !first_missing),
+            converted.c1().filter(|_| !second_missing),
+            converted.c2().filter(|_| !third_missing),
+            converted.alpha(),
         )
     }
 
