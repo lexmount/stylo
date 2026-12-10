@@ -5,6 +5,7 @@
 //! Specified color values.
 
 use super::AllowQuirks;
+use crate::color::layers::{BlendMode, ColorLayers};
 use crate::color::mix::ColorInterpolationMethod;
 use crate::color::{parsing, AbsoluteColor, ColorFunction, ColorMixItemList, ColorSpace};
 use crate::derives::*;
@@ -166,6 +167,8 @@ pub enum Color {
     System(SystemColor),
     /// A color mix.
     ColorMix(Box<ColorMix>),
+    /// A color-layers() value.
+    ColorLayers(Box<ColorLayers<Self>>),
     /// A light-dark() color.
     LightDark(Box<GenericLightDark<Self>>),
     /// The contrast-color function.
@@ -563,6 +566,28 @@ impl Color {
                     return Ok(Color::ColorMix(Box::new(mix)));
                 }
 
+                if let Ok(layers) = input.try_parse(|i| {
+                    i.expect_function_matching("color-layers")?;
+                    i.parse_nested_block(|i| {
+                        let blend_mode = i
+                            .try_parse(|i| {
+                                let mode = BlendMode::parse(i)?;
+                                i.expect_comma()?;
+                                Ok::<_, ParseError>(mode)
+                            })
+                            .unwrap_or(BlendMode::Normal);
+                        let colors = i.parse_comma_separated(|i| {
+                            Self::parse_internal(context, i, preserve_authored)
+                        })?;
+                        Ok(ColorLayers {
+                            blend_mode,
+                            colors: colors.into(),
+                        })
+                    })
+                }) {
+                    return Ok(Color::ColorLayers(Box::new(layers)));
+                }
+
                 if let Ok(ld) = input.try_parse(|i| {
                     GenericLightDark::parse_with(i, |i| {
                         Self::parse_internal(context, i, preserve_authored)
@@ -625,6 +650,7 @@ impl ToCss for Color {
             Color::Absolute(ref absolute) => absolute.to_css(dest),
             Color::ColorFunction(ref color_function) => color_function.to_css(dest),
             Color::ColorMix(ref mix) => mix.to_css(dest),
+            Color::ColorLayers(ref layers) => layers.write_css(dest, false),
             Color::LightDark(ref ld) => ld.to_css(dest),
             Color::ContrastColor(ref c) => {
                 dest.write_str("contrast-color(")?;
@@ -684,6 +710,10 @@ impl Color {
                 item.color
                     .honored_in_forced_colors_mode(context, allow_transparent)
             }),
+            Self::ColorLayers(ref layers) => layers
+                .colors
+                .iter()
+                .all(|color| color.honored_in_forced_colors_mode(context, allow_transparent)),
             Self::ContrastColor(ref c) => {
                 c.honored_in_forced_colors_mode(context, allow_transparent)
             },
@@ -866,6 +896,14 @@ impl Color {
                     flags: mix.flags,
                 })
             },
+            Color::ColorLayers(ref layers) => ComputedColor::from_color_layers(ColorLayers {
+                blend_mode: layers.blend_mode,
+                colors: layers
+                    .colors
+                    .iter()
+                    .map(|color| color.to_computed_color(context))
+                    .collect::<Result<_, _>>()?,
+            }),
             Color::ContrastColor(ref c) => {
                 let computed = c.to_computed_color(context)?;
                 if let Some(abs) = computed.as_absolute() {
@@ -907,6 +945,9 @@ impl ToComputedValue for Color {
             ComputedColor::CurrentColor => Color::CurrentColor,
             ComputedColor::ColorMix(ref mix) => {
                 Color::ColorMix(Box::new(ToComputedValue::from_computed_value(&**mix)))
+            },
+            ComputedColor::ColorLayers(ref layers) => {
+                Self::ColorLayers(Box::new(ToComputedValue::from_computed_value(&**layers)))
             },
             ComputedColor::ContrastColor(ref c) => {
                 Self::ContrastColor(Box::new(ToComputedValue::from_computed_value(&**c)))
