@@ -169,11 +169,22 @@ pub fn mix_many(
     flags: ColorMixFlags,
 ) -> AbsoluteColor {
     let items = items.into_iter().collect::<ColorMixItemList<_>>();
+    let apply_component_bounds = |color: AbsoluteColor| {
+        if flags.contains(ColorMixFlags::CLAMP_LAB_COMPONENTS) {
+            color.with_lab_component_bounds()
+        } else {
+            color
+        }
+    };
+    let convert = |color: &AbsoluteColor| {
+        apply_component_bounds(color.to_color_space_with_missing_components(interpolation.space))
+    };
 
     // Convert a mix result into the syntax required by the flags:
     // - modern syntax when requested (converting legacy spaces like hsl/hwb to srgb), otherwise;
     // - legacy srgb when every mixed color used legacy syntax.
     let finalize = |result: AbsoluteColor| -> AbsoluteColor {
+        let result = apply_component_bounds(result);
         if flags.contains(ColorMixFlags::RESULT_IN_MODERN_SYNTAX) {
             if result.is_legacy_syntax() {
                 // Fully specified HSL and HWB serialize as sRGB. When a
@@ -208,9 +219,7 @@ pub fn mix_many(
 
     // We can unwrap here, because we already checked for no items.
     let (first, rest) = items.split_first().unwrap();
-    let mut accumulated_color = first
-        .color
-        .to_color_space_with_missing_components(interpolation.space);
+    let mut accumulated_color = convert(&first.color);
     let mut accumulated_weight = first.weight;
 
     for item in rest {
@@ -227,9 +236,7 @@ pub fn mix_many(
             (accumulated_weight, item.weight)
         };
 
-        let right = item
-            .color
-            .to_color_space_with_missing_components(interpolation.space);
+        let right = convert(&item.color);
         accumulated_color = mix_with_weights(
             &accumulated_color,
             left_weight,
