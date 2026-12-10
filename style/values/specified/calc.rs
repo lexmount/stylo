@@ -1613,14 +1613,27 @@ impl CalcNode {
         clamping_mode: AllowedNumericType,
         function: MathFunction,
     ) -> Result<CalcNumeric, ParseError> {
+        Self::parse_percentage_with_context(
+            context,
+            input,
+            clamping_mode,
+            function,
+            PercentageContext::allowed(),
+        )
+    }
+
+    pub(super) fn parse_percentage_with_context(
+        context: &ParserContext,
+        input: &mut Parser,
+        clamping_mode: AllowedNumericType,
+        function: MathFunction,
+        percentage_context: PercentageContext,
+    ) -> Result<CalcNumeric, ParseError> {
         Self::parse(
             context,
             input,
             function,
-            // Preserve percentage math at specified-value time. Its comparison
-            // basis is supplied during computed-value resolution, so CSSOM keeps
-            // e.g. clamp(50%, 80%, 70%) instead of prematurely emitting calc(70%).
-            CalcParseFlags::new(PercentageContext::allowed()),
+            CalcParseFlags::new(percentage_context),
         )?
         .into_percentage(clamping_mode)
         .map_err(|()| ParseError::custom(StyleParseErrorKind::UnspecifiedError))

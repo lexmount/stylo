@@ -225,10 +225,11 @@ impl NumberOrPercentage {
         context: &ParserContext,
         input: &mut Parser,
         type_: AllowedNumericType,
+        percentage_context: PercentageContext,
     ) -> Result<Self, ParseError> {
-        if let Ok(per) =
-            input.try_parse(|i| Percentage::parse_with_clamping_mode(context, i, type_))
-        {
+        if let Ok(per) = input.try_parse(|i| {
+            Percentage::parse_with_percentage_context(context, i, type_, percentage_context)
+        }) {
             return Ok(NumberOrPercentage::Percentage(per));
         }
 
@@ -246,7 +247,12 @@ impl NumberOrPercentage {
         context: &ParserContext,
         input: &mut Parser,
     ) -> Result<Self, ParseError> {
-        Self::parse_with_clamping_mode(context, input, AllowedNumericType::NonNegative)
+        Self::parse_with_clamping_mode(
+            context,
+            input,
+            AllowedNumericType::NonNegative,
+            PercentageContext::allowed(),
+        )
     }
 
     /// Convert the number or the percentage to a number.
@@ -297,7 +303,12 @@ impl NumberOrPercentage {
 
 impl Parse for NumberOrPercentage {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Self::parse_with_clamping_mode(context, input, AllowedNumericType::All)
+        Self::parse_with_clamping_mode(
+            context,
+            input,
+            AllowedNumericType::All,
+            PercentageContext::allowed(),
+        )
     }
 }
 
@@ -335,9 +346,13 @@ impl Parse for Opacity {
     /// and then convert into an Number if it's a non-calc Percentage.
     /// https://drafts.csswg.org/css-color-4/#serializing-opacity-values
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Ok(Opacity(
-            NumberOrPercentage::parse(context, input)?.into_simplified_number(),
-        ))
+        let value = NumberOrPercentage::parse_with_clamping_mode(
+            context,
+            input,
+            AllowedNumericType::All,
+            PercentageContext::allowed_with_hint(NumericBaseType::Percent),
+        )?;
+        Ok(Opacity(value.into_simplified_number()))
     }
 }
 

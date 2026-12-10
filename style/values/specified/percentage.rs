@@ -6,11 +6,13 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{ToTyped, TypedValue};
+use crate::typed_om::{NumericBaseType, ToTyped, TypedValue};
 use crate::values::computed::percentage::Percentage as ComputedPercentage;
 use crate::values::computed::{Context, ToComputedValue};
 use crate::values::generics::{NonNegative, Optional};
-use crate::values::specified::calc::{CalcNode, CalcNumeric, CalcPercentageLeaf, Leaf};
+use crate::values::specified::calc::{
+    CalcNode, CalcNumeric, CalcPercentageLeaf, Leaf, PercentageContext,
+};
 use crate::values::specified::{CalcLengthPercentage, LengthPercentage, NoCalcNumber, Number};
 use crate::values::tagged_numeric::{Extracted, NumericUnion, Unpacked, UnpackedMut};
 use crate::values::{normalize, reify_percentage, serialize_percentage, CSSFloat};
@@ -238,6 +240,20 @@ impl Percentage {
         input: &mut Parser,
         num_context: AllowedNumericType,
     ) -> Result<Self, ParseError> {
+        Self::parse_with_percentage_context(
+            context,
+            input,
+            num_context,
+            PercentageContext::allowed(),
+        )
+    }
+
+    pub(super) fn parse_with_percentage_context(
+        context: &ParserContext,
+        input: &mut Parser,
+        num_context: AllowedNumericType,
+        percentage_context: PercentageContext,
+    ) -> Result<Self, ParseError> {
         Ok(Self(match *input.next()? {
             Token::Percentage { unit_value, .. }
                 if num_context.is_ok(context.parsing_mode, unit_value) =>
@@ -246,7 +262,13 @@ impl Percentage {
             },
             Token::Function(ref name) => {
                 let function = CalcNode::math_function(context, name)?;
-                let calc = CalcNode::parse_percentage(context, input, num_context, function)?;
+                let calc = CalcNode::parse_percentage_with_context(
+                    context,
+                    input,
+                    num_context,
+                    function,
+                    percentage_context,
+                )?;
                 NumericUnion::boxed(Box::new(calc))
             },
             _ => return Err(ParseError::unexpected_token()),
@@ -261,13 +283,17 @@ impl Percentage {
         Self::parse_with_clamping_mode(context, input, AllowedNumericType::NonNegative)
     }
 
-    /// Parses a percentage token, but rejects it if it's negative or more than
-    /// 100%.
+    /// Parses a standalone percentage. Literal values must be between 0% and 100%.
     pub fn parse_zero_to_a_hundred(
         context: &ParserContext,
         input: &mut Parser,
     ) -> Result<Self, ParseError> {
-        Self::parse_with_clamping_mode(context, input, AllowedNumericType::ZeroToOne)
+        Self::parse_with_percentage_context(
+            context,
+            input,
+            AllowedNumericType::ZeroToOne,
+            PercentageContext::allowed_with_hint(NumericBaseType::Percent),
+        )
     }
 
     /// Clamp to 100% if the value is over 100%.
