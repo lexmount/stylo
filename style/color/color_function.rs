@@ -395,37 +395,26 @@ impl ColorFunction<ComputedColor> {
                 }
             },
             ColorFunction::Hsl(origin_color, h, s, l, alpha) => {
-                // Percent reference range for S and L: 0% = 0.0, 100% = 100.0
-                const LIGHTNESS_RANGE: f32 = 100.0;
-                const SATURATION_RANGE: f32 = 100.0;
-
-                // If the origin color was *NOT* specified, then we stick with the
-                // old way of serializing the value to rgb(..). Otherwise we don't
-                // use the rgb(..) syntax, because we should allow the color to be
-                // out of gamut and not clamp.
-                let use_rgb_sytax = origin_color.is_none();
+                const PERCENTAGE_BASIS: f32 = 100.0;
+                let is_absolute = origin_color.is_none();
 
                 let mut result = AbsoluteColor::new(
                     ColorSpace::Hsl,
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
-                    s.resolve()?.map(|s| {
-                        if use_rgb_sytax {
-                            s.to_number(SATURATION_RANGE).clamp(0.0, SATURATION_RANGE)
+                    s.resolve()?.map(|saturation| {
+                        let saturation = saturation.to_number(PERCENTAGE_BASIS);
+                        // CSS Color 4 clamps negative saturation in absolute HSL.
+                        if is_absolute {
+                            saturation.clamp(0.0, f32::INFINITY)
                         } else {
-                            s.to_number(SATURATION_RANGE)
+                            saturation
                         }
                     }),
-                    l.resolve()?.map(|l| {
-                        if use_rgb_sytax {
-                            l.to_number(LIGHTNESS_RANGE).clamp(0.0, LIGHTNESS_RANGE)
-                        } else {
-                            l.to_number(LIGHTNESS_RANGE)
-                        }
-                    }),
+                    l.resolve()?.map(|l| l.to_number(PERCENTAGE_BASIS)),
                     alpha!(alpha),
                 );
 
-                if use_rgb_sytax {
+                if is_absolute {
                     result.flags.insert(ColorFlags::IS_LEGACY_SRGB);
                 }
 
