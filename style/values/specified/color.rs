@@ -846,7 +846,10 @@ impl Color {
             },
             Color::ColorFunction(ref color_function) => {
                 match color_function.to_computed_color(context)? {
-                    ComputedColor::Absolute(color) => {
+                    ComputedColor::Absolute(mut color) => {
+                        if !color_function.has_origin_color() {
+                            adjust_absolute_color!(color);
+                        }
                         ComputedColor::Absolute(color.with_normalized_lch_hue())
                     },
                     color => color,
