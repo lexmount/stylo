@@ -804,7 +804,7 @@ impl ShorthandId {
                         }
                     })
             }) {
-                return Some(AppendableValue::Css(&value.variable_value.css));
+                return Some(AppendableValue::Css(value.cssom_text()));
             }
             return None;
         }
@@ -878,7 +878,7 @@ fn parse_non_custom_property_declaration_value_into(
         &mut Parser,
     ) -> Result<(), ParseError>,
     parsed_wide_keyword: impl FnOnce(&mut SourcePropertyDeclaration, CSSWideKeyword),
-    parsed_custom: impl FnOnce(&mut SourcePropertyDeclaration, custom_properties::VariableValue),
+    parsed_custom: impl FnOnce(&mut SourcePropertyDeclaration, custom_properties::VariableValue, bool),
 ) -> Result<(), ParseError> {
     let mut starts_with_curly_block = false;
     if let Ok(token) = input.next() {
@@ -942,7 +942,14 @@ fn parse_non_custom_property_declaration_value_into(
         Some(&context.namespaces.prefixes),
         context.url_data,
     )?;
-    parsed_custom(declarations, value);
+    let authored = input.slice_from(start.position()).trim_ascii_start();
+    let eof_open_var = cfg!(feature = "moli")
+        && authored
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("var("))
+        && !authored.contains(')')
+        && value.css.strip_suffix(')') == Some(authored);
+    parsed_custom(declarations, value, eof_open_var);
     Ok(())
 }
 
@@ -957,8 +964,8 @@ fn parse_mask_composite_keyword(
 
     let value = single_value::parse(context, input)?;
     #[cfg(feature = "servo")]
-    if _legacy
-        == matches!(
+    if !_legacy
+        && !matches!(
             value,
             SpecifiedValue::Add
                 | SpecifiedValue::Subtract
@@ -1133,11 +1140,12 @@ impl PropertyDeclaration {
                     |declarations, wk| {
                         declarations.push(PropertyDeclaration::css_wide_keyword(longhand_id, wk));
                     },
-                    |declarations, variable_value| {
+                    |declarations, variable_value, eof_open_var| {
                         declarations.push(PropertyDeclaration::WithVariables(VariableDeclaration {
                             id: longhand_id,
                             value: Arc::new(UnparsedValue {
                                 variable_value,
+                                eof_open_var,
                                 from_shorthand: None,
                                 legacy_mask_composite: context.legacy_mask_composite,
                             }),
@@ -1164,9 +1172,10 @@ impl PropertyDeclaration {
                             }
                         }
                     },
-                    |declarations, variable_value| {
+                    |declarations, variable_value, eof_open_var| {
                         let unparsed = Arc::new(UnparsedValue {
                             variable_value,
+                            eof_open_var,
                             from_shorthand: Some(shorthand_id),
                             legacy_mask_composite: context.legacy_mask_composite,
                         });
@@ -1722,6 +1731,8 @@ pub struct SourcePropertyDeclarationDrain<'a> {
 pub struct UnparsedValue {
     /// The variable value, references and so on.
     pub(super) variable_value: custom_properties::VariableValue,
+    /// CSSOM preserves the missing closer that substitution needs to recover.
+    eof_open_var: bool,
     /// The shorthand this came from.
     from_shorthand: Option<ShorthandId>,
     /// Preserve the input grammar across deferred var()/env() substitution.
@@ -1735,7 +1746,7 @@ impl ToCss for UnparsedValue {
     {
         // https://drafts.csswg.org/css-variables/#variables-in-shorthands
         if self.from_shorthand.is_none() {
-            self.variable_value.to_css(dest)?;
+            dest.write_str(self.cssom_text())?;
         }
         Ok(())
     }
@@ -1761,12 +1772,21 @@ pub type ShorthandsWithPropertyReferencesCache =
     FxHashMap<(ShorthandId, LonghandId), PropertyDeclaration>;
 
 impl UnparsedValue {
+    fn cssom_text(&self) -> &str {
+        let css = &self.variable_value.css;
+        if self.eof_open_var {
+            return css.strip_suffix(')').unwrap_or(css);
+        }
+        css
+    }
+
     /// Retain deferred shorthand/alias parsing while adopting the cascade's URL context.
     pub(crate) fn with_url_data(&self, url_data: &crate::stylesheets::UrlExtraData) -> Self {
         let mut variable_value = self.variable_value.clone();
         variable_value.url_data = url_data.clone();
         Self {
             variable_value,
+            eof_open_var: self.eof_open_var,
             from_shorthand: self.from_shorthand,
             legacy_mask_composite: self.legacy_mask_composite,
         }
