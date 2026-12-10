@@ -454,6 +454,7 @@ impl ColorFunction<ComputedColor> {
                     b.resolve()?.map(|b| b.to_number(A_B_RANGE)),
                     alpha!(alpha),
                 )
+                .with_lab_component_bounds()
             },
             ColorFunction::Lch(_, l, c, h, alpha) => {
                 // for L: 0% = 0.0, 100% = 100.0
@@ -467,6 +468,7 @@ impl ColorFunction<ComputedColor> {
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     alpha!(alpha),
                 )
+                .with_lab_component_bounds()
             },
             ColorFunction::Oklab(_, l, a, b, alpha) => {
                 // for L: 0% = 0.0, 100% = 1.0
@@ -481,6 +483,7 @@ impl ColorFunction<ComputedColor> {
                     b.resolve()?.map(|b| b.to_number(A_B_RANGE)),
                     alpha!(alpha),
                 )
+                .with_lab_component_bounds()
             },
             ColorFunction::Oklch(_, l, c, h, alpha) => {
                 // for L: 0% = 0.0, 100% = 1.0
@@ -494,6 +497,7 @@ impl ColorFunction<ComputedColor> {
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     alpha!(alpha),
                 )
+                .with_lab_component_bounds()
             },
             ColorFunction::Color(_, r, g, b, alpha, color_space) => AbsoluteColor::new(
                 *color_space,

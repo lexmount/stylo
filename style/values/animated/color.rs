@@ -29,7 +29,7 @@ impl Animate for AbsoluteColor {
                 mix::ColorMixItem::new(*self, left_weight as f32),
                 mix::ColorMixItem::new(*other, right_weight as f32),
             ],
-            ColorMixFlags::empty(),
+            ColorMixFlags::CLAMP_LAB_COMPONENTS,
         ))
     }
 }
