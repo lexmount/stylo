@@ -440,11 +440,12 @@ impl CssRule {
         }
     }
 
-    fn is_empty_nested_declarations(&self, guard: &SharedRwLockReadGuard) -> bool {
+    fn is_empty_declarations_rule(&self, guard: &SharedRwLockReadGuard) -> bool {
         match *self {
             CssRule::NestedDeclarations(ref lock) => {
                 lock.read_with(guard).block.read_with(guard).is_empty()
             },
+            CssRule::FunctionDeclarations(ref lock) => lock.read_with(guard).descriptors.is_empty(),
             _ => false,
         }
     }

@@ -1365,6 +1365,9 @@ fn stylesheet_rule_prelude_text(
         CssRule::Supports(rule) => Some(rule.condition.to_css_string()),
         CssRule::Container(rule) => Some(rule.conditions.to_css_string()),
         CssRule::Function(rule) => Some(rule.signature.to_css_string()),
+        CssRule::FunctionDeclarations(rule) => {
+            Some(rule.read_with(guard).return_type.to_css_string())
+        },
         CssRule::Scope(rule) => Some(scope_rule_condition_text(rule)),
         CssRule::LayerBlock(rule) => Some(
             rule.name

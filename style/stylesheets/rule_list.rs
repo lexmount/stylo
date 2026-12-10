@@ -110,7 +110,7 @@ impl CssRules {
         dest: &mut CssStringWriter,
     ) -> fmt::Result {
         for rule in self.0.iter() {
-            if rule.is_empty_nested_declarations(guard) {
+            if rule.is_empty_declarations_rule(guard) {
                 continue;
             }
 
