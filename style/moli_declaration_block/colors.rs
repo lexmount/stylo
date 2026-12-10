@@ -38,6 +38,8 @@ pub enum ColorChannel {
 /// premature rounding, overflow (OKLCH) or underflow (LCH).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelProjection {
+    /// A number in the range 0..1 exposed as a percentage.
+    Fraction,
     Hundred,
     Lab,
     OkLab,
@@ -64,6 +66,7 @@ impl ChannelProjection {
     /// A percentage operand multiplying the source, or dividing it for Lab.
     pub fn scale(self) -> (f64, bool) {
         match self {
+            Self::Fraction => (100., false),
             Self::Hundred => (1., false),
             Self::Lab => (100. / LAB_AB, true),
             Self::OkLab => (100. / OKLAB_AB, true),
@@ -271,8 +274,7 @@ impl Component {
     fn fraction(self) -> ColorChannel {
         match self {
             Self::Literal(ColorChannel::Number(x)) => ColorChannel::Percent(x * 100.),
-            Self::Calculation(ty, v) if ty.matches_number() => Self::scale(v, 100., "percent"),
-            v => v.channel(),
+            v => ChannelProjection::Fraction.project(v),
         }
     }
 
@@ -594,7 +596,8 @@ mod tests {
             for (source, unit) in [
                 ("hsl(calc(10 + 20) 50% 40% / calc(.1 + .2))", "deg"),
                 ("lab(50% calc(5% + 5%) 0)", "percent"),
-                ("color(display-p3 calc(.1 + .2) 0 0)", "percent"),
+                ("color(display-p3 calc(.1 + .2) 0 0)", "number"),
+                ("color(display-p3 calc(10% + 20%) 0 0)", "percent"),
                 ("lch(15 calc(11 + 4) 90)", "number"),
                 ("oklab(.5 calc(5% + 5%) 0)", "percent"),
             ] {
@@ -604,7 +607,13 @@ mod tests {
                 let channel = match &color {
                     TypedColor::Hsl([h, _, _, _]) => h,
                     TypedColor::Lab([_, a, _, _]) | TypedColor::OkLab([_, a, _, _]) => a,
-                    TypedColor::Color(_, [r, _, _, _]) => r,
+                    TypedColor::Color(_, [r, _, _, _]) => {
+                        assert_eq!(
+                            matches!(r, ColorChannel::Projected(ChannelProjection::Fraction, _)),
+                            unit == "number"
+                        );
+                        r
+                    },
                     TypedColor::Lch([_, c, _, _]) => c,
                     _ => panic!("{source}"),
                 };

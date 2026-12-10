@@ -222,6 +222,7 @@ pub(crate) fn parse_color<P: ColorParser>(
 impl ColorFunction<SpecifiedColor> {
     pub(crate) fn into_specified_color(self) -> SpecifiedColor {
         if !self.has_origin_color()
+            && !self.preserves_specified_calculations()
             && let Ok(ComputedColor::Absolute(resolved)) = self.to_computed_color(None)
         {
             return SpecifiedColor::from_absolute_color(resolved);
