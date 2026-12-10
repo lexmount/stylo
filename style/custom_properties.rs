@@ -305,6 +305,7 @@ pub(crate) enum SubstitutionFunctionName {
     Static(Name),
     DynamicIdent(SpecifiedIdentFunction),
     Unparsed(Box<UnparsedSubstitutionArgument>),
+    Function(Atom, Box<UnparsedSubstitutionArgument>),
     Invalid,
 }
 
@@ -361,7 +362,7 @@ impl SubstitutionFunctionName {
                 let ident = function.to_computed_ident(context);
                 custom_property_name_from_ident(ident.0.as_ref())
             },
-            Self::Unparsed(_) | Self::Invalid => None,
+            Self::Unparsed(_) | Self::Function(..) | Self::Invalid => None,
         }
     }
 
@@ -373,13 +374,13 @@ impl SubstitutionFunctionName {
         match *self {
             Self::Static(ref name) => Ok(format!("--{}", name)),
             Self::DynamicIdent(ref function) => Ok(function.to_css_string()),
-            Self::Unparsed(_) | Self::Invalid => Err(()),
+            Self::Unparsed(_) | Self::Function(..) | Self::Invalid => Err(()),
         }
     }
 
     fn argument_value(&self) -> Option<&VariableValue> {
         match self {
-            Self::Unparsed(argument) => Some(&argument.value),
+            Self::Unparsed(argument) | Self::Function(_, argument) => Some(&argument.value),
             _ => None,
         }
     }
@@ -694,6 +695,10 @@ bitflags! {
         const VAR = 1 << 7;
         /// At least one inherit() reference.
         const INHERIT = 1 << 8;
+        /// At least one custom function call, which can read bindings in the caller's frame.
+        const FUNCTION = 1 << 9;
+        /// References whose values may depend on the element's attributes or custom properties.
+        const CASCADE_DEPENDENCIES = Self::ATTR.0 | Self::VAR.0 | Self::INHERIT.0 | Self::FUNCTION.0;
     }
 }
 
@@ -800,7 +805,7 @@ impl<T> IndexMut<SingleNonCustomReference> for NonCustomReferenceMap<T> {
 }
 
 /// Substitution function source: var, env, attr, inherit.
-#[derive(Copy, Clone, Debug, MallocSizeOf, Hash, Eq, PartialEq, ToShmem, Parse)]
+#[derive(Copy, Clone, Debug, MallocSizeOf, Hash, Eq, PartialEq, ToShmem)]
 pub enum SubstitutionFunctionKind {
     /// CSS variable / custom property
     Var,
@@ -810,6 +815,21 @@ pub enum SubstitutionFunctionKind {
     Attr,
     /// Parent's computed value of a custom property
     Inherit,
+    /// A named function defined by `@function`.
+    Function,
+}
+
+impl SubstitutionFunctionKind {
+    /// Resolve a built-in substitution function by name.
+    pub fn from_ident(name: &str) -> Result<Self, ()> {
+        cssparser::match_ignore_ascii_case! { name,
+            "var" => Ok(Self::Var),
+            "env" => Ok(Self::Env),
+            "attr" => Ok(Self::Attr),
+            "inherit" => Ok(Self::Inherit),
+            _ => Err(()),
+        }
+    }
 }
 
 /// A wrapper map that encapsulates both the custom properties and attributes
@@ -1098,9 +1118,17 @@ impl References {
 struct ValueEndRecovery {
     suffix: String,
     drop_trailing_backslash: bool,
+    track_custom_functions: bool,
 }
 
 impl ValueEndRecovery {
+    fn for_nested_value(&self) -> Self {
+        Self {
+            track_custom_functions: self.track_custom_functions,
+            ..Self::default()
+        }
+    }
+
     fn replace_trailing_escape(&mut self) {
         self.drop_trailing_backslash = true;
         self.suffix.push('�');
@@ -1219,8 +1247,34 @@ impl VariableValue {
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,
         url_data: &UrlExtraData,
     ) -> Result<Self, ParseError> {
+        Self::parse_with_recovery(
+            input,
+            namespaces,
+            url_data,
+            &mut ValueEndRecovery::default(),
+        )
+    }
+
+    /// Parse a descriptor or argument in a custom function evaluation.
+    pub(crate) fn parse_function_value(
+        input: &mut Parser,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        url_data: &UrlExtraData,
+    ) -> Result<Self, ParseError> {
+        let mut recovery = ValueEndRecovery {
+            track_custom_functions: true,
+            ..Default::default()
+        };
+        Self::parse_with_recovery(input, namespaces, url_data, &mut recovery)
+    }
+
+    fn parse_with_recovery(
+        input: &mut Parser,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        url_data: &UrlExtraData,
+        end_recovery: &mut ValueEndRecovery,
+    ) -> Result<Self, ParseError> {
         let mut references = References::default();
-        let mut end_recovery = ValueEndRecovery::default();
         let start_position = input.position();
         let tokens = parse_declaration_value(
             input,
@@ -1228,7 +1282,7 @@ impl VariableValue {
             namespaces,
             url_data,
             &mut references,
-            &mut end_recovery,
+            end_recovery,
         )?;
         // Trim trailing whitespace tokens without trimming whitespace inside a token, such as
         // an escaped space at the end of an identifier. Keep whitespace before an implied closer.
@@ -1337,6 +1391,25 @@ impl VariableValue {
         &self.css
     }
 
+    /// Visit the custom functions named in a function descriptor or argument.
+    pub fn for_each_custom_function(&self, mut visit: impl FnMut(&Atom)) {
+        let mut pending = SmallVec::<[_; 4]>::new();
+        pending.push(&self.references);
+        while let Some(references) = pending.pop() {
+            for reference in &references.refs {
+                if let SubstitutionFunctionName::Function(name, _) = &reference.name {
+                    visit(name);
+                }
+                if let Some(argument) = reference.argument_value() {
+                    pending.push(&argument.references);
+                }
+                if let Some(fallback) = &reference.fallback {
+                    pending.push(&fallback.references);
+                }
+            }
+        }
+    }
+
     /// Returns whether this variable value has any reference to the environment or other
     /// variables.
     pub fn has_references(&self) -> bool {
@@ -1423,6 +1496,9 @@ fn parse_substitution_name(
             let (name, data) = parse_attr_arguments(input, namespaces)?;
             return Ok((SubstitutionFunctionName::Static(name), data));
         },
+        SubstitutionFunctionKind::Function => {
+            unreachable!("A custom function has its own argument grammar")
+        },
     };
     Ok((name, AttributeData::default()))
 }
@@ -1458,7 +1534,7 @@ fn parse_substitution_first_argument(
     end_recovery: &mut ValueEndRecovery,
 ) -> Result<(SubstitutionFunctionName, AttributeData), ParseError> {
     let mut references = References::default();
-    let mut recovery = ValueEndRecovery::default();
+    let mut recovery = end_recovery.for_nested_value();
     let ((start, end, tokens), unclosed) = parse_free_form_argument(
         input,
         Delimiter::Comma | Delimiter::CurlyBracketBlock,
@@ -1727,6 +1803,7 @@ fn parse_declaration_value_block(
                         SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
                         SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
                         SubstitutionFunctionKind::Inherit => ReferenceFlags::INHERIT,
+                        SubstitutionFunctionKind::Function => unreachable!(),
                     };
                     if let Some(argument) = name.argument_value() {
                         references.flags |= argument.references.flags;
@@ -1749,6 +1826,41 @@ fn parse_declaration_value_block(
                         fallback,
                         attribute_data,
                         substitution_kind,
+                    });
+                } else if end_recovery.track_custom_functions && parse_name(name).is_ok() {
+                    let name = Atom::from(name.as_ref());
+                    let mut recovery = end_recovery.for_nested_value();
+                    let (value, inner_end) = input.parse_nested_block(|input| {
+                        let value = VariableValue::parse_with_recovery(
+                            input,
+                            namespaces,
+                            url_data,
+                            &mut recovery,
+                        )?;
+                        Ok((value, input.position()))
+                    })?;
+                    end_recovery.suffix.push_str(&recovery.suffix);
+                    end_recovery.drop_trailing_backslash |= recovery.drop_trailing_backslash;
+                    if inner_end == input.position() {
+                        end_recovery.suffix.push(')');
+                    }
+                    references.flags |= value.references.flags | ReferenceFlags::FUNCTION;
+                    let namespaces = namespaces
+                        .map(|ns| ns.iter().map(|(p, n)| (p.clone(), n.clone())).collect());
+                    prev_reference_index = Some(references.refs.len());
+                    references.refs.push(SubstitutionFunctionReference {
+                        name: SubstitutionFunctionName::Function(
+                            name,
+                            Box::new(UnparsedSubstitutionArgument { value, namespaces }),
+                        ),
+                        start: token_start.byte_index() - input_start.byte_index(),
+                        end: input.position().byte_index() - input_start.byte_index()
+                            + end_recovery.added_bytes(),
+                        prev_token_type,
+                        next_token_type: TokenSerializationType::Nothing,
+                        fallback: None,
+                        attribute_data: AttributeData::default(),
+                        substitution_kind: SubstitutionFunctionKind::Function,
                     });
                 } else {
                     nested!(")");
@@ -2077,7 +2189,9 @@ pub fn substitute_references_if_needed_and_apply(
                 .substitution_functions
                 .insert_attr(name, value);
         },
-        SubstitutionFunctionKind::Env | SubstitutionFunctionKind::Inherit => {
+        SubstitutionFunctionKind::Env
+        | SubstitutionFunctionKind::Inherit
+        | SubstitutionFunctionKind::Function => {
             unreachable!("Only custom properties and attributes have cascade entries")
         },
     }
@@ -2381,6 +2495,22 @@ fn substitute_one_reference<'a>(
     attribute_tracker: &mut AttributeTracker,
     seen: &mut SmallVec<[Name; 8]>,
 ) -> Result<Substitution<'a>, ()> {
+    if let SubstitutionFunctionName::Function(name, arguments) = &reference.name {
+        let resolve = computed_context.function_scope.as_ref().ok_or(())?.resolve;
+        let namespaces = arguments
+            .namespaces
+            .as_ref()
+            .map(|ns| ns.iter().cloned().collect());
+        let (css, tainted) = resolve(
+            name,
+            &arguments.value,
+            namespaces.as_ref(),
+            &substitution_functions.custom_properties,
+        )?;
+        let mut input = Parser::new(&css);
+        let value = VariableValue::parse(&mut input, None, url_data).map_err(|_| ())?;
+        return Ok(Substitution::from_value(value, tainted));
+    }
     let simple_attr_subst = |s: &str| {
         Some(Substitution::new(
             Cow::Owned(quoted_css_string(s)),
@@ -2529,6 +2659,7 @@ fn substitute_one_reference<'a>(
                     },
                 )
         },
+        (SubstitutionFunctionKind::Function, _) => unreachable!(),
         (_, None) => None,
     };
 
