@@ -30,7 +30,7 @@ use crate::{
         Namespaces, Origin, PageRule, PageSelectors, RulesMutateError, Stylesheet,
         StylesheetContents, StylesheetLoader, UrlExtraData,
         font_feature_values_rule::{FFVDeclaration, PairValues, SingleValue, VectorValues},
-        import_rule::{ImportLayer, ImportRule, ImportSheet, ImportSupportsCondition},
+        import_rule::{ImportLayer, ImportModifiers, ImportRule, ImportSheet},
         keyframes_rule::{Keyframe, KeyframeSelectors},
         parse_nested_rule_block,
     },
@@ -1490,14 +1490,10 @@ fn import_rule_layer_name(rule: &ImportRule) -> Option<String> {
 }
 
 fn import_rule_condition_prefix(rule: &ImportRule) -> String {
-    let mut components = Vec::new();
-    if !matches!(rule.layer, ImportLayer::None) {
-        components.push(rule.layer.to_css_string());
-    }
-    if let Some(supports) = &rule.supports {
-        components.push(format!("supports({})", supports.condition.to_css_string()));
-    }
-    components.join(" ")
+    let mut prefix = String::new();
+    rule.write_modifiers(&mut CssWriter::new(&mut prefix))
+        .unwrap();
+    prefix.trim_start().to_owned()
 }
 
 fn import_rule_media_text(
@@ -1833,8 +1829,7 @@ impl StylesheetLoader for MoliImportLoader {
         location: SourceLocation,
         lock: &SharedRwLock,
         media: Arc<crate::shared_lock::Locked<MediaList>>,
-        supports: Option<ImportSupportsCondition>,
-        layer: ImportLayer,
+        modifiers: ImportModifiers,
     ) -> Arc<crate::shared_lock::Locked<ImportRule>> {
         let contents = StylesheetContents::from_str(
             "",
@@ -1856,8 +1851,9 @@ impl StylesheetLoader for MoliImportLoader {
         Arc::new(lock.wrap(ImportRule {
             url,
             stylesheet: ImportSheet::new(stylesheet),
-            supports,
-            layer,
+            supports: modifiers.supports,
+            layer: modifiers.layer,
+            scope: modifiers.scope,
             source_location: location,
         }))
     }
