@@ -191,52 +191,45 @@ pub fn mix_many(
         }
     };
 
-    // Match the behavior when the sum of weights equal 0.
     if items.is_empty() {
         return finalize(AbsoluteColor::TRANSPARENT_BLACK.to_color_space(interpolation.space));
     }
 
     let normalize = flags.contains(ColorMixFlags::NORMALIZE_WEIGHTS);
-    let mut weight_scale = 1.0;
-    let mut alpha_multiplier = 1.0;
-    if normalize {
-        // https://drafts.csswg.org/css-color-5/#color-mix-percent-norm
+    let alpha_multiplier = if normalize {
+        // The unnormalized sum controls opacity. Each pair uses the ratio of
+        // its weights, which is the same before and after normalization.
+        // https://drafts.csswg.org/css-color-5/#color-mix-result
         let sum: f32 = items.iter().map(|item| item.weight).sum();
-        if sum == 0.0 {
-            return finalize(AbsoluteColor::TRANSPARENT_BLACK.to_color_space(interpolation.space));
-        }
-        if (sum - 1.0).abs() > f32::EPSILON {
-            weight_scale = 1.0 / sum;
-            if sum < 1.0 {
-                alpha_multiplier = sum;
-            }
-        }
-    }
+        sum.min(1.0)
+    } else {
+        1.0
+    };
 
     // We can unwrap here, because we already checked for no items.
     let (first, rest) = items.split_first().unwrap();
     let mut accumulated_color = first
         .color
         .to_color_space_with_missing_components(interpolation.space);
-    let mut accumulated_weight = first.weight * weight_scale;
+    let mut accumulated_weight = first.weight;
 
     for item in rest {
-        let weight = item.weight * weight_scale;
-        let combined = accumulated_weight + weight;
-        if combined == 0.0 {
-            // If both are 0, this fold doesn't contribute anything to the result.
+        let combined = accumulated_weight + item.weight;
+        let (left_weight, right_weight) = if normalize {
+            if combined > 0.0 {
+                (accumulated_weight / combined, item.weight / combined)
+            } else {
+                (0.5, 0.5)
+            }
+        } else if combined == 0.0 {
             continue;
-        }
+        } else {
+            (accumulated_weight, item.weight)
+        };
+
         let right = item
             .color
             .to_color_space_with_missing_components(interpolation.space);
-
-        let (left_weight, right_weight) = if normalize {
-            (accumulated_weight / combined, weight / combined)
-        } else {
-            (accumulated_weight, weight)
-        };
-
         accumulated_color = mix_with_weights(
             &accumulated_color,
             left_weight,

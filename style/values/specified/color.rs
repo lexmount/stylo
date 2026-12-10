@@ -99,28 +99,6 @@ impl ColorMix {
             let any_calc = items
                 .iter()
                 .any(|(_, p)| matches!(p, Some(p) if p.is_calc()));
-            if !any_calc {
-                // Fill omitted weights when all specified weights are plain percentages.
-                // https://drafts.csswg.org/css-values-5/#normalize-mix-percentages
-                let (mut sum_specified, mut missing) = (0.0, 0usize);
-                for (_, percentage) in items.iter() {
-                    if let Some(p) = percentage {
-                        sum_specified += p.get().unwrap();
-                    } else {
-                        missing += 1;
-                    }
-                }
-
-                if missing != 0 {
-                    let default = Percentage::new((1.0 - sum_specified) / missing as f32);
-                    for (_, percentage) in items.iter_mut() {
-                        if percentage.is_none() {
-                            *percentage = Some(default.clone());
-                        }
-                    }
-                }
-            }
-
             let finalized = items
                 .into_iter()
                 .map(|(color, percentage)| GenericColorMixItem {
@@ -132,11 +110,22 @@ impl ColorMix {
             // Pass RESULT_IN_MODERN_SYNTAX here, because the result of the color-mix() function
             // should always be in the modern color syntax to allow for out of gamut results and
             // to preserve floating point precision.
-            Ok(ColorMix {
+            let mut color_mix = ColorMix {
                 interpolation,
                 items: OwnedSlice::from_slice(&finalized),
                 flags: ColorMixFlags::NORMALIZE_WEIGHTS | ColorMixFlags::RESULT_IN_MODERN_SYNTAX,
-            })
+            };
+
+            if !any_calc {
+                let omitted = Percentage::new(color_mix.omitted_weight().unwrap());
+                for item in color_mix.items.iter_mut() {
+                    if item.percentage.is_none() {
+                        item.percentage = Some(omitted.clone()).into();
+                    }
+                }
+            }
+
+            Ok(color_mix)
         })
     }
 }
