@@ -8,7 +8,7 @@ use super::{
     parsing::{NumberOrAngleComponent, NumberOrPercentageComponent},
     AbsoluteColor, ColorFlags, ColorSpace,
 };
-use crate::values::{normalize, serialize_specified_dimension};
+use crate::values::{normalize, serialize_specified_dimension, specified::calc::CalcNode};
 use cssparser::color::{clamp_unit_f32, serialize_color_alpha, OPAQUE};
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, ToCss};
@@ -86,6 +86,16 @@ impl ToCss for AbsoluteColor {
     where
         W: Write,
     {
+        self.to_css_with_calculations(dest, [None; 4])
+    }
+}
+
+impl AbsoluteColor {
+    pub(crate) fn to_css_with_calculations<W: Write>(
+        &self,
+        dest: &mut CssWriter<W>,
+        calculations: [Option<&CalcNode>; 4],
+    ) -> fmt::Result {
         let has_missing_components = self.flags.intersects(ColorFlags::MISSING_COMPONENTS);
         match self.color_space {
             ColorSpace::Srgb if self.is_legacy_syntax() => {
@@ -133,13 +143,7 @@ impl ToCss for AbsoluteColor {
                 } else {
                     dest.write_str("lch(")?;
                 }
-                ModernComponent(&self.c0()).to_css(dest)?;
-                dest.write_char(' ')?;
-                ModernComponent(&self.c1()).to_css(dest)?;
-                dest.write_char(' ')?;
-                ModernComponent(&self.c2()).to_css(dest)?;
-                serialize_color_alpha(dest, self.alpha(), false)?;
-                dest.write_char(')')
+                self.serialize_modern_components(dest, calculations)
             },
             _ => {
                 #[cfg(debug_assertions)]
@@ -170,17 +174,33 @@ impl ToCss for AbsoluteColor {
                 dest.write_str("color(")?;
                 self.color_space.to_css(dest)?;
                 dest.write_char(' ')?;
-                ModernComponent(&self.c0()).to_css(dest)?;
-                dest.write_char(' ')?;
-                ModernComponent(&self.c1()).to_css(dest)?;
-                dest.write_char(' ')?;
-                ModernComponent(&self.c2()).to_css(dest)?;
-
-                serialize_color_alpha(dest, self.alpha(), false)?;
-
-                dest.write_char(')')
+                self.serialize_modern_components(dest, calculations)
             },
         }
+    }
+
+    fn serialize_modern_components<W: Write>(
+        &self,
+        dest: &mut CssWriter<W>,
+        [first, second, third, alpha]: [Option<&CalcNode>; 4],
+    ) -> fmt::Result {
+        let components = [(self.c0(), first), (self.c1(), second), (self.c2(), third)];
+        for (index, (value, calculation)) in components.iter().enumerate() {
+            if index != 0 {
+                dest.write_char(' ')?;
+            }
+            match calculation {
+                Some(calculation) => calculation.to_css(dest)?,
+                None => ModernComponent(value).to_css(dest)?,
+            }
+        }
+        if let Some(alpha) = alpha {
+            dest.write_str(" / ")?;
+            alpha.to_css(dest)?;
+        } else {
+            serialize_color_alpha(dest, self.alpha(), false)?;
+        }
+        dest.write_char(')')
     }
 }
 
