@@ -4352,6 +4352,7 @@ impl CascadeData {
             }
 
             let saved_containing_rule_state = containing_rule_state.save();
+            let mut scope_bounds = None;
             match *rule {
                 CssRule::Import(ref lock) => {
                     let import_rule = lock.read_with(guard);
@@ -4368,6 +4369,7 @@ impl CascadeData {
                         },
                         ImportLayer::None => {},
                     }
+                    scope_bounds = import_rule.scope.as_ref();
                 },
                 CssRule::Media(ref media_rule) => {
                     if rebuild_kind.should_rebuild_invalidation() {
@@ -4428,83 +4430,88 @@ impl CascadeData {
                 CssRule::Scope(ref rule) => {
                     containing_rule_state.nested_declarations_context =
                         NestedDeclarationsContext::Scope;
-                    let id = ScopeConditionId(self.scope_conditions.len() as u16);
-                    let mut matches_shadow_host = false;
-                    let implicit_scope_root = if let Some(start) = rule.bounds.start.as_ref() {
-                        matches_shadow_host = scope_start_matches_shadow_host(start);
-                        // Would be unused, but use the default as fallback.
-                        StylistImplicitScopeRoot::default()
-                    } else {
-                        // (Re)Moving stylesheets trigger a complete flush, so saving the implicit
-                        // root here should be safe.
-                        if let Some(root) = stylesheet.implicit_scope_root() {
-                            matches_shadow_host = root.matches_shadow_host();
-                            match root {
-                                ImplicitScopeRoot::InLightTree(_)
-                                | ImplicitScopeRoot::Constructed
-                                | ImplicitScopeRoot::DocumentElement => {
-                                    StylistImplicitScopeRoot::Normal(root)
-                                },
-                                ImplicitScopeRoot::ShadowHost(_)
-                                | ImplicitScopeRoot::InShadowTree(_) => {
-                                    // Style data can be shared between shadow trees, so we must
-                                    // query the implicit root for that specific tree.
-                                    // Shared stylesheet means shared sheet indices, so we can
-                                    // use that to locate the implicit root.
-                                    // Technically, this can also be applied to the light tree,
-                                    // but that requires also knowing about what cascade level we're at.
-                                    StylistImplicitScopeRoot::Cached(sheet_index)
-                                },
-                            }
-                        } else {
-                            // Could not find implicit scope root, but use the default as fallback.
-                            StylistImplicitScopeRoot::default()
-                        }
-                    };
-
-                    let replaced =
-                        {
-                            let start = rule.bounds.start.as_ref().map(|selector| {
-                                match containing_rule_state.ancestor_selector_lists.last() {
-                                    Some(s) => selector.replace_parent_selector(s),
-                                    None => selector.clone(),
-                                }
-                            });
-                            let implicit_scope_selector = &*IMPLICIT_SCOPE;
-                            let end = rule.bounds.end.as_ref().map(|selector| {
-                                selector.replace_parent_selector(implicit_scope_selector)
-                            });
-                            containing_rule_state
-                                .ancestor_selector_lists
-                                .push(implicit_scope_selector.clone());
-                            ScopeBoundsWithHashes::new(quirks_mode, start, end)
-                        };
-
-                    if let Some(selectors) = replaced.start.as_ref() {
-                        self.scope_subject_map
-                            .add_bound_start(&selectors.selectors, quirks_mode);
-                    }
-
-                    let is_trivial = replaced.is_trivial();
-                    self.scope_conditions.push(ScopeConditionReference {
-                        parent: containing_rule_state.containing_scope_rule_state.id,
-                        condition: Some(replaced),
-                        implicit_scope_root,
-                        is_trivial,
-                    });
-
-                    containing_rule_state
-                        .containing_scope_rule_state
-                        .matches_shadow_host
-                        .nest_for_scope(matches_shadow_host);
-                    containing_rule_state.containing_scope_rule_state.id = id;
-                    containing_rule_state
-                        .containing_scope_rule_state
-                        .inner_dependencies
-                        .reserve(children.iter().len());
+                    scope_bounds = Some(&rule.bounds);
                 },
                 // We don't care about any other rule.
                 _ => {},
+            }
+
+            if let Some(bounds) = scope_bounds {
+                let id = ScopeConditionId(self.scope_conditions.len() as u16);
+                let mut matches_shadow_host = false;
+                let implicit_scope_root = if let Some(start) = bounds.start.as_ref() {
+                    matches_shadow_host = scope_start_matches_shadow_host(start);
+                    // Would be unused, but use the default as fallback.
+                    StylistImplicitScopeRoot::default()
+                } else {
+                    // (Re)Moving stylesheets trigger a complete flush, so saving the implicit
+                    // root here should be safe.
+                    if let Some(root) = stylesheet.implicit_scope_root() {
+                        matches_shadow_host = root.matches_shadow_host();
+                        match root {
+                            ImplicitScopeRoot::InLightTree(_)
+                            | ImplicitScopeRoot::Constructed
+                            | ImplicitScopeRoot::DocumentElement => {
+                                StylistImplicitScopeRoot::Normal(root)
+                            },
+                            ImplicitScopeRoot::ShadowHost(_)
+                            | ImplicitScopeRoot::InShadowTree(_) => {
+                                // Style data can be shared between shadow trees, so we must
+                                // query the implicit root for that specific tree.
+                                // Shared stylesheet means shared sheet indices, so we can
+                                // use that to locate the implicit root.
+                                // Technically, this can also be applied to the light tree,
+                                // but that requires also knowing about what cascade level we're at.
+                                StylistImplicitScopeRoot::Cached(sheet_index)
+                            },
+                        }
+                    } else {
+                        // Could not find implicit scope root, but use the default as fallback.
+                        StylistImplicitScopeRoot::default()
+                    }
+                };
+
+                let replaced = {
+                    let start = bounds.start.as_ref().map(|selector| {
+                        match containing_rule_state.ancestor_selector_lists.last() {
+                            Some(s) => selector.replace_parent_selector(s),
+                            None => selector.clone(),
+                        }
+                    });
+                    let implicit_scope_selector = &*IMPLICIT_SCOPE;
+                    let end = bounds
+                        .end
+                        .as_ref()
+                        .map(|selector| selector.replace_parent_selector(implicit_scope_selector));
+                    // This substitutes explicit `&` without making imported selectors relative.
+                    containing_rule_state
+                        .ancestor_selector_lists
+                        .push(implicit_scope_selector.clone());
+                    ScopeBoundsWithHashes::new(quirks_mode, start, end)
+                };
+
+                if let Some(selectors) = replaced.start.as_ref() {
+                    self.scope_subject_map
+                        .add_bound_start(&selectors.selectors, quirks_mode);
+                }
+
+                let is_trivial = replaced.is_trivial();
+                self.scope_conditions.push(ScopeConditionReference {
+                    parent: containing_rule_state.containing_scope_rule_state.id,
+                    condition: Some(replaced),
+                    implicit_scope_root,
+                    is_trivial,
+                });
+
+                containing_rule_state
+                    .containing_scope_rule_state
+                    .matches_shadow_host
+                    .nest_for_scope(matches_shadow_host);
+                containing_rule_state.containing_scope_rule_state.id = id;
+                containing_rule_state
+                    .containing_scope_rule_state
+                    .inner_dependencies
+                    .reserve(children.iter().len());
             }
 
             if !children.is_empty() {
@@ -4551,6 +4558,7 @@ impl CascadeData {
                         cur_scope_inner_dependencies,
                         visitor,
                         cond,
+                        matches!(rule, CssRule::Import(_)),
                         &mut self.invalidation_map,
                         &mut self.relative_selector_invalidation_map,
                         &mut self.additional_relative_selector_invalidation_map,
@@ -4855,6 +4863,7 @@ fn build_scope_dependencies(
     mut cur_scope_inner_dependencies: Vec<Dependency>,
     mut visitor: StylistSelectorVisitor<'_>,
     cond: &ScopeBoundsWithHashes,
+    is_scoped_import: bool,
     invalidation_map: &mut InvalidationMap,
     relative_selector_invalidation_map: &mut InvalidationMap,
     additional_relative_selector_invalidation_map: &mut AdditionalRelativeSelectorInvalidationMap,
@@ -4872,7 +4881,11 @@ fn build_scope_dependencies(
                 relative_selector_invalidation_map,
                 additional_relative_selector_invalidation_map,
                 &mut visitor,
-                ScopeDependencyInvalidationKind::ScopeEnd,
+                if is_scoped_import {
+                    ScopeDependencyInvalidationKind::ImportBoundary
+                } else {
+                    ScopeDependencyInvalidationKind::ScopeEnd
+                },
                 s,
             )?;
         }
@@ -4892,7 +4905,11 @@ fn build_scope_dependencies(
                 relative_selector_invalidation_map,
                 additional_relative_selector_invalidation_map,
                 &mut visitor,
-                ScopeDependencyInvalidationKind::ExplicitScope,
+                if is_scoped_import {
+                    ScopeDependencyInvalidationKind::ImportBoundary
+                } else {
+                    ScopeDependencyInvalidationKind::ExplicitScope
+                },
                 s,
             )?;
         }
