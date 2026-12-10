@@ -842,10 +842,15 @@ impl Color {
             Color::Absolute(ref absolute) => {
                 let mut color = absolute.color;
                 adjust_absolute_color!(color);
-                ComputedColor::Absolute(color)
+                ComputedColor::Absolute(color.with_normalized_lch_hue())
             },
             Color::ColorFunction(ref color_function) => {
-                color_function.to_computed_color(context)?
+                match color_function.to_computed_color(context)? {
+                    ComputedColor::Absolute(color) => {
+                        ComputedColor::Absolute(color.with_normalized_lch_hue())
+                    },
+                    color => color,
+                }
             },
             Color::LightDark(ref ld) => ld.compute(context.ok_or(())?),
             Color::ColorMix(ref mix) => {
