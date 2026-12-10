@@ -652,6 +652,27 @@ mod tests {
 
     #[cfg(feature = "moli")]
     #[test]
+    fn compact_all_preserves_an_overriding_shorthand_with_the_same_tokens() {
+        for priority in ["", " !important"] {
+            let mut block =
+                parse_declaration_block(&format!("all: var(--x); margin: var(--x){priority};"));
+            let check = |block: &CssDeclarationBlock| {
+                assert_eq!(block.property_value("all").as_deref(), Some(""));
+                assert_eq!(block.property_value("color").as_deref(), Some("var(--x)"));
+                assert_eq!(block.property_value("margin").as_deref(), Some("var(--x)"));
+                assert_eq!(block.property_value("margin-left").as_deref(), Some(""));
+                assert_eq!(block.property_priority("margin-left"), !priority.is_empty());
+                assert!(block.css_text().contains(&format!("margin: var(--x){priority};")));
+            };
+            check(&block);
+            block.set_property("--unrelated", "1", false);
+            check(&block);
+            check(&parse_declaration_block(&block.css_text()));
+        }
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
     fn system_font_shorthand_survives_unrelated_writes() {
         static_prefs::set_pref!("layout.unimplemented", true);
         static_prefs::set_pref!("layout.variable_fonts.enabled", true);

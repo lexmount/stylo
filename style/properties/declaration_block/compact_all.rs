@@ -41,7 +41,9 @@ impl CompactAll {
             },
             AllShorthand::WithVariables(value) => match declaration {
                 PropertyDeclaration::WithVariables(declaration) => {
-                    declaration.value.variable_value == value.variable_value
+                    declaration.value.from_shorthand.is_none()
+                        && declaration.value.variable_value == value.variable_value
+                        && declaration.value.variable_value.url_data == value.variable_value.url_data
                 },
                 _ => false,
             },
