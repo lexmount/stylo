@@ -23,7 +23,7 @@ use crate::stylesheets::{CssRule, CssRuleType, CssRules};
 use crate::values::DashedIdent;
 use cssparser::{
     AtRuleParser, BasicParseErrorKind, CowRcStr, DeclarationParser, Delimiter, Parser, ParserState,
-    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, SourceLocation, Token,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, SourceLocation,
     match_ignore_ascii_case,
 };
 use servo_arc::Arc;
@@ -276,7 +276,11 @@ fn write_css_type<W: Write>(syntax: &Descriptor, dest: &mut CssWriter<W>) -> fmt
 fn parse_value(context: &ParserContext, input: &mut Parser) -> Result<VariableValue, ParseError> {
     input.skip_whitespace();
     input.parse_entirely(|input| {
-        VariableValue::parse(input, Some(&context.namespaces.prefixes), context.url_data)
+        VariableValue::parse_function_value(
+            input,
+            Some(&context.namespaces.prefixes),
+            context.url_data,
+        )
     })
 }
 
@@ -292,11 +296,6 @@ fn value_matches_function_syntax(
     if input.try_parse(CSSWideKeyword::parse).is_ok() {
         return true;
     }
-    let state = input.state();
-    if contains_custom_function(&mut input) {
-        return true;
-    }
-    input.reset(&state);
     input
         .parse_entirely(|input| {
             SpecifiedValue::parse(
@@ -309,35 +308,6 @@ fn value_matches_function_syntax(
             )
         })
         .is_ok()
-}
-
-fn contains_custom_function(input: &mut Parser) -> bool {
-    while let Ok(token) = input.next() {
-        match *token {
-            Token::Function(ref name) if name.starts_with("--") => return true,
-            Token::Function(_)
-            | Token::ParenthesisBlock
-            | Token::SquareBracketBlock
-            | Token::CurlyBracketBlock => {
-                if input
-                    .parse_nested_block(|input| {
-                        let found = contains_custom_function(input);
-                        exhaust(input);
-                        Ok::<_, ParseError>(found)
-                    })
-                    .unwrap_or(false)
-                {
-                    return true;
-                }
-            },
-            _ => {},
-        }
-    }
-    false
-}
-
-fn exhaust(input: &mut Parser) {
-    while input.next_including_whitespace_and_comments().is_ok() {}
 }
 
 /// A valid descriptor in a custom function body.
