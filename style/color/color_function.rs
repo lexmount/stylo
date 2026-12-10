@@ -445,7 +445,8 @@ impl ColorFunction<ComputedColor> {
 
                 AbsoluteColor::new(
                     ColorSpace::Lab,
-                    l.resolve()?.map(|l| l.to_number(LIGHTNESS_RANGE)),
+                    l.resolve()?
+                        .map(|l| l.to_number(LIGHTNESS_RANGE).clamp(0.0, LIGHTNESS_RANGE)),
                     a.resolve()?.map(|a| a.to_number(A_B_RANGE)),
                     b.resolve()?.map(|b| b.to_number(A_B_RANGE)),
                     alpha!(alpha),
@@ -459,8 +460,9 @@ impl ColorFunction<ComputedColor> {
 
                 AbsoluteColor::new(
                     ColorSpace::Lch,
-                    l.resolve()?.map(|l| l.to_number(LIGHTNESS_RANGE)),
-                    c.resolve()?.map(|c| c.to_number(CHROMA_RANGE)),
+                    l.resolve()?
+                        .map(|l| l.to_number(LIGHTNESS_RANGE).clamp(0.0, LIGHTNESS_RANGE)),
+                    c.resolve()?.map(|c| c.to_number(CHROMA_RANGE).max(0.0)),
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     alpha!(alpha),
                 )
@@ -473,7 +475,8 @@ impl ColorFunction<ComputedColor> {
 
                 AbsoluteColor::new(
                     ColorSpace::Oklab,
-                    l.resolve()?.map(|l| l.to_number(LIGHTNESS_RANGE)),
+                    l.resolve()?
+                        .map(|l| l.to_number(LIGHTNESS_RANGE).clamp(0.0, LIGHTNESS_RANGE)),
                     a.resolve()?.map(|a| a.to_number(A_B_RANGE)),
                     b.resolve()?.map(|b| b.to_number(A_B_RANGE)),
                     alpha!(alpha),
@@ -487,8 +490,9 @@ impl ColorFunction<ComputedColor> {
 
                 AbsoluteColor::new(
                     ColorSpace::Oklch,
-                    l.resolve()?.map(|l| l.to_number(LIGHTNESS_RANGE)),
-                    c.resolve()?.map(|c| c.to_number(CHROMA_RANGE)),
+                    l.resolve()?
+                        .map(|l| l.to_number(LIGHTNESS_RANGE).clamp(0.0, LIGHTNESS_RANGE)),
+                    c.resolve()?.map(|c| c.to_number(CHROMA_RANGE).max(0.0)),
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     alpha!(alpha),
                 )

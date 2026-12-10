@@ -422,7 +422,8 @@ impl AbsoluteColor {
     };
 
     /// Create a new [`AbsoluteColor`] with the given [`ColorSpace`] and
-    /// components.
+    /// components, including out-of-range coordinates from color conversion
+    /// and interpolation. CSS color functions apply their own component bounds.
     pub fn new(
         color_space: ColorSpace,
         c1: impl Into<ComponentDetails>,
@@ -442,28 +443,13 @@ impl AbsoluteColor {
             }};
         }
 
-        let mut components = ColorComponents(
+        let components = ColorComponents(
             cd!(c1, ColorFlags::C0_IS_NONE),
             cd!(c2, ColorFlags::C1_IS_NONE),
             cd!(c3, ColorFlags::C2_IS_NONE),
         );
 
         let alpha = cd!(alpha, ColorFlags::ALPHA_IS_NONE);
-
-        // Lightness for Lab and Lch is clamped to [0..100].
-        if matches!(color_space, ColorSpace::Lab | ColorSpace::Lch) {
-            components.0 = components.0.clamp(0.0, 100.0);
-        }
-
-        // Lightness for Oklab and Oklch is clamped to [0..1].
-        if matches!(color_space, ColorSpace::Oklab | ColorSpace::Oklch) {
-            components.0 = components.0.clamp(0.0, 1.0);
-        }
-
-        // Chroma must not be less than 0.
-        if matches!(color_space, ColorSpace::Lch | ColorSpace::Oklch) {
-            components.1 = components.1.max(0.0);
-        }
 
         // Alpha is always clamped to [0..1].
         let alpha = alpha.clamp(0.0, 1.0);
