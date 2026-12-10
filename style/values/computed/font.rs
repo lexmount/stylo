@@ -795,44 +795,13 @@ impl GenericFontFamily {
     }
 }
 
-#[cfg(feature = "moli")]
-fn can_unquote_family_name(context: &ParserContext, name: &str) -> bool {
-    if name.starts_with("--") {
-        return false;
-    }
-    let mut input = Parser::new(name);
-    if !input
-        .expect_ident()
-        .is_ok_and(|ident| ident.as_ref() == name)
-        || !input.is_exhausted()
-    {
-        return false;
-    }
-    if crate::properties::CSSWideKeyword::from_ident(name).is_ok()
-        || name.eq_ignore_ascii_case("revert-rule")
-        || name.eq_ignore_ascii_case("default")
-    {
-        return false;
-    }
-    GenericFontFamily::parse(context, &mut Parser::new(name)).is_err()
-}
-
 impl Parse for SingleFontFamily {
     /// Parse a font-family value.
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(value) = input.try_parse(|i| i.expect_string_cloned()) {
             return Ok(SingleFontFamily::FamilyName(FamilyName {
                 name: Atom::from(&*value),
-                syntax: {
-                    #[cfg(feature = "moli")]
-                    if can_unquote_family_name(context, &value) {
-                        FontFamilyNameSyntax::Identifiers
-                    } else {
-                        FontFamilyNameSyntax::Quoted
-                    }
-                    #[cfg(not(feature = "moli"))]
-                    FontFamilyNameSyntax::Quoted
-                },
+                syntax: FontFamilyNameSyntax::Quoted,
             }));
         }
 

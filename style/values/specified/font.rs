@@ -9,6 +9,8 @@ use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::typed_om::NumericBaseType;
 use crate::values::computed::font::{FamilyName, FontFamilyList, SingleFontFamily};
+#[cfg(feature = "moli")]
+use crate::values::computed::font::{FontFamilyNameSyntax, GenericFontFamily};
 use crate::values::computed::Percentage as ComputedPercentage;
 use crate::values::computed::{font as computed, Length, NonNegativeLength};
 use crate::values::computed::{CSSPixelLength, Context, ToComputedValue};
@@ -698,13 +700,48 @@ impl MallocSizeOf for FontFamily {
     }
 }
 
+#[cfg(feature = "moli")]
+fn can_unquote_family_name(context: &ParserContext, name: &str) -> bool {
+    if name.starts_with("--") {
+        return false;
+    }
+    let mut input = Parser::new(name);
+    if !input
+        .expect_ident()
+        .is_ok_and(|ident| ident.as_ref() == name)
+        || !input.is_exhausted()
+    {
+        return false;
+    }
+    if crate::properties::CSSWideKeyword::from_ident(name).is_ok()
+        || name.eq_ignore_ascii_case("revert-rule")
+        || name.eq_ignore_ascii_case("default")
+    {
+        return false;
+    }
+    GenericFontFamily::parse(context, &mut Parser::new(name)).is_err()
+}
+
 impl Parse for FontFamily {
     /// <family-name>#
     /// <family-name> = <string> | [ <ident>+ ]
     /// TODO: <generic-family>
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<FontFamily, ParseError> {
-        let values =
-            input.parse_comma_separated(|input| SingleFontFamily::parse(context, input))?;
+        let values = input.parse_comma_separated(|input| {
+            let family = SingleFontFamily::parse(context, input)?;
+            #[cfg(feature = "moli")]
+            let family = {
+                let mut family = family;
+                if let SingleFontFamily::FamilyName(ref mut name) = family
+                    && name.syntax == FontFamilyNameSyntax::Quoted
+                    && can_unquote_family_name(context, name.name.as_str())
+                {
+                    name.syntax = FontFamilyNameSyntax::Identifiers;
+                }
+                family
+            };
+            Ok(family)
+        })?;
         Ok(FontFamily::Values(FontFamilyList {
             list: crate::ArcSlice::from_iter(values.into_iter()),
         }))
