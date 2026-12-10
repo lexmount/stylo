@@ -29,7 +29,7 @@ macro_rules! expanded {
 pub(crate) use expanded;
 
 macro_rules! try_parse_one {
-    ($context: expr, $input: expr, $var: ident, $parse_path: path) => {
+    ($context: expr, $input: expr, $var: expr, $parse_path: path) => {
         if $var.is_none() {
             if let Ok(value) = $input.try_parse(|i| $parse_path($context, i)) {
                 $var = Some(value);
@@ -278,90 +278,70 @@ pub mod border_image {
         border_image_width,
     };
 
-    pub fn parse_value(
+    #[derive(Default)]
+    pub(super) struct Parts {
+        pub outset: Option<border_image_outset::SpecifiedValue>,
+        pub repeat: Option<border_image_repeat::SpecifiedValue>,
+        pub slice: Option<border_image_slice::SpecifiedValue>,
+        pub source: Option<border_image_source::SpecifiedValue>,
+        pub width: Option<border_image_width::SpecifiedValue>,
+    }
+
+    pub(super) fn parse_parts(
         context: &ParserContext,
         input: &mut Parser,
-    ) -> Result<Longhands, ParseError> {
-        let mut outset = border_image_outset::get_initial_specified_value();
-        let mut repeat = border_image_repeat::get_initial_specified_value();
-        let mut slice = border_image_slice::get_initial_specified_value();
-        let mut source = border_image_source::get_initial_specified_value();
-        let mut width = border_image_width::get_initial_specified_value();
-        let mut any = false;
-        let mut parsed_slice = false;
-        let mut parsed_source = false;
-        let mut parsed_repeat = false;
+    ) -> Result<Parts, ParseError> {
+        let mut parts = Parts::default();
         loop {
-            if !parsed_slice {
+            if parts.slice.is_none() {
                 if let Ok(value) =
                     input.try_parse(|input| border_image_slice::parse(context, input))
                 {
-                    parsed_slice = true;
-                    any = true;
-                    slice = value;
-                    // Parse border image width and outset, if applicable.
-                    let maybe_width_outset: Result<_, ParseError> = input.try_parse(|input| {
+                    parts.slice = Some(value);
+                    let width_outset: Result<_, ParseError> = input.try_parse(|input| {
                         input.expect_delim('/')?;
-
-                        // Parse border image width, if applicable.
-                        let w = input
+                        let width = input
                             .try_parse(|input| border_image_width::parse(context, input))
                             .ok();
-
-                        // Parse border image outset if applicable.
-                        let o = input
+                        let outset = input
                             .try_parse(|input| {
                                 input.expect_delim('/')?;
                                 border_image_outset::parse(context, input)
                             })
                             .ok();
-                        if w.is_none() && o.is_none() {
+                        if width.is_none() && outset.is_none() {
                             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
                         }
-                        Ok((w, o))
+                        Ok((width, outset))
                     });
-                    if let Ok((w, o)) = maybe_width_outset {
-                        if let Some(w) = w {
-                            width = w;
-                        }
-                        if let Some(o) = o {
-                            outset = o;
-                        }
+                    if let Ok((width, outset)) = width_outset {
+                        parts.width = width;
+                        parts.outset = outset;
                     }
                     continue;
                 }
             }
-            if !parsed_source {
-                if let Ok(value) =
-                    input.try_parse(|input| border_image_source::parse(context, input))
-                {
-                    source = value;
-                    parsed_source = true;
-                    any = true;
-                    continue;
-                }
-            }
-            if !parsed_repeat {
-                if let Ok(value) =
-                    input.try_parse(|input| border_image_repeat::parse(context, input))
-                {
-                    repeat = value;
-                    parsed_repeat = true;
-                    any = true;
-                    continue;
-                }
-            }
+            try_parse_one!(context, input, parts.source, border_image_source::parse);
+            try_parse_one!(context, input, parts.repeat, border_image_repeat::parse);
             break;
         }
-        if !any {
+        if parts.slice.is_none() && parts.source.is_none() && parts.repeat.is_none() {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
+        Ok(parts)
+    }
+
+    pub fn parse_value(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Longhands, ParseError> {
+        let parts = parse_parts(context, input)?;
         Ok(expanded! {
-           border_image_outset: outset,
-           border_image_repeat: repeat,
-           border_image_slice: slice,
-           border_image_source: source,
-           border_image_width: width,
+            border_image_outset: unwrap_or_initial!(border_image_outset, parts.outset),
+            border_image_repeat: unwrap_or_initial!(border_image_repeat, parts.repeat),
+            border_image_slice: unwrap_or_initial!(border_image_slice, parts.slice),
+            border_image_source: unwrap_or_initial!(border_image_source, parts.source),
+            border_image_width: unwrap_or_initial!(border_image_width, parts.width),
         })
     }
 
@@ -417,6 +397,58 @@ pub mod border_image {
                 self.border_image_repeat.to_css(dest)?;
             }
             Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "servo")]
+pub mod _webkit_mask_box_image {
+    pub use crate::properties::generated::shorthands::_webkit_mask_box_image::*;
+
+    use super::*;
+    use crate::properties::{
+        CSSWideKeyword, LonghandId, MaybeBoxed, PropertyDeclaration, SourcePropertyDeclaration,
+    };
+
+    pub fn parse_parts(
+        declarations: &mut SourcePropertyDeclaration,
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<(), ParseError> {
+        let parts = input.parse_entirely(|input| border_image::parse_parts(context, input))?;
+        macro_rules! push {
+            ($field:ident, $longhand:ident) => {
+                declarations.push(match parts.$field {
+                    Some(value) => PropertyDeclaration::$longhand(value.maybe_boxed()),
+                    None => PropertyDeclaration::css_wide_keyword(
+                        LonghandId::$longhand,
+                        CSSWideKeyword::Initial,
+                    ),
+                })
+            };
+        }
+        push!(source, WebkitMaskBoxImageSource);
+        push!(slice, WebkitMaskBoxImageSlice);
+        push!(width, WebkitMaskBoxImageWidth);
+        push!(outset, WebkitMaskBoxImageOutset);
+        push!(repeat, WebkitMaskBoxImageRepeat);
+        Ok(())
+    }
+
+    impl ToCss for LonghandsToSerialize<'_> {
+        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+        where
+            W: fmt::Write,
+        {
+            self._webkit_mask_box_image_source.to_css(dest)?;
+            dest.write_char(' ')?;
+            self._webkit_mask_box_image_slice.to_css(dest)?;
+            dest.write_str(" / ")?;
+            self._webkit_mask_box_image_width.to_css(dest)?;
+            dest.write_str(" / ")?;
+            self._webkit_mask_box_image_outset.to_css(dest)?;
+            dest.write_char(' ')?;
+            self._webkit_mask_box_image_repeat.to_css(dest)
         }
     }
 }
@@ -3589,12 +3621,14 @@ pub mod mask {
                 try_parse_one!(context, input, repeat, mask_repeat::single_value::parse);
                 try_parse_one!(context, input, origin, mask_origin::single_value::parse);
                 try_parse_one!(context, input, clip, mask_clip::single_value::parse);
-                try_parse_one!(
-                    context,
-                    input,
-                    composite,
-                    mask_composite::single_value::parse
-                );
+                if composite.is_none() {
+                    if let Ok(value) = input.try_parse(|input| {
+                        crate::properties::parse_mask_composite_keyword(context, input, false)
+                    }) {
+                        composite = Some(value);
+                        continue;
+                    }
+                }
                 try_parse_one!(context, input, mode, mask_mode::single_value::parse);
 
                 parsed -= 1;

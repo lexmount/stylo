@@ -11,9 +11,10 @@ use crate::{
     custom_properties::AttrTaint,
     parser::ParserContext,
     properties::{
-        append_declaration_value, parse_property_declaration_list, AllShorthand, Importance,
-        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
-        ShorthandId, SourcePropertyDeclaration, SourcePropertyDeclarationUpdate, SubpropertiesVec,
+        AllShorthand, Importance, PropertyDeclaration, PropertyDeclarationBlock,
+        PropertyDeclarationId, PropertyId, ShorthandId, SourcePropertyDeclaration,
+        SourcePropertyDeclarationUpdate, SubpropertiesVec, append_declaration_value,
+        parse_property_declaration_list,
     },
     stylesheets::{CssRuleType, Namespaces, Origin, UrlExtraData},
 };
@@ -543,8 +544,8 @@ pub fn with_detached_style_context<T>(f: impl FnOnce(&ParserContext<'_>) -> T) -
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_declaration_block, property_value_by_id, with_detached_style_context,
         CssDeclarationBlock, CssDeclarationEntry, CssSetResult, ParsedCssomProperty,
+        parse_declaration_block, property_value_by_id, with_detached_style_context,
     };
     use crate::properties::PropertyDeclarationBlock;
 
@@ -729,6 +730,63 @@ mod tests {
         assert!(block.remove_property("all").changed);
         assert_eq!(block.css_text(), "direction: rtl;");
         assert!(block.block.get(id).is_none());
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn legacy_mask_declarations_share_native_cssom_state() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        let mut block = parse_declaration_block(
+            "-webkit-mask-box-image: none !important;",
+        );
+        assert_eq!(
+            block.property_value("-webkit-mask-box-image").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            block
+                .property_value("-webkit-mask-box-image-source")
+                .as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            block
+                .property_value("-webkit-mask-box-image-slice")
+                .as_deref(),
+            Some("initial")
+        );
+        assert!(block.property_priority("-webkit-mask-box-image"));
+        assert_eq!(
+            block.item(0).as_deref(),
+            Some("-webkit-mask-box-image-source")
+        );
+        assert_ne!(
+            block.set_property("border-image", "url(border.png)", false),
+            CssSetResult::ParseError
+        );
+        assert!(block.remove_property("-webkit-mask-box-image").changed);
+        assert!(
+            block
+                .css_text()
+                .contains("border-image: url(\"border.png\");")
+        );
+
+        assert_ne!(
+            block.set_property("-webkit-mask-composite", "source-over, xor", false),
+            CssSetResult::ParseError
+        );
+        assert_eq!(
+            block.property_value("mask-composite").as_deref(),
+            Some("source-over, xor")
+        );
+        assert_eq!(
+            block.set_property("mask-composite", "source-over", false),
+            CssSetResult::ParseError
+        );
+        assert_eq!(
+            block.set_property("-webkit-mask-composite", "add", false),
+            CssSetResult::ParseError
+        );
     }
 
     #[cfg(feature = "moli")]

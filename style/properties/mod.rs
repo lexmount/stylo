@@ -35,7 +35,7 @@ use crate::stylist::Stylist;
 use crate::typed_om::{ToTyped, TypedValue};
 use crate::values::{computed, serialize_atom_name};
 use arrayvec::{ArrayVec, Drain as ArrayVecDrain};
-use cssparser::{match_ignore_ascii_case, Parser};
+use cssparser::{Parser, match_ignore_ascii_case};
 use rustc_hash::FxHashMap;
 use servo_arc::Arc;
 use std::{
@@ -926,6 +926,33 @@ fn parse_non_custom_property_declaration_value_into(
     Ok(())
 }
 
+fn parse_mask_composite_keyword(
+    context: &ParserContext,
+    input: &mut Parser,
+    _legacy: bool,
+) -> Result<longhands::mask_composite::single_value::SpecifiedValue, ParseError> {
+    use longhands::mask_composite::single_value;
+    #[cfg(feature = "servo")]
+    use single_value::SpecifiedValue;
+
+    let value = single_value::parse(context, input)?;
+    #[cfg(feature = "servo")]
+    if _legacy
+        == matches!(
+            value,
+            SpecifiedValue::Add
+                | SpecifiedValue::Subtract
+                | SpecifiedValue::Intersect
+                | SpecifiedValue::Exclude
+        )
+    {
+        return Err(ParseError::custom(
+            style_traits::StyleParseErrorKind::UnspecifiedError,
+        ));
+    }
+    Ok(value)
+}
+
 impl PropertyDeclaration {
     fn with_variables_from_shorthand(&self, shorthand: ShorthandId) -> Option<&Arc<UnparsedValue>> {
         match self {
@@ -1037,6 +1064,17 @@ impl PropertyDeclaration {
                     input,
                     &start,
                     |declarations, input| {
+                        #[cfg(feature = "servo")]
+                        if longhand_id == LonghandId::MaskComposite {
+                            let legacy = non_custom_id.name() == "-webkit-mask-composite";
+                            let list = input.parse_comma_separated(|input| {
+                                parse_mask_composite_keyword(context, input, legacy)
+                            })?;
+                            declarations.push(PropertyDeclaration::MaskComposite(
+                                longhands::mask_composite::SpecifiedValue(list.into()),
+                            ));
+                            return Ok(());
+                        }
                         let decl = input
                             .parse_entirely(|input| longhand_id.parse_value(context, input))?;
                         declarations.push(decl);
