@@ -12,11 +12,22 @@
 //! NOTE: Matrices has to be transposed from the examples in the spec for use
 //! with the `euclid` library.
 
-use crate::color::{ColorComponents, LCH_POWERLESS_EPSILON, OKLCH_POWERLESS_EPSILON};
-use crate::values::normalize;
+use crate::color::{LCH_POWERLESS_EPSILON, OKLCH_POWERLESS_EPSILON};
 
-type Transform = euclid::default::Transform3D<f32>;
-type Vector = euclid::default::Vector3D<f32>;
+/// Coordinates used throughout color conversion, before rounding to the stored components.
+pub type ColorCoordinates = [f64; 3];
+
+type Transform = euclid::default::Transform3D<f64>;
+type Vector = euclid::default::Vector3D<f64>;
+
+#[inline]
+fn missing_as_zero(value: f64) -> f64 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value
+    }
+}
 
 /// Normalize hue into [0, 360).
 #[inline]
@@ -27,7 +38,7 @@ pub fn normalize_hue(hue: f32) -> f32 {
 /// Calculate the hue from RGB components and return it along with the min and
 /// max RGB values.
 #[inline]
-fn rgb_to_hue_min_max(red: f32, green: f32, blue: f32) -> (f32, f32, f32) {
+fn rgb_to_hue_min_max(red: f64, green: f64, blue: f64) -> (f64, f64, f64) {
     let max = red.max(green).max(blue);
     let min = red.min(green).min(blue);
 
@@ -42,7 +53,7 @@ fn rgb_to_hue_min_max(red: f32, green: f32, blue: f32) -> (f32, f32, f32) {
             (red - green) / delta + 4.0
         }
     } else {
-        f32::NAN
+        f64::NAN
     };
 
     (hue, min, max)
@@ -51,9 +62,9 @@ fn rgb_to_hue_min_max(red: f32, green: f32, blue: f32) -> (f32, f32, f32) {
 /// Convert from HSL notation to RGB notation.
 /// https://drafts.csswg.org/css-color-4/#hsl-to-rgb
 #[inline]
-pub fn hsl_to_rgb(from: &ColorComponents) -> ColorComponents {
-    fn hue_to_rgb(t1: f32, t2: f32, hue: f32) -> f32 {
-        let hue = normalize_hue(hue);
+pub fn hsl_to_rgb(from: &ColorCoordinates) -> ColorCoordinates {
+    fn hue_to_rgb(t1: f64, t2: f64, hue: f64) -> f64 {
+        let hue = hue.rem_euclid(360.0);
 
         if hue * 6.0 < 360.0 {
             t1 + (t2 - t1) * hue / 60.0
@@ -67,7 +78,7 @@ pub fn hsl_to_rgb(from: &ColorComponents) -> ColorComponents {
     }
 
     // Convert missing components to 0.0.
-    let ColorComponents(hue, saturation, lightness) = from.map(normalize);
+    let [hue, saturation, lightness] = from.map(missing_as_zero);
     let saturation = saturation / 100.0;
     let lightness = lightness / 100.0;
 
@@ -78,17 +89,17 @@ pub fn hsl_to_rgb(from: &ColorComponents) -> ColorComponents {
     };
     let t1 = lightness * 2.0 - t2;
 
-    ColorComponents(
+    [
         hue_to_rgb(t1, t2, hue + 120.0),
         hue_to_rgb(t1, t2, hue),
         hue_to_rgb(t1, t2, hue - 120.0),
-    )
+    ]
 }
 
 /// Convert from RGB notation to HSL notation.
 /// https://drafts.csswg.org/css-color-4/#rgb-to-hsl
-pub fn rgb_to_hsl(from: &ColorComponents) -> ColorComponents {
-    let ColorComponents(red, green, blue) = *from;
+pub fn rgb_to_hsl(from: &ColorCoordinates) -> ColorCoordinates {
+    let [red, green, blue] = *from;
 
     let (hue, min, max) = rgb_to_hue_min_max(red, green, blue);
 
@@ -107,50 +118,50 @@ pub fn rgb_to_hsl(from: &ColorComponents) -> ColorComponents {
     // Extended-range RGB can produce negative saturation. Rotate the hue
     // to the equivalent positive saturation before testing for powerlessness.
     let (hue, saturation) = if saturation < 0.0 {
-        (normalize_hue(hue + 180.0), -saturation)
+        ((hue + 180.0).rem_euclid(360.0), -saturation)
     } else {
         (hue, saturation)
     };
-    ColorComponents(hue, saturation * 100.0, lightness * 100.0)
+    [hue, saturation * 100.0, lightness * 100.0]
 }
 
 /// Convert from HWB notation to RGB notation.
 /// https://drafts.csswg.org/css-color-4/#hwb-to-rgb
 #[inline]
-pub fn hwb_to_rgb(from: &ColorComponents) -> ColorComponents {
+pub fn hwb_to_rgb(from: &ColorCoordinates) -> ColorCoordinates {
     // Convert missing components to 0.0.
-    let ColorComponents(hue, whiteness, blackness) = from.map(normalize);
+    let [hue, whiteness, blackness] = from.map(missing_as_zero);
 
     // Keep the gray ratio defined when a color component is infinite.
-    let whiteness = whiteness.clamp(f32::MIN, f32::MAX) / 100.0;
-    let blackness = blackness.clamp(f32::MIN, f32::MAX) / 100.0;
+    let whiteness = whiteness.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) / 100.0;
+    let blackness = blackness.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) / 100.0;
 
     if whiteness + blackness >= 1.0 {
         let gray = whiteness / (whiteness + blackness);
-        return ColorComponents(gray, gray, gray);
+        return [gray; 3];
     }
 
     let x = 1.0 - whiteness - blackness;
-    hsl_to_rgb(&ColorComponents(hue, 100.0, 50.0)).map(|v| v * x + whiteness)
+    hsl_to_rgb(&[hue, 100.0, 50.0]).map(|v| v * x + whiteness)
 }
 
 /// Convert from RGB notation to HWB notation.
 /// https://drafts.csswg.org/css-color-4/#rgb-to-hwb
 #[inline]
-pub fn rgb_to_hwb(from: &ColorComponents) -> ColorComponents {
-    let ColorComponents(red, green, blue) = *from;
+pub fn rgb_to_hwb(from: &ColorCoordinates) -> ColorCoordinates {
+    let [red, green, blue] = *from;
 
     let (hue, min, max) = rgb_to_hue_min_max(red, green, blue);
 
     let whiteness = min;
     let blackness = 1.0 - max;
 
-    ColorComponents(hue, whiteness * 100.0, blackness * 100.0)
+    [hue, whiteness * 100.0, blackness * 100.0]
 }
 
 /// Calculate an epsilon for a specified range.
 #[inline]
-pub fn epsilon_for_range(min: f32, max: f32) -> f32 {
+pub fn epsilon_for_range(min: f64, max: f64) -> f64 {
     (max - min) / 1.0e5
 }
 
@@ -158,63 +169,62 @@ pub fn epsilon_for_range(min: f32, max: f32) -> f32 {
 /// system. This is used to convert (ok)lab to (ok)lch.
 /// <https://drafts.csswg.org/css-color-4/#lab-to-lch>
 #[inline]
-pub fn orthogonal_to_polar(from: &ColorComponents, e: f32) -> ColorComponents {
-    let ColorComponents(lightness, a, b) = *from;
+pub fn orthogonal_to_polar(from: &ColorCoordinates, e: f32) -> ColorCoordinates {
+    let [lightness, a, b] = *from;
 
     let chroma = (a * a + b * b).sqrt();
 
-    let hue = if chroma <= e {
-        f32::NAN
+    let hue = if chroma <= f64::from(e) {
+        f64::NAN
     } else {
-        normalize_hue(b.atan2(a).to_degrees())
+        b.atan2(a).to_degrees().rem_euclid(360.0)
     };
 
-    ColorComponents(lightness, chroma, hue)
+    [lightness, chroma, hue]
 }
 
 /// Convert from the cylindrical polar to the rectangular orthogonal coordinate
 /// system. This is used to convert (ok)lch to (ok)lab.
 /// <https://drafts.csswg.org/css-color-4/#lch-to-lab>
 #[inline]
-pub fn polar_to_orthogonal(from: &ColorComponents) -> ColorComponents {
-    let ColorComponents(lightness, chroma, hue) = *from;
+pub fn polar_to_orthogonal(from: &ColorCoordinates) -> ColorCoordinates {
+    let [lightness, chroma, hue] = *from;
 
     // A missing hue component results in an achromatic color.
     if hue.is_nan() {
-        return ColorComponents(lightness, 0.0, 0.0);
+        return [lightness, 0.0, 0.0];
     }
 
     let hue = hue.to_radians();
     let a = chroma * hue.cos();
     let b = chroma * hue.sin();
 
-    ColorComponents(lightness, a, b)
+    [lightness, a, b]
 }
 
 #[inline]
-fn transform(from: &ColorComponents, mat: &Transform) -> ColorComponents {
-    let result = mat.transform_vector3d(Vector::new(from.0, from.1, from.2));
-    ColorComponents(result.x, result.y, result.z)
+fn transform(from: &ColorCoordinates, mat: &Transform) -> ColorCoordinates {
+    mat.transform_vector3d(Vector::from(*from)).to_array()
 }
 
-fn xyz_d65_to_xyz_d50(from: &ColorComponents) -> ColorComponents {
+fn xyz_d65_to_xyz_d50(from: &ColorCoordinates) -> ColorCoordinates {
     #[rustfmt::skip]
     const MAT: Transform = Transform::new(
-         1.0479298208405488,    0.029627815688159344, -0.009243058152591178, 0.0,
-         0.022946793341019088,  0.990434484573249,     0.015055144896577895, 0.0,
-        -0.05019222954313557,  -0.01707382502938514,   0.7518742899580008,   0.0,
+         1.0479297925449969,    0.02962780877005599,  -0.009243040646204504, 0.0,
+         0.022946870601609652,  0.9904344267538799,    0.015055191490298152, 0.0,
+        -0.05019226628920524,  -0.017073799063418826,  0.7518742814281371,   0.0,
          0.0,                   0.0,                   0.0,                  1.0,
     );
 
     transform(from, &MAT)
 }
 
-fn xyz_d50_to_xyz_d65(from: &ColorComponents) -> ColorComponents {
+fn xyz_d50_to_xyz_d65(from: &ColorCoordinates) -> ColorCoordinates {
     #[rustfmt::skip]
     const MAT: Transform = Transform::new(
-         0.9554734527042182,   -0.028369706963208136,  0.012314001688319899, 0.0,
-        -0.023098536874261423,  1.0099954580058226,   -0.020507696433477912, 0.0,
-         0.0632593086610217,    0.021041398966943008,  1.3303659366080753,   0.0,
+         0.955473421488075,    -0.0283697093338637,    0.012314014864481998, 0.0,
+        -0.02309845494876471,   1.0099953980813041,   -0.020507649298898964, 0.0,
+         0.06325924320057072,   0.021041441191917323,  1.330365926242124,    0.0,
          0.0,                   0.0,                   0.0,                  1.0,
     );
 
@@ -230,18 +240,18 @@ pub enum WhitePoint {
 }
 
 impl WhitePoint {
-    const fn values(&self) -> ColorComponents {
+    const fn values(&self) -> ColorCoordinates {
         // <https://drafts.csswg.org/css-color-4/#color-conversion-code>
         match self {
             // [0.3457 / 0.3585, 1.00000, (1.0 - 0.3457 - 0.3585) / 0.3585]
-            WhitePoint::D50 => ColorComponents(0.9642956764295677, 1.0, 0.8251046025104602),
+            WhitePoint::D50 => [0.9642956764295677, 1.0, 0.8251046025104602],
             // [0.3127 / 0.3290, 1.00000, (1.0 - 0.3127 - 0.3290) / 0.3290]
-            WhitePoint::D65 => ColorComponents(0.9504559270516716, 1.0, 1.0890577507598784),
+            WhitePoint::D65 => [0.9504559270516716, 1.0, 1.0890577507598784],
         }
     }
 }
 
-fn convert_white_point(from: WhitePoint, to: WhitePoint, components: &mut ColorComponents) {
+fn convert_white_point(from: WhitePoint, to: WhitePoint, components: &mut ColorCoordinates) {
     match (from, to) {
         (WhitePoint::D50, WhitePoint::D65) => *components = xyz_d50_to_xyz_d65(components),
         (WhitePoint::D65, WhitePoint::D50) => *components = xyz_d65_to_xyz_d50(components),
@@ -266,24 +276,26 @@ pub trait ColorSpaceConversion {
 
     /// Convert the components from sRGB gamma encoded values to sRGB linear
     /// light values.
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents;
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates;
 
     /// Convert the components from sRGB linear light values to XYZ coordinate
     /// space.
-    fn to_xyz(from: &ColorComponents) -> ColorComponents;
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates;
 
     /// Convert the components from XYZ coordinate space to sRGB linear light
     /// values.
-    fn from_xyz(from: &ColorComponents) -> ColorComponents;
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates;
 
     /// Convert the components from sRGB linear light values to sRGB gamma
     /// encoded values.
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents;
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates;
 }
 
 /// Convert the color components from the specified color space to XYZ and
 /// return the components and the white point they are in.
-pub fn to_xyz<From: ColorSpaceConversion>(from: &ColorComponents) -> (ColorComponents, WhitePoint) {
+pub fn to_xyz<From: ColorSpaceConversion>(
+    from: &ColorCoordinates,
+) -> (ColorCoordinates, WhitePoint) {
     // Convert the color components where in-gamut values are in the range
     // [0 - 1] to linear light (un-companded) form.
     let result = From::to_linear_light(from);
@@ -295,9 +307,9 @@ pub fn to_xyz<From: ColorSpaceConversion>(from: &ColorComponents) -> (ColorCompo
 /// Convert the color components from XYZ at the given white point to the
 /// specified color space.
 pub fn from_xyz<To: ColorSpaceConversion>(
-    from: &ColorComponents,
+    from: &ColorCoordinates,
     white_point: WhitePoint,
-) -> ColorComponents {
+) -> ColorCoordinates {
     let mut xyz = *from;
 
     // Convert the white point if needed.
@@ -336,7 +348,7 @@ impl Srgb {
 impl ColorSpaceConversion for Srgb {
     const WHITE_POINT: WhitePoint = WhitePoint::D65;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         (*from).map(|value| {
             let abs = value.abs();
 
@@ -348,15 +360,15 @@ impl ColorSpaceConversion for Srgb {
         })
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::TO_XYZ)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::FROM_XYZ)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         (*from).map(|value| {
             let abs = value.abs();
 
@@ -375,21 +387,21 @@ pub struct Hsl;
 impl ColorSpaceConversion for Hsl {
     const WHITE_POINT: WhitePoint = Srgb::WHITE_POINT;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::to_linear_light(&hsl_to_rgb(from))
     }
 
     #[inline]
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::to_xyz(from)
     }
 
     #[inline]
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::from_xyz(from)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         rgb_to_hsl(&Srgb::to_gamma_encoded(from))
     }
 }
@@ -400,21 +412,21 @@ pub struct Hwb;
 impl ColorSpaceConversion for Hwb {
     const WHITE_POINT: WhitePoint = Srgb::WHITE_POINT;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::to_linear_light(&hwb_to_rgb(from))
     }
 
     #[inline]
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::to_xyz(from)
     }
 
     #[inline]
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::from_xyz(from)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         rgb_to_hwb(&Srgb::to_gamma_encoded(from))
     }
 }
@@ -426,20 +438,20 @@ pub struct SrgbLinear;
 impl ColorSpaceConversion for SrgbLinear {
     const WHITE_POINT: WhitePoint = Srgb::WHITE_POINT;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         // Already in linear light form.
         *from
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::to_xyz(from)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::from_xyz(from)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         // Stay in linear light form.
         *from
     }
@@ -470,19 +482,19 @@ impl DisplayP3 {
 impl ColorSpaceConversion for DisplayP3 {
     const WHITE_POINT: WhitePoint = WhitePoint::D65;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::to_linear_light(from)
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::TO_XYZ)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::FROM_XYZ)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         Srgb::to_gamma_encoded(from)
     }
 }
@@ -492,19 +504,19 @@ pub struct DisplayP3Linear;
 impl ColorSpaceConversion for DisplayP3Linear {
     const WHITE_POINT: WhitePoint = DisplayP3::WHITE_POINT;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         DisplayP3::to_xyz(from)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         DisplayP3::from_xyz(from)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 }
@@ -534,19 +546,19 @@ impl A98Rgb {
 impl ColorSpaceConversion for A98Rgb {
     const WHITE_POINT: WhitePoint = WhitePoint::D65;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         (*from).map(|v| v.signum() * v.abs().powf(2.19921875))
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::TO_XYZ)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::FROM_XYZ)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         (*from).map(|v| v.signum() * v.abs().powf(0.4547069271758437))
     }
 }
@@ -576,9 +588,9 @@ impl ProphotoRgb {
 impl ColorSpaceConversion for ProphotoRgb {
     const WHITE_POINT: WhitePoint = WhitePoint::D50;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         (*from).map(|value| {
-            const ET2: f32 = 16.0 / 512.0;
+            const ET2: f64 = 16.0 / 512.0;
 
             let abs = value.abs();
 
@@ -590,16 +602,16 @@ impl ColorSpaceConversion for ProphotoRgb {
         })
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::TO_XYZ)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::FROM_XYZ)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
-        const ET: f32 = 1.0 / 512.0;
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
+        const ET: f64 = 1.0 / 512.0;
 
         (*from).map(|v| {
             let abs = v.abs();
@@ -618,7 +630,7 @@ pub struct Rec2020;
 
 impl Rec2020 {
     // CSS Color 4 uses the BT.1886 reference display transfer function.
-    const GAMMA: f32 = 2.4;
+    const GAMMA: f64 = 2.4;
 
     #[rustfmt::skip]
     const TO_XYZ: Transform = Transform::new(
@@ -640,19 +652,19 @@ impl Rec2020 {
 impl ColorSpaceConversion for Rec2020 {
     const WHITE_POINT: WhitePoint = WhitePoint::D65;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         (*from).map(|value| value.abs().powf(Self::GAMMA).copysign(value))
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::TO_XYZ)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         transform(from, &Self::FROM_XYZ)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         (*from).map(|value| value.abs().powf(1.0 / Self::GAMMA).copysign(value))
     }
 }
@@ -664,19 +676,19 @@ pub struct XyzD50;
 impl ColorSpaceConversion for XyzD50 {
     const WHITE_POINT: WhitePoint = WhitePoint::D50;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 }
@@ -688,19 +700,19 @@ pub struct XyzD65;
 impl ColorSpaceConversion for XyzD65 {
     const WHITE_POINT: WhitePoint = WhitePoint::D65;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         *from
     }
 }
@@ -710,14 +722,14 @@ impl ColorSpaceConversion for XyzD65 {
 pub struct Lab;
 
 impl Lab {
-    const KAPPA: f32 = 24389.0 / 27.0;
-    const EPSILON: f32 = 216.0 / 24389.0;
+    const KAPPA: f64 = 24389.0 / 27.0;
+    const EPSILON: f64 = 216.0 / 24389.0;
 }
 
 impl ColorSpaceConversion for Lab {
     const WHITE_POINT: WhitePoint = WhitePoint::D50;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         // No need for conversion.
         *from
     }
@@ -726,18 +738,22 @@ impl ColorSpaceConversion for Lab {
     ///
     /// [1]: https://drafts.csswg.org/css-color/#lab-to-predefined
     /// [2]: https://drafts.csswg.org/css-color/#color-conversion-code
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
-        let ColorComponents(lightness, a, b) = *from;
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
+        let [lightness, a, b] = *from;
 
-        let f1 = (lightness + 16.0) / 116.0;
-        let f0 = f1 + a / 500.0;
-        let f2 = f1 - b / 200.0;
+        let scaled_l = lightness / 116.0;
+        let scaled_a = a / 500.0;
+        let scaled_b = b / 200.0;
+        let f1 = scaled_l + 16.0 / 116.0;
+        let f0 = f1 + scaled_a;
+        let f2 = f1 - scaled_b;
 
+        // Use the scaled components directly in the linear branch to retain precision near black.
         let f0_cubed = f0 * f0 * f0;
         let x = if f0_cubed > Self::EPSILON {
             f0_cubed
         } else {
-            (116.0 * f0 - 16.0) / Self::KAPPA
+            (scaled_l + scaled_a) * (116.0 / Self::KAPPA)
         };
 
         let y = if lightness > Self::KAPPA * Self::EPSILON {
@@ -751,21 +767,24 @@ impl ColorSpaceConversion for Lab {
         let z = if f2_cubed > Self::EPSILON {
             f2_cubed
         } else {
-            (116.0 * f2 - 16.0) / Self::KAPPA
+            (scaled_l - scaled_b) * (116.0 / Self::KAPPA)
         };
 
-        ColorComponents(x, y, z) * Self::WHITE_POINT.values()
+        let [white_x, white_y, white_z] = Self::WHITE_POINT.values();
+        [x * white_x, y * white_y, z * white_z]
     }
 
     /// Convert an XYZ color to LAB as specified in [1] and [2].
     ///
     /// [1]: https://drafts.csswg.org/css-color/#rgb-to-lab
     /// [2]: https://drafts.csswg.org/css-color/#color-conversion-code
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
-        let adapted = *from / Self::WHITE_POINT.values();
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
+        let [x, y, z] = *from;
+        let [white_x, white_y, white_z] = Self::WHITE_POINT.values();
+        let adapted = [x / white_x, y / white_y, z / white_z];
 
-        // 4. Convert D50-adapted XYZ to Lab.
-        let ColorComponents(f0, f1, f2) = adapted.map(|v| {
+        // Convert D50-adapted XYZ to Lab.
+        let [f0, f1, f2] = adapted.map(|v| {
             if v > Self::EPSILON {
                 v.cbrt()
             } else {
@@ -777,10 +796,10 @@ impl ColorSpaceConversion for Lab {
         let a = 500.0 * (f0 - f1);
         let b = 200.0 * (f1 - f2);
 
-        ColorComponents(lightness, a, b)
+        [lightness, a, b]
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         // No need for conversion.
         *from
     }
@@ -793,12 +812,12 @@ pub struct Lch;
 impl ColorSpaceConversion for Lch {
     const WHITE_POINT: WhitePoint = Lab::WHITE_POINT;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         // No need for conversion.
         *from
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         // Convert LCH to Lab first.
         let lab = polar_to_orthogonal(from);
 
@@ -806,7 +825,7 @@ impl ColorSpaceConversion for Lch {
         Lab::to_xyz(&lab)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         // First convert the XYZ to LAB.
         let lab = Lab::from_xyz(from);
 
@@ -814,7 +833,7 @@ impl ColorSpaceConversion for Lch {
         orthogonal_to_polar(&lab, LCH_POWERLESS_EPSILON)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         // No need for conversion.
         *from
     }
@@ -825,60 +844,61 @@ impl ColorSpaceConversion for Lch {
 pub struct Oklab;
 
 impl Oklab {
+    // The CSS Color 4 matrices are recalculated for double precision.
     #[rustfmt::skip]
     const XYZ_TO_LMS: Transform = Transform::new(
-         0.8190224432164319,  0.0329836671980271,  0.048177199566046255, 0.0,
-         0.3619062562801221,  0.9292868468965546,  0.26423952494422764,  0.0,
-        -0.12887378261216414, 0.03614466816999844, 0.6335478258136937,   0.0,
-         0.0,                 0.0,                 0.0,                  1.0,
+         0.8190224379967030, 0.0329836539323885, 0.0481771893596242, 0.0,
+         0.3619062600528904, 0.9292868615863434, 0.2642395317527308, 0.0,
+        -0.1288737815209879, 0.0361446663506424, 0.6335478284694309, 0.0,
+         0.0,                0.0,                0.0,                1.0,
     );
 
     #[rustfmt::skip]
     const LMS_TO_OKLAB: Transform = Transform::new(
-         0.2104542553,  1.9779984951,  0.0259040371, 0.0,
-         0.7936177850, -2.4285922050,  0.7827717662, 0.0,
-        -0.0040720468,  0.4505937099, -0.8086757660, 0.0,
-         0.0,           0.0,           0.0,          1.0,
+         0.2104542683093140,  1.9779985324311684,  0.0259040424655478, 0.0,
+         0.7936177747023054, -2.4285922420485799,  0.7827717124575296, 0.0,
+        -0.0040720430116193,  0.4505937096174110, -0.8086757549230774, 0.0,
+         0.0,                 0.0,                 0.0,                1.0,
     );
 
     #[rustfmt::skip]
     const LMS_TO_XYZ: Transform = Transform::new(
-         1.2268798733741557,  -0.04057576262431372, -0.07637294974672142, 0.0,
-        -0.5578149965554813,   1.1122868293970594,  -0.4214933239627914,  0.0,
-         0.28139105017721583, -0.07171106666151701,  1.5869240244272418,  0.0,
-         0.0,                  0.0,                  0.0,                 1.0,
+         1.2268798758459243, -0.0405757452148008, -0.0763729366746601, 0.0,
+        -0.5578149944602171,  1.1122868032803170, -0.4214933324022432, 0.0,
+         0.2813910456659647, -0.0717110580655164,  1.5869240198367816, 0.0,
+         0.0,                0.0,                 0.0,                1.0,
     );
 
     #[rustfmt::skip]
     const OKLAB_TO_LMS: Transform = Transform::new(
-        0.99999999845051981432,  1.0000000088817607767,    1.0000000546724109177,   0.0,
-        0.39633779217376785678, -0.1055613423236563494,   -0.089484182094965759684, 0.0,
-        0.21580375806075880339, -0.063854174771705903402, -1.2914855378640917399,   0.0,
-        0.0,                     0.0,                      0.0,                     1.0,
+        1.0,                 1.0,                 1.0,                0.0,
+        0.3963377773761749, -0.1055613458156586, -0.0894841775298119, 0.0,
+        0.2158037573099136, -0.0638541728258133, -1.2914855480194092, 0.0,
+        0.0,                 0.0,                 0.0,                1.0,
     );
 }
 
 impl ColorSpaceConversion for Oklab {
     const WHITE_POINT: WhitePoint = WhitePoint::D65;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         // No need for conversion.
         *from
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         let lms = transform(from, &Self::OKLAB_TO_LMS);
         let lms = lms.map(|v| v * v * v);
         transform(&lms, &Self::LMS_TO_XYZ)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         let lms = transform(from, &Self::XYZ_TO_LMS);
         let lms = lms.map(|v| v.cbrt());
         transform(&lms, &Self::LMS_TO_OKLAB)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         // No need for conversion.
         *from
     }
@@ -891,12 +911,12 @@ pub struct Oklch;
 impl ColorSpaceConversion for Oklch {
     const WHITE_POINT: WhitePoint = Oklab::WHITE_POINT;
 
-    fn to_linear_light(from: &ColorComponents) -> ColorComponents {
+    fn to_linear_light(from: &ColorCoordinates) -> ColorCoordinates {
         // No need for conversion.
         *from
     }
 
-    fn to_xyz(from: &ColorComponents) -> ColorComponents {
+    fn to_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         // First convert OkLCH to Oklab.
         let oklab = polar_to_orthogonal(from);
 
@@ -904,7 +924,7 @@ impl ColorSpaceConversion for Oklch {
         Oklab::to_xyz(&oklab)
     }
 
-    fn from_xyz(from: &ColorComponents) -> ColorComponents {
+    fn from_xyz(from: &ColorCoordinates) -> ColorCoordinates {
         // First convert XYZ to Oklab.
         let lab = Oklab::from_xyz(from);
 
@@ -912,7 +932,7 @@ impl ColorSpaceConversion for Oklch {
         orthogonal_to_polar(&lab, OKLCH_POWERLESS_EPSILON)
     }
 
-    fn to_gamma_encoded(from: &ColorComponents) -> ColorComponents {
+    fn to_gamma_encoded(from: &ColorCoordinates) -> ColorCoordinates {
         // No need for conversion.
         *from
     }
