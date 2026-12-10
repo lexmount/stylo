@@ -1588,7 +1588,7 @@ impl PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             let value = declaration
                 .with_variables_from_shorthand(ShorthandId::All)
-                .map_or(value, |all| AppendableValue::Css(&all.variable_value.css));
+                .map_or(value, |all| AppendableValue::Css(all.cssom_text()));
             #[cfg(feature = "moli")]
             let exact = if underflow.contains(&longhand_id) {
                 self.underflow_css(declaration)
