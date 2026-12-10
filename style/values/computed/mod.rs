@@ -16,7 +16,7 @@ use super::specified;
 use super::{CSSFloat, CSSInteger};
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::{QuirksMode, TreeCountingCaches};
-use crate::custom_properties::{ComputedCustomProperties, Name};
+use crate::custom_properties::{ComputedCustomProperties, Name, VariableValue};
 use crate::derives::*;
 use crate::device::Device;
 use crate::dom::DummyElementContext;
@@ -36,8 +36,9 @@ use crate::stylist::Stylist;
 use crate::values::generics::ClampToNonNegative;
 use crate::values::specified::font::QueryFontMetricsFlags;
 use crate::values::specified::length::FontBaseSize;
-use crate::{ArcSlice, Atom, One};
+use crate::{ArcSlice, Atom, Namespace, One, Prefix};
 use euclid::{Point2D, Rect, Size2D, default};
+use rustc_hash::FxHashMap;
 use servo_arc::Arc;
 use std::cell::RefCell;
 use std::cmp;
@@ -180,10 +181,19 @@ pub mod tree_counting;
 pub mod ui;
 pub mod url;
 
+pub(crate) type ResolveCustomFunction<'a> = dyn Fn(
+        &Atom,
+        &VariableValue,
+        Option<&FxHashMap<Prefix, Namespace>>,
+        &ComputedCustomProperties,
+    ) -> Result<(String, bool), ()>
+    + 'a;
+
 pub(crate) struct FunctionScope<'a> {
     pub(crate) parent_variables: &'a ComputedCustomProperties,
     pub(crate) registrations: &'a PrecomputedHashMap<Name, PropertyDescriptors>,
     pub(crate) initial_values: Option<&'a ComputedCustomProperties>,
+    pub(crate) resolve: &'a ResolveCustomFunction<'a>,
 }
 
 /// A `Context` is all the data a specified value could ever need to compute

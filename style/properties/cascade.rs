@@ -45,12 +45,14 @@ use crate::values::computed::ToComputedValue;
 use crate::values::specified::length::FontBaseSize;
 use crate::values::specified::position::PositionTryFallbacksTryTactic;
 use crate::values::{Parser, computed, specified};
+use crate::{Atom, Namespace, Prefix};
 use cssparser::Delimiter;
 use rustc_hash::FxHashMap;
 use selectors::matching::ElementSelectorFlags;
 use servo_arc::Arc;
 use smallvec::SmallVec;
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::cmp;
 use std::collections::hash_map::Entry;
 use style_traits::{ParseError, StyleParseErrorKind, ToCss};
@@ -832,19 +834,36 @@ impl<'a> KeyframeCustomPropertiesBuilder<'a> {
     }
 }
 
-/// A custom function call and the descriptors enabled at the call site.
-pub struct CustomFunctionInvocation<'a> {
+/// A custom function definition selected for evaluation at a particular call site.
+pub struct CustomFunctionDefinition {
+    /// Tree scope where the definition was found.
+    pub scope: usize,
     /// Declared parameters in positional order.
-    pub parameters: &'a [FunctionParameter],
+    pub parameters: Vec<FunctionParameter>,
+    /// Applicable descriptors in source order.
+    pub body: FunctionDeclarations,
+}
+
+/// Look up a definition from an invocation or definition's tree scope.
+pub type CustomFunctionLookup<'a> =
+    dyn Fn(usize, &Atom) -> Option<&'a CustomFunctionDefinition> + 'a;
+
+/// A custom function call and the definitions available to it.
+pub struct CustomFunctionInvocation<'a> {
+    /// The name of the called function.
+    pub name: &'a Atom,
     /// The CSS between the parentheses of the call.
     pub arguments: &'a str,
-    /// Applicable descriptors in source order.
-    pub body: &'a FunctionDeclarations,
+    /// The tree scope of the call site.
+    pub scope: usize,
+    /// Look up the winning definition, including for calls from a function body.
+    pub lookup: &'a CustomFunctionLookup<'a>,
 }
 
 fn parse_function_arguments(
     css: &str,
     url_data: &UrlExtraData,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     limit: usize,
 ) -> Result<Vec<Option<VariableValue>>, ()> {
     let mut input = Parser::new(css);
@@ -866,7 +885,7 @@ fn parse_function_arguments(
                         if input.is_exhausted() {
                             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
                         }
-                        VariableValue::parse(input, None, url_data)
+                        VariableValue::parse_function_value(input, namespaces, url_data)
                     })?;
                     return Ok(Some(argument));
                 }
@@ -878,7 +897,7 @@ fn parse_function_arguments(
                     }
                 }
                 input.reset(&state);
-                VariableValue::parse(input, None, url_data).map(Some)
+                VariableValue::parse_function_value(input, namespaces, url_data).map(Some)
             })
             .map_err(|_| ())?;
         arguments.push(value);
@@ -897,44 +916,11 @@ pub fn compute_custom_function_body<E: TElement>(
     caller_property: &Name,
     invocation: CustomFunctionInvocation<'_>,
 ) -> Result<String, ()> {
-    let CustomFunctionInvocation {
-        parameters,
-        arguments,
-        body,
-    } = invocation;
-    let mut locals = PrecomputedHashMap::default();
-    let mut result = None;
-    for (name, value) in &body.descriptors {
-        match name {
-            FunctionDescriptorName::Result => result = Some(value),
-            FunctionDescriptorName::Variable(name) => {
-                let name = Name::from(parse_name(name.0.as_ref()).expect("parsed function local"));
-                let value = CustomDeclarationValue::Unparsed(value.clone());
-                locals.insert(name.clone(), CustomDeclaration { name, value });
-            },
-        }
-    }
-    let result = result.ok_or(())?;
-    let return_type = &body.return_type;
     let caller_variables = caller_style.custom_properties();
     let caller_value = caller_variables.get_for_cssom(caller_property);
     let argument_url = caller_value
         .and_then(ComputedRegisteredValue::as_universal)
-        .map_or(&result.url_data, |value| &value.url_data);
-    let mut arguments = parse_function_arguments(arguments, argument_url, parameters.len())?;
-    if caller_value.is_some_and(|value| value.attr_tainted) {
-        for argument in arguments.iter_mut().flatten() {
-            argument.explicitly_attr_tainted = true;
-        }
-    }
-    if parameters.is_empty()
-        && locals.is_empty()
-        && !result.has_references()
-        && return_type.is_universal()
-    {
-        return Ok(result.css_text().to_owned());
-    }
-
+        .map(|value| &value.url_data);
     let mut parent = ComputedCustomProperties {
         inherited: caller_variables.inherited.clone(),
         non_inherited: Default::default(),
@@ -945,125 +931,320 @@ pub fn compute_custom_function_body<E: TElement>(
         }
     }
     parent.inherited.remove(caller_property);
+    let evaluator = CustomFunctionEvaluator {
+        stylist,
+        element,
+        caller_style,
+        lookup: invocation.lookup,
+        active: RefCell::new(Vec::new()),
+        depth: Cell::new(0),
+    };
+    evaluator
+        .invoke(
+            invocation.scope,
+            invocation.name,
+            invocation.arguments,
+            argument_url,
+            None,
+            caller_value.is_some_and(|value| value.attr_tainted),
+            &parent,
+            &parent,
+        )
+        .map(|(css, _)| css)
+}
 
-    let parameter_names = parameters
-        .iter()
-        .map(|parameter| {
-            Name::from(parse_name(parameter.name.0.as_ref()).expect("parsed function parameter"))
-        })
-        .collect::<Vec<_>>();
-    let registrations = parameter_names
-        .iter()
-        .zip(parameters)
-        .map(|(name, parameter)| {
-            (
-                name.clone(),
-                PropertyDescriptors {
-                    syntax: Some(parameter.syntax.clone()),
-                    inherits: None,
-                    initial_value: None,
+struct ActiveCustomFunction {
+    scope: usize,
+    name: Atom,
+    cyclic: bool,
+}
+
+struct CustomFunctionEvaluator<'style, 'definition, E> {
+    stylist: &'style Stylist,
+    element: E,
+    caller_style: &'style ComputedValues,
+    lookup: &'definition CustomFunctionLookup<'definition>,
+    active: RefCell<Vec<ActiveCustomFunction>>,
+    depth: Cell<usize>,
+}
+
+impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
+    fn invoke(
+        &self,
+        scope: usize,
+        name: &Atom,
+        arguments: &str,
+        argument_url: Option<&UrlExtraData>,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        argument_tainted: bool,
+        parent: &ComputedCustomProperties,
+        caller_parent: &ComputedCustomProperties,
+    ) -> Result<(String, bool), ()> {
+        let depth = self.depth.get();
+        if depth >= 64 {
+            return Err(());
+        }
+        let definition = (self.lookup)(scope, name).ok_or(())?;
+        {
+            let mut active = self.active.borrow_mut();
+            if let Some(start) = active
+                .iter()
+                .position(|call| call.scope == definition.scope && call.name == *name)
+            {
+                for call in &mut active[start..] {
+                    call.cyclic = true;
+                }
+                return Err(());
+            }
+        }
+        self.depth.set(depth + 1);
+        let result = self.evaluate(
+            scope,
+            name,
+            arguments,
+            argument_url,
+            namespaces,
+            argument_tainted,
+            parent,
+            caller_parent,
+            definition,
+        );
+        self.depth.set(depth);
+        result
+    }
+
+    fn evaluate(
+        &self,
+        scope: usize,
+        name: &Atom,
+        arguments: &str,
+        argument_url: Option<&UrlExtraData>,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        argument_tainted: bool,
+        parent: &ComputedCustomProperties,
+        caller_parent: &ComputedCustomProperties,
+        definition: &CustomFunctionDefinition,
+    ) -> Result<(String, bool), ()> {
+        let Self {
+            stylist,
+            element,
+            caller_style,
+            ..
+        } = *self;
+        let CustomFunctionDefinition {
+            parameters, body, ..
+        } = definition;
+        let mut locals = PrecomputedHashMap::default();
+        let mut result = None;
+        for (name, value) in &body.descriptors {
+            match name {
+                FunctionDescriptorName::Result => result = Some(value),
+                FunctionDescriptorName::Variable(name) => {
+                    let name =
+                        Name::from(parse_name(name.0.as_ref()).expect("parsed function local"));
+                    let value = CustomDeclarationValue::Unparsed(value.clone());
+                    locals.insert(name.clone(), CustomDeclaration { name, value });
                 },
+            }
+        }
+        let result = result.ok_or(())?;
+        let return_type = &body.return_type;
+        let argument_url = argument_url.unwrap_or(&result.url_data);
+        let mut arguments =
+            parse_function_arguments(arguments, argument_url, namespaces, parameters.len())?;
+        if argument_tainted {
+            for argument in arguments.iter_mut().flatten() {
+                argument.explicitly_attr_tainted = true;
+            }
+        }
+        if parameters.is_empty()
+            && locals.is_empty()
+            && !result.has_references()
+            && return_type.is_universal()
+        {
+            return Ok((result.css_text().to_owned(), result.explicitly_attr_tainted));
+        }
+
+        let parameter_names = parameters
+            .iter()
+            .map(|parameter| {
+                Name::from(
+                    parse_name(parameter.name.0.as_ref()).expect("parsed function parameter"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let registrations = parameter_names
+            .iter()
+            .zip(parameters)
+            .map(|(name, parameter)| {
+                (
+                    name.clone(),
+                    PropertyDescriptors {
+                        syntax: Some(parameter.syntax.clone()),
+                        inherits: None,
+                        initial_value: None,
+                    },
+                )
+            })
+            .collect::<PrecomputedHashMap<_, _>>();
+        let mut parameter_values = ComputedCustomProperties::default();
+        let mut conditions = RuleCacheConditions::default();
+        let mut tree_counting = TreeCountingCaches::default();
+        let resolve_in_arguments =
+            |name: &Atom,
+             value: &VariableValue,
+             namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+             bindings: &ComputedCustomProperties| {
+                self.invoke(
+                    scope,
+                    name,
+                    value.css_text(),
+                    Some(&value.url_data),
+                    namespaces,
+                    value.explicitly_attr_tainted,
+                    bindings,
+                    caller_parent,
+                )
+            };
+        let resolve_in_body = |name: &Atom,
+                               value: &VariableValue,
+                               namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+                               bindings: &ComputedCustomProperties| {
+            self.invoke(
+                definition.scope,
+                name,
+                value.css_text(),
+                Some(&value.url_data),
+                namespaces,
+                value.explicitly_attr_tainted,
+                bindings,
+                parent,
             )
-        })
-        .collect::<PrecomputedHashMap<_, _>>();
-    let mut parameter_values = ComputedCustomProperties::default();
-    let mut conditions = RuleCacheConditions::default();
-    let mut tree_counting = TreeCountingCaches::default();
-    let mut context = computed::Context::new(
-        StyleBuilder::for_inheritance(stylist.device(), Some(stylist), Some(caller_style), None),
-        stylist.quirks_mode(),
-        &mut conditions,
-        ContainerSizeQuery::for_element(element, None, false),
-        RuleCascadeFlags::empty(),
-        &element,
-        &mut tree_counting,
-    );
-    context.function_scope = Some(computed::FunctionScope {
-        parent_variables: &parent,
-        registrations: &registrations,
-        initial_values: None,
-    });
-    let priority = CascadePriority::new(
-        CascadeLevel::same_tree_author_normal(),
-        LayerOrder::root(),
-        RuleCascadeFlags::empty(),
-    );
-    let mut attributes = AttributeTracker::new(&element);
-    let mut bindings = parent.clone();
-    if !parameters.is_empty() {
-        // Arguments are evaluated in the caller's scope. Parameter defaults are
-        // cascaded separately so they see the other parameters before any locals.
-        context.builder.substitution_functions =
-            ComputedSubstitutionFunctions::new(Some(parent.clone()), None);
+        };
+        let mut context = computed::Context::new(
+            StyleBuilder::for_inheritance(
+                stylist.device(),
+                Some(stylist),
+                Some(caller_style),
+                None,
+            ),
+            stylist.quirks_mode(),
+            &mut conditions,
+            ContainerSizeQuery::for_element(element, None, false),
+            RuleCascadeFlags::empty(),
+            &element,
+            &mut tree_counting,
+        );
+        context.function_scope = Some(computed::FunctionScope {
+            parent_variables: caller_parent,
+            registrations: &registrations,
+            initial_values: None,
+            resolve: &resolve_in_arguments,
+        });
+        let priority = CascadePriority::new(
+            CascadeLevel::same_tree_author_normal(),
+            LayerOrder::root(),
+            RuleCascadeFlags::empty(),
+        );
+        let mut attributes = AttributeTracker::new(&element);
+        let mut bindings = parent.clone();
         let mut defaults = Vec::new();
-        for (index, (name, parameter)) in parameter_names.iter().zip(parameters).enumerate() {
-            bindings.inherited.remove(name);
-            let argument = arguments.get(index).and_then(Option::as_ref);
-            let computed = argument.and_then(|argument| {
-                compute_function_argument(
-                    argument,
-                    &registrations[name],
+        if !parameters.is_empty() {
+            // Arguments are evaluated in the caller's scope. Parameter defaults are
+            // cascaded separately so they see the other parameters before any locals.
+            context.builder.substitution_functions =
+                ComputedSubstitutionFunctions::new(Some(parent.clone()), None);
+            for (index, (name, parameter)) in parameter_names.iter().zip(parameters).enumerate() {
+                bindings.inherited.remove(name);
+                let argument = arguments.get(index).and_then(Option::as_ref);
+                let computed = argument.and_then(|argument| {
+                    compute_function_argument(
+                        argument,
+                        &registrations[name],
+                        stylist,
+                        &context,
+                        &mut attributes,
+                    )
+                });
+                if let Some(value) = computed {
+                    bindings.inherited.insert(name, value);
+                } else if let Some(ref default) = parameter.default_value {
+                    defaults.push(CustomDeclaration {
+                        name: name.clone(),
+                        value: CustomDeclarationValue::Unparsed(default.clone()),
+                    });
+                }
+            }
+        }
+        context.function_scope = Some(computed::FunctionScope {
+            parent_variables: parent,
+            registrations: &registrations,
+            initial_values: None,
+            resolve: &resolve_in_body,
+        });
+        self.active.borrow_mut().push(ActiveCustomFunction {
+            scope: definition.scope,
+            name: name.clone(),
+            cyclic: false,
+        });
+        let computed = (|| {
+            if !defaults.is_empty() {
+                let mut cascade =
+                    KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
+                for default in &defaults {
+                    cascade.cascade(&mut context, default, priority);
+                }
+                cascade.build(&mut context, &mut attributes);
+                bindings = context
+                    .builder
+                    .substitution_functions
+                    .custom_properties
+                    .clone();
+            }
+            for name in &parameter_names {
+                if let Some(value) = bindings.inherited.get(name) {
+                    parameter_values.inherited.insert(name, value.clone());
+                }
+            }
+            context.function_scope.as_mut().unwrap().initial_values = Some(&parameter_values);
+            let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
+            for local in locals.values() {
+                cascade.cascade(&mut context, local, priority);
+            }
+            cascade.build(&mut context, &mut attributes);
+
+            let (css, attr_taint) = if result.has_references() {
+                let substituted = substitute(
+                    result,
+                    &context.builder.substitution_functions,
                     stylist,
                     &context,
                     &mut attributes,
-                )
-            });
-            if let Some(value) = computed {
-                bindings.inherited.insert(name, value);
-            } else if let Some(ref default) = parameter.default_value {
-                defaults.push(CustomDeclaration {
-                    name: name.clone(),
-                    value: CustomDeclarationValue::Unparsed(default.clone()),
-                });
+                )?;
+                (substituted.css, substituted.attr_taint)
+            } else {
+                (Cow::Borrowed(result.css_text()), Default::default())
+            };
+            let tainted = !attr_taint.is_empty() || result.explicitly_attr_tainted;
+            if return_type.is_universal()
+                || CSSWideKeyword::parse(&mut crate::values::Parser::new(&css)).is_ok()
+            {
+                return Ok((css.into_owned(), tainted));
             }
+            let registration = PropertyDescriptors {
+                syntax: Some(return_type.clone()),
+                inherits: None,
+                initial_value: None,
+            };
+            compute_value(&css, &result.url_data, &registration, &context, attr_taint)
+                .map(|value| (value.to_css_string(), tainted || value.attr_tainted))
+        })();
+        let active = self.active.borrow_mut().pop().unwrap();
+        if active.cyclic {
+            return Err(());
         }
-        let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
-        for default in &defaults {
-            cascade.cascade(&mut context, default, priority);
-        }
-        cascade.build(&mut context, &mut attributes);
-        bindings = context
-            .builder
-            .substitution_functions
-            .custom_properties
-            .clone();
+        computed
     }
-    for name in &parameter_names {
-        if let Some(value) = bindings.inherited.get(name) {
-            parameter_values.inherited.insert(name, value.clone());
-        }
-    }
-    context.function_scope.as_mut().unwrap().initial_values = Some(&parameter_values);
-    let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
-    for local in locals.values() {
-        cascade.cascade(&mut context, local, priority);
-    }
-    cascade.build(&mut context, &mut attributes);
-
-    let (css, attr_taint) = if result.has_references() {
-        let substituted = substitute(
-            result,
-            &context.builder.substitution_functions,
-            stylist,
-            &context,
-            &mut attributes,
-        )?;
-        (substituted.css, substituted.attr_taint)
-    } else {
-        (Cow::Borrowed(result.css_text()), Default::default())
-    };
-    if return_type.is_universal()
-        || CSSWideKeyword::parse(&mut crate::values::Parser::new(&css)).is_ok()
-    {
-        return Ok(css.into_owned());
-    }
-    let registration = PropertyDescriptors {
-        syntax: Some(return_type.clone()),
-        inherits: None,
-        initial_value: None,
-    };
-    compute_value(&css, &result.url_data, &registration, &context, attr_taint)
-        .map(|value| value.to_css_string())
 }
 
 pub(crate) struct Cascade<'a> {
@@ -2062,7 +2243,7 @@ impl<'a> Cascade<'a> {
         value
             .references
             .flags
-            .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR | ReferenceFlags::INHERIT)
+            .intersects(ReferenceFlags::CASCADE_DEPENDENCIES)
             || !find_non_custom_references(registration, value, context.is_root_element())
                 .is_empty()
     }
@@ -2666,6 +2847,10 @@ fn substitute_all(
                         break 'primary false;
                     }
                 }
+                if next.substitution_kind == SubstitutionFunctionKind::Function {
+                    // Its arguments belong to this frame. Its body does not.
+                    break 'primary false;
+                }
                 let (resolved, _) = next.resolve_argument(
                     context.map(),
                     context.stylist,
@@ -2744,7 +2929,9 @@ fn substitute_all(
                         context.map().get_var(registration, &resolved_name)
                     },
                     SubstitutionFunctionKind::Attr => context.map().get_attr(&resolved_name),
-                    SubstitutionFunctionKind::Env | SubstitutionFunctionKind::Inherit => {
+                    SubstitutionFunctionKind::Env
+                    | SubstitutionFunctionKind::Inherit
+                    | SubstitutionFunctionKind::Function => {
                         unreachable!("Handled above")
                     },
                 };
@@ -2868,9 +3055,11 @@ fn substitute_all(
                 let is_root = context.computed_context.is_root_element();
                 value_non_custom_refs = find_non_custom_references(registration, value, is_root);
                 registered = !registration.is_universal();
-                let has_dependency = value.references.flags.intersects(
-                    ReferenceFlags::ATTR | ReferenceFlags::VAR | ReferenceFlags::INHERIT,
-                ) || !value_non_custom_refs.is_empty();
+                let has_dependency = value
+                    .references
+                    .flags
+                    .intersects(ReferenceFlags::CASCADE_DEPENDENCIES)
+                    || !value_non_custom_refs.is_empty();
                 // Nothing to resolve.
                 if !has_dependency {
                     debug_assert!(
