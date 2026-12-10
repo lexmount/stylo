@@ -490,15 +490,15 @@ impl PropertyId {
         Ok(id)
     }
 
-    fn has_public_spelling(&self) -> bool {
+    /// Whether this spelling is exposed to web content in the current engine.
+    pub fn has_public_spelling(&self) -> bool {
         !cfg!(feature = "moli")
-            || self
-                .non_custom_id()
-                .and_then(NonCustomPropertyId::as_longhand)
-                .is_none_or(|id| {
-                    let name = id.cssom_name();
-                    !name.starts_with("-webkit-") || name == id.name()
-                })
+            || self.non_custom_id().is_none_or(|id| {
+                let name = id.name();
+                !name.starts_with("-moz-")
+                    && !name.starts_with("-x-")
+                    && id.as_longhand().is_none_or(|longhand| longhand.cssom_name() == name)
+            })
     }
 
     /// Returns a property id from Gecko's NonCustomCSSPropertyId.

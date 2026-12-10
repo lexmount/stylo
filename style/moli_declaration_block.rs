@@ -691,6 +691,23 @@ mod tests {
 
     #[cfg(feature = "moli")]
     #[test]
+    fn author_declarations_reject_internal_property_spellings() {
+        let mut block = parse_declaration_block(
+            "-moz-box-sizing: border-box !important; box-sizing: content-box;",
+        );
+        assert_eq!(block.css_text(), "box-sizing: content-box;");
+        assert_eq!(block.property_value("-moz-box-sizing"), None);
+        assert!(!block.property_priority("-moz-box-sizing"));
+        assert!(!block.remove_property("-moz-box-sizing").changed);
+        assert_eq!(
+            block.set_property("-MoZ-Box-Sizing", "border-box", false),
+            CssSetResult::ParseError
+        );
+        assert_eq!(block.css_text(), "box-sizing: content-box;");
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
     fn system_font_shorthand_survives_unrelated_writes() {
         static_prefs::set_pref!("layout.unimplemented", true);
         static_prefs::set_pref!("layout.variable_fonts.enabled", true);
