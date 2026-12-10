@@ -1364,6 +1364,7 @@ fn stylesheet_rule_prelude_text(
         CssRule::Media(rule) => Some(rule.media_queries.read_with(guard).to_css_string()),
         CssRule::Supports(rule) => Some(rule.condition.to_css_string()),
         CssRule::Container(rule) => Some(rule.conditions.to_css_string()),
+        CssRule::Function(rule) => Some(rule.signature.to_css_string()),
         CssRule::Scope(rule) => Some(scope_rule_condition_text(rule)),
         CssRule::LayerBlock(rule) => Some(
             rule.name
@@ -1414,6 +1415,7 @@ fn stylesheet_rule_declaration_text(
             let rule = rule.read_with(guard);
             Some(declaration_block_css_text(&rule.block.read_with(guard)))
         },
+        CssRule::FunctionDeclarations(rule) => Some(rule.read_with(guard).to_css_string(guard)),
         CssRule::FontFace(rule) => {
             let rule = rule.read_with(guard);
             Some(rule.style_css_text())
