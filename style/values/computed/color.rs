@@ -4,7 +4,7 @@
 
 //! Computed color values.
 
-use crate::color::AbsoluteColor;
+use crate::color::{AbsoluteColor, layers::ColorLayers};
 use crate::typed_om::{KeywordValue, ToTyped, TypedValue};
 use crate::values::animated::ToAnimatedZero;
 use crate::values::computed::percentage::Percentage;
@@ -36,6 +36,7 @@ impl ToCss for Color {
             Self::ColorFunction(ref color_function) => color_function.to_css(dest),
             Self::CurrentColor => dest.write_str("currentcolor"),
             Self::ColorMix(ref m) => m.to_css(dest),
+            Self::ColorLayers(ref layers) => layers.write_css(dest, true),
             Self::ContrastColor(ref c) => {
                 dest.write_str("contrast-color(")?;
                 c.to_css(dest)?;
@@ -79,6 +80,14 @@ impl Color {
         }
     }
 
+    /// Simplify color-layers() when every layer is an absolute color.
+    pub fn from_color_layers(layers: ColorLayers<Self>) -> Self {
+        match layers.composite(|color| color.as_absolute().copied()) {
+            Some(absolute) => Self::Absolute(absolute),
+            None => Self::ColorLayers(Box::new(layers)),
+        }
+    }
+
     /// Combine this complex color with the given foreground color into an absolute color.
     pub fn resolve_to_absolute(&self, current_color: &AbsoluteColor) -> AbsoluteColor {
         match *self {
@@ -107,6 +116,9 @@ impl Color {
                 let bg_color = c.resolve_to_absolute(current_color);
                 Self::resolve_contrast_color(&bg_color)
             },
+            Self::ColorLayers(ref layers) => layers
+                .composite(|color| Some(color.resolve_to_absolute(current_color)))
+                .expect("computed color layers are nonempty"),
         }
     }
 
