@@ -103,14 +103,24 @@ impl<Color: ToCss, Percentage: ToCss + ToPercentage> ToCss for ColorMix<Color, P
         }
 
         let uniform_value = 1.0 / self.items.len() as f32;
-
-        // Per https://drafts.csswg.org/css-color-5/#serial-color-mix: omit every
-        // percentage iff all are known (specified, non-calc) and equal to 100%/N.
-        let omit_all = self.items.iter().all(|item| {
+        let normalize = self.flags.contains(ColorMixFlags::NORMALIZE_WEIGHTS);
+        let tolerance = if normalize { 0.000_000_005 } else { 0.0 };
+        let mut weights = self.items.iter().map(|item| {
             item.percentage
                 .as_ref()
-                .is_some_and(|p| !p.is_calc() && p.to_percentage() == Some(uniform_value))
+                .filter(|percentage| !percentage.is_calc())
+                .and_then(ToPercentage::to_percentage)
         });
+        // Equal weights above 100%/N normalize to uniform weights without reducing opacity.
+        // https://drafts.csswg.org/css-color-5/#serial-color-mix
+        let uniform = weights
+            .clone()
+            .all(|weight| weight.is_some_and(|weight| (weight - uniform_value).abs() <= tolerance));
+        let omit_all = uniform
+            || (normalize
+                && weights.next().flatten().is_some_and(|first| {
+                    first > uniform_value && weights.all(|weight| weight == Some(first))
+                }));
 
         for (index, item) in self.items.iter().enumerate() {
             if index != 0 {
@@ -135,8 +145,7 @@ impl<Color: ToCss, Percentage: ToCss + ToPercentage> ToCss for ColorMix<Color, P
 }
 
 impl<Color, Percentage> ColorMix<Color, Percentage> {
-    /// The weight used for percentages that were omitted next to a calc()
-    /// sibling: an equal share of the weight not taken by specified percentages.
+    /// An equal share of the weight not taken by specified percentages.
     /// Returns `None` if a specified percentage can't be resolved to a number.
     pub(crate) fn omitted_weight(&self) -> Option<f32>
     where
@@ -151,7 +160,8 @@ impl<Color, Percentage> ColorMix<Color, Percentage> {
             }
         }
         Some(if omitted > 0 {
-            (1.0 - specified_sum) / omitted as f32
+            // https://drafts.csswg.org/css-values-5/#normalize-mix-percentages
+            (1.0 - specified_sum).max(0.0) / omitted as f32
         } else {
             0.0
         })
