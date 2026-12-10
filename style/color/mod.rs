@@ -724,11 +724,12 @@ impl AbsoluteColor {
             }};
         }
 
-        let components = ColorComponents(
+        let components = [
             missing_to_zero!(self.c0()),
             missing_to_zero!(self.c1()),
             missing_to_zero!(self.c2()),
-        );
+        ]
+        .map(f64::from);
 
         let result = match (self.color_space, color_space) {
             // We have simplified conversions that do not need to convert to XYZ
@@ -798,11 +799,12 @@ impl AbsoluteColor {
             }};
         }
 
+        let [c0, c1, c2] = result.map(|value| value as f32);
         Self::new(
             color_space,
-            nan_to_missing!(result.0),
-            nan_to_missing!(result.1),
-            nan_to_missing!(result.2),
+            nan_to_missing!(c0),
+            nan_to_missing!(c1),
+            nan_to_missing!(c2),
             self.alpha(),
         )
         .with_powerless_hue_as_missing()
