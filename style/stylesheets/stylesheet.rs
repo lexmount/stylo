@@ -402,6 +402,8 @@ impl SanitizationKind {
             // something like display size - erring on the side of "safe" for now.
             CssRule::Scope(..) |
             CssRule::StartingStyle(..) |
+            CssRule::Function(..) |
+            CssRule::FunctionDeclarations(..) |
             CssRule::AppearanceBase(..) => false,
 
             CssRule::FontFace(..) |
