@@ -65,9 +65,9 @@ use crate::stylesheets::scope_rule::{
 };
 use crate::stylesheets::{
     CounterStyleRule, CssRule, CssRuleRef, EffectiveRules, FontFaceRule, FontFeatureValuesRule,
-    FontPaletteValuesRule, NestedRuleIterationCondition, Origin, OriginSet, PagePseudoClassFlags,
-    PageRule, PerOrigin, PerOriginIter, PositionTryRule, RulesIterator, StylesheetContents,
-    StylesheetInDocument, ViewTransitionRule,
+    FontPaletteValuesRule, FunctionRule, NestedRuleIterationCondition, Origin, OriginSet,
+    PagePseudoClassFlags, PageRule, PerOrigin, PerOriginIter, PositionTryRule, RulesIterator,
+    StylesheetContents, StylesheetInDocument, ViewTransitionRule,
 };
 use crate::stylesheets::{CustomMediaEvaluator, CustomMediaMap};
 #[cfg(feature = "gecko")]
@@ -2418,6 +2418,9 @@ pub struct ExtraStyleData {
     /// A map of effective @position-try rules.
     pub position_try_rules: PositionTryMap,
 
+    /// Effective custom function definitions, ordered by cascade layer.
+    function_rules: LayerOrderedMap<Arc<FunctionRule>>,
+
     /// A map of effective page rules.
     pub pages: PageRuleMap,
 
@@ -2497,6 +2500,7 @@ impl ExtraStyleData {
         self.font_palette_values.sort(layers);
         self.counter_styles.sort(layers);
         self.position_try_rules.sort(layers);
+        self.function_rules.sort(layers);
         self.view_transitions.sort(layers);
     }
 
@@ -2506,6 +2510,7 @@ impl ExtraStyleData {
         self.font_palette_values.clear();
         self.counter_styles.clear();
         self.position_try_rules.clear();
+        self.function_rules.clear();
         self.pages.clear();
     }
 }
@@ -2542,6 +2547,7 @@ impl MallocSizeOf for ExtraStyleData {
         n += self.font_palette_values.shallow_size_of(ops);
         n += self.counter_styles.shallow_size_of(ops);
         n += self.position_try_rules.shallow_size_of(ops);
+        n += self.function_rules.shallow_size_of(ops);
         n += self.pages.shallow_size_of(ops);
         n
     }
@@ -3558,6 +3564,11 @@ impl CascadeData {
         &self.custom_media
     }
 
+    /// Returns the winning custom function definition for this cascade origin and tree.
+    pub fn function_rule(&self, name: &Atom) -> Option<&FunctionRule> {
+        self.extra_data.function_rules.get(name).map(Arc::as_ref)
+    }
+
     /// Returns the invalidation map.
     pub fn invalidation_map(&self) -> &InvalidationMap {
         &self.invalidation_map
@@ -4206,6 +4217,13 @@ impl CascadeData {
                     self.custom_property_registrations.try_insert(
                         registration.name.0.clone(),
                         Arc::clone(registration),
+                        containing_rule_state.layer_id,
+                    )?;
+                },
+                CssRule::Function(ref rule) => {
+                    self.extra_data.function_rules.try_insert(
+                        rule.signature.name.0.clone(),
+                        Arc::clone(rule),
                         containing_rule_state.layer_id,
                     )?;
                 },
