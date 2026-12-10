@@ -797,26 +797,7 @@ impl<T> IndexMut<SingleNonCustomReference> for NonCustomReferenceMap<T> {
     }
 }
 
-/// A nested call starts in the defining tree, even when it is several
-/// shadow hosts above the declaration (including ::part and ::slotted).
-#[cfg(feature = "moli")]
-#[derive(Clone, Copy)]
-pub struct FunctionScope {
-    pub(crate) level: crate::rule_tree::CascadeLevel,
-    pub(crate) ancestors: usize,
-}
-
-/// An unavailable definition remains literal in Moli's untyped custom properties.
-/// A visible definition without a matching result is guaranteed-invalid.
-#[cfg(feature = "moli")]
-pub enum FunctionValue {
-    /// No visible definition.
-    Unknown,
-    /// A visible definition and its selected result, if any.
-    Defined(Option<Arc<VariableValue>>),
-}
-
-/// Substitution function source: var, env, attr or a dashed function.
+/// Substitution function source: var, env, attr, inherit.
 #[derive(Copy, Clone, Debug, MallocSizeOf, Hash, Eq, PartialEq, ToShmem, Parse)]
 pub enum SubstitutionFunctionKind {
     /// CSS variable / custom property
@@ -825,10 +806,6 @@ pub enum SubstitutionFunctionKind {
     Env,
     /// DOM attribute
     Attr,
-    /// A no-argument dashed call, scoped to the winning declaration.
-    #[cfg(feature = "moli")]
-    #[css(skip)]
-    Function,
     /// Parent's computed value of a custom property
     Inherit,
 }
@@ -1092,12 +1069,6 @@ impl SubstitutionFunctionReference {
 /// have.
 #[derive(Clone, Debug, Default, MallocSizeOf, PartialEq, ToShmem)]
 pub struct References {
-    /// A call in this value or a fallback needs tree-scoped resolution.
-    #[cfg(feature = "moli")]
-    pub(crate) has_functions: bool,
-    /// Winning declarations can cross shadow boundaries before substitution.
-    #[cfg(feature = "moli")]
-    pub(crate) function_scope: Option<crate::rule_tree::CascadeLevel>,
     /// The actual list of references that we end up with.
     pub(crate) refs: Vec<SubstitutionFunctionReference>,
     /// Various flags about the kind of references we hold. Note that these include data about our
@@ -1108,16 +1079,6 @@ pub struct References {
 }
 
 impl References {
-    /// A function body may depend on variables cascaded after this declaration.
-    pub(crate) fn depends_on_substitution(&self) -> bool {
-        #[cfg(feature = "moli")]
-        if self.has_functions {
-            return true;
-        }
-        self.flags
-            .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR)
-    }
-
     fn has_references(&self) -> bool {
         !self.refs.is_empty()
     }
@@ -1667,10 +1628,9 @@ fn parse_declaration_value_block(
         }
 
         macro_rules! nested {
-            ($closing:expr $(, $empty:ident)?) => {{
+            ($closing:expr) => {{
                 let mut inner_end_position = None;
                 let result = input.parse_nested_block(|input| {
-                    $($empty = input.is_exhausted();)?
                     let result = parse_declaration_value_block(
                         input,
                         input_start,
@@ -1724,31 +1684,6 @@ fn parse_declaration_value_block(
             },
             Token::Function(ref name) => {
                 let substitution_kind = SubstitutionFunctionKind::from_ident(name).ok();
-                #[cfg(feature = "moli")]
-                if parse_name(name).is_ok() {
-                    let name = Atom::from(name.as_ref());
-                    let mut empty = false;
-                    nested!(")", empty);
-                    if empty {
-                        prev_reference_index = Some(references.refs.len());
-                        references.refs.push(SubstitutionFunctionReference {
-                            name: SubstitutionFunctionName::Static(name),
-                            start: token_start.byte_index() - input_start.byte_index(),
-                            end: input.position().byte_index() - input_start.byte_index()
-                                + missing_closing_characters.len(),
-                            prev_token_type,
-                            next_token_type: TokenSerializationType::Nothing,
-                            fallback: None,
-                            attribute_data: AttributeData {
-                                kind: AttributeType::None,
-                                namespace: ParsedNamespace::Known(Namespace::default()),
-                            },
-                            substitution_kind: SubstitutionFunctionKind::Function,
-                        });
-                        references.has_functions = true;
-                    }
-                    continue;
-                }
                 if let Some(substitution_kind) = substitution_kind {
                     let (name, attribute_data, fallback, inner_end) =
                         input.parse_nested_block(|input| {
@@ -1791,8 +1726,6 @@ fn parse_declaration_value_block(
                         SubstitutionFunctionKind::Var => ReferenceFlags::VAR,
                         SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
                         SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
-                        #[cfg(feature = "moli")]
-                        SubstitutionFunctionKind::Function => unreachable!("Handled above"),
                         SubstitutionFunctionKind::Inherit => ReferenceFlags::INHERIT,
                     };
                     if let Some(argument) = name.argument_value() {
@@ -1803,10 +1736,6 @@ fn parse_declaration_value_block(
                     }
                     if let Some(ref fallback) = fallback {
                         references.flags |= fallback.references.flags;
-                        #[cfg(feature = "moli")]
-                        {
-                            references.has_functions |= fallback.references.has_functions;
-                        }
                     }
 
                     prev_reference_index = Some(references.refs.len());
@@ -2173,8 +2102,6 @@ fn substitute_and_apply(
         SubstitutionFunctionKind::Env | SubstitutionFunctionKind::Inherit => {
             unreachable!("Only custom properties and attributes have cascade entries")
         },
-        #[cfg(feature = "moli")]
-        SubstitutionFunctionKind::Function => unreachable!("Functions are not properties"),
     }
     None
 }
@@ -2396,12 +2323,6 @@ pub fn custom_property_dependencies_ready(
 
 #[derive(Default)]
 pub(crate) struct SubstitutionTraversal<'a> {
-    #[cfg(feature = "moli")]
-    functions: Vec<Arc<VariableValue>>,
-    #[cfg(feature = "moli")]
-    scope: Option<FunctionScope>,
-    #[cfg(feature = "moli")]
-    calls: usize,
     seen: SmallVec<[Name; 8]>,
     lookup: Option<PropertyDependencyLookup<'a>>,
     deferred: bool,
@@ -2547,69 +2468,6 @@ fn substitute_one_reference<'a>(
         traversal,
     );
     let substitution = match (reference.substitution_kind, argument) {
-        #[cfg(feature = "moli")]
-        (SubstitutionFunctionKind::Function, _) => {
-            // Bound acyclic fan-out as well as depth, even for empty results.
-            traversal.calls += 1;
-            if traversal.calls > 65_536 || traversal.functions.len() >= 32 {
-                return Err(());
-            }
-            let name = reference.name.as_static_name().ok_or(())?;
-            let mut flags = crate::computed_value_flags::ComputedValueFlags::empty();
-            let mut scope = traversal.scope.unwrap_or(FunctionScope {
-                level: computed_context.current_scope(),
-                ancestors: 0,
-            });
-            let value = computed_context
-                .element_context
-                .function_result(stylist, name, &mut scope, &mut flags);
-            computed_context.style().add_flags(flags);
-            let FunctionValue::Defined(value) = value else {
-                // Preserve unrecognized calls in untyped token streams.
-                return Ok(Substitution::new(
-                    Cow::Borrowed(&css[reference.start..reference.end]),
-                    TokenSerializationType::Function,
-                    TokenSerializationType::Other,
-                    false,
-                ));
-            };
-            let value = value.ok_or(())?;
-            if !value.has_references() {
-                return Ok(Substitution::new(
-                    Cow::Owned(value.css.clone()),
-                    value.first_token_type,
-                    value.last_token_type,
-                    false,
-                ));
-            }
-            if traversal
-                .functions
-                .iter()
-                .any(|active| Arc::ptr_eq(active, &value))
-            {
-                return Err(());
-            }
-            let previous = traversal.scope.replace(scope);
-            traversal.functions.push(value.clone());
-            let result = substitute_internal(
-                &value,
-                substitution_functions,
-                stylist,
-                computed_context,
-                attribute_tracker,
-                traversal,
-                None,
-            );
-            traversal.functions.pop();
-            traversal.scope = previous;
-            let result = result?;
-            Some(Substitution::new(
-                Cow::Owned(result.css.into_owned()),
-                result.first_token_type,
-                result.last_token_type,
-                result.attr_tainted,
-            ))
-        },
         (SubstitutionFunctionKind::Var, Some((name, _))) => {
             if let Some(lookup) = traversal.lookup.as_mut() {
                 if !lookup(PropertyDeclarationId::Custom(&name)) {
@@ -2788,13 +2646,6 @@ fn substitute_internal<'a>(
     traversal: &mut SubstitutionTraversal,
     mut attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
-    #[cfg(feature = "moli")]
-    if let Some(level) = variable_value.references.function_scope {
-        traversal.scope = Some(FunctionScope {
-            level,
-            ancestors: 0,
-        });
-    }
     let mut result = do_substitute_chunk(
         &variable_value.css,
         /* start = */ 0,
@@ -2878,20 +2729,6 @@ mod tests {
         let input = css;
         let mut parser = Parser::new(input);
         VariableValue::parse(&mut parser, None, &url_data).unwrap()
-    }
-
-    #[cfg(feature = "moli")]
-    #[test]
-    fn dashed_calls_respect_tokens_and_fallbacks() {
-        let value =
-            parse_variable_value(r#""--f()" /* --f() */ --f(1) foo--f() calc(--f(/**/) + 1px)"#);
-        assert!(value.references.has_functions);
-        assert_eq!(value.references.refs.len(), 1);
-        let call = &value.references.refs[0];
-        assert_eq!(&value.css[call.start..call.end], "--f(/**/)");
-        let value = parse_variable_value(r"var(--missing, --\66 ())");
-        assert!(value.references.has_functions);
-        assert!(!parse_variable_value("--a(5px)").references.has_functions);
     }
 
     #[test]
