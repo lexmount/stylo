@@ -189,6 +189,7 @@ impl ParsedCssomProperty {
                             id.longhand_or_shorthand(),
                             value,
                             id.is_legacy_mask_composite(),
+                            false,
                         );
                         if let Some(counters) = context.use_counters {
                             counters.non_custom_properties.record(*id);
