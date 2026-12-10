@@ -402,6 +402,8 @@ impl SanitizationKind {
             // something like display size - erring on the side of "safe" for now.
             CssRule::Scope(..) |
             CssRule::StartingStyle(..) |
+            CssRule::Function(..) |
+            CssRule::FunctionDeclarations(..) |
             CssRule::AppearanceBase(..) => false,
 
             CssRule::FontFace(..) |
@@ -418,8 +420,6 @@ impl SanitizationKind {
             CssRule::FontPaletteValues(..) |
             CssRule::CounterStyle(..) |
             CssRule::ViewTransition(..) => !is_standard,
-            #[cfg(feature = "moli")]
-            CssRule::Function(..) => !is_standard,
         }
     }
 }
