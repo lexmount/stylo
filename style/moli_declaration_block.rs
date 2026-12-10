@@ -11,10 +11,9 @@ use crate::{
     custom_properties::AttrTaint,
     parser::ParserContext,
     properties::{
-        AllShorthand, Importance, PropertyDeclaration, PropertyDeclarationBlock,
-        PropertyDeclarationId, PropertyId, ShorthandId, SourcePropertyDeclaration,
-        SourcePropertyDeclarationUpdate, SubpropertiesVec, append_declaration_value,
-        parse_property_declaration_list,
+        append_declaration_value, parse_property_declaration_list, AllShorthand, Importance,
+        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
+        ShorthandId, SourcePropertyDeclaration, SourcePropertyDeclarationUpdate, SubpropertiesVec,
     },
     stylesheets::{CssRuleType, Namespaces, Origin, UrlExtraData},
 };
@@ -63,6 +62,10 @@ impl CssDeclarationBlock {
     }
 
     pub fn len(&self) -> usize {
+        #[cfg(feature = "moli")]
+        return self.block.cssom_len();
+
+        #[cfg(not(feature = "moli"))]
         self.block.len()
     }
 
@@ -71,8 +74,14 @@ impl CssDeclarationBlock {
     }
 
     pub fn item(&self, index: usize) -> Option<String> {
-        let (declaration, _) = self.block.declaration_importance_iter().nth(index)?;
-        Some(property_declaration_name(declaration.id()).into_owned())
+        #[cfg(feature = "moli")]
+        return self.block.cssom_item(index).map(Cow::into_owned);
+
+        #[cfg(not(feature = "moli"))]
+        {
+            let (declaration, _) = self.block.declaration_importance_iter().nth(index)?;
+            Some(property_declaration_name(declaration.id()).into_owned())
+        }
     }
 
     pub fn entries(&self) -> Vec<CssDeclarationEntry> {
@@ -339,6 +348,17 @@ impl ParsedCssomProperty {
         target.prepare_for_update(&self.declarations, self.importance, updates)
     }
 
+    /// Prepare a CSSOM replacement while preserving the source of pending shorthands.
+    #[cfg(feature = "moli")]
+    pub fn prepare_cssom_update(
+        &mut self,
+        target: &PropertyDeclarationBlock,
+        updates: &mut SourcePropertyDeclarationUpdate,
+    ) -> bool {
+        target.reuse_pending_shorthand_source(&mut self.declarations);
+        self.prepare_for_update(target, updates)
+    }
+
     /// Apply an update prepared against the same declarations and block.
     pub fn apply_update(
         mut self,
@@ -445,11 +465,7 @@ fn affected_names_for_property_id(property: &PropertyId) -> Vec<String> {
     };
     let name = shorthand.name();
     let mut names = vec![name.to_owned()];
-    names.extend(
-        shorthand
-            .longhands()
-            .map(|id| moli_property_name(id.name()).to_owned()),
-    );
+    names.extend(shorthand.longhands().map(|id| id.cssom_name().to_owned()));
     append_moli_cssom_affected_names(name, &mut names);
     names
 }
@@ -474,17 +490,7 @@ fn append_unique_name(names: &mut Vec<String>, name: &str) {
 
 /// Map a declaration ID to its exposed CSSOM spelling.
 pub fn property_declaration_name(property: PropertyDeclarationId<'_>) -> Cow<'static, str> {
-    match property.name() {
-        Cow::Borrowed(name) => Cow::Borrowed(moli_property_name(name)),
-        name => name,
-    }
-}
-
-fn moli_property_name(name: &str) -> &str {
-    match name {
-        "font-width" => "font-stretch",
-        _ => name,
-    }
+    property.name()
 }
 
 /// Serialize a single declaration to a CSSOM entry.
@@ -537,8 +543,8 @@ pub fn with_detached_style_context<T>(f: impl FnOnce(&ParserContext<'_>) -> T) -
 #[cfg(test)]
 mod tests {
     use super::{
-        CssDeclarationBlock, CssDeclarationEntry, CssSetResult, ParsedCssomProperty,
         parse_declaration_block, property_value_by_id, with_detached_style_context,
+        CssDeclarationBlock, CssDeclarationEntry, CssSetResult, ParsedCssomProperty,
     };
     use crate::properties::PropertyDeclarationBlock;
 
@@ -572,6 +578,185 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn declared_values_preserve_cssom_spelling() {
+        let block = parse_declaration_block(
+            "transition-timing-function: step-start, steps(1, start), step-end, steps(3, jump-end); background: red; overflow: overlay; transform-origin: 20px 30px 0px; text-decoration-line: spelling-error;",
+        );
+
+        for (property, value) in [
+            (
+                "transition-timing-function",
+                "step-start, steps(1, start), step-end, steps(3)",
+            ),
+            ("overflow", "overlay"),
+            ("overflow-x", "overlay"),
+            ("overflow-y", "overlay"),
+            ("transform-origin", "20px 30px 0px"),
+            ("text-decoration-line", "spelling-error"),
+        ] {
+            assert_eq!(
+                block.property_value(property).as_deref(),
+                Some(value),
+                "{property}"
+            );
+        }
+
+        let mut block = block;
+        block.set_property("transform-origin", "20px 30px", false);
+        block.set_property("overflow-x", "auto", false);
+        block.set_property("text-decoration-line", "grammar-error", false);
+        assert_eq!(
+            block.property_value("transform-origin").as_deref(),
+            Some("20px 30px")
+        );
+        assert_eq!(
+            block.property_value("overflow").as_deref(),
+            Some("auto overlay")
+        );
+        assert_eq!(
+            block.property_value("text-decoration-line").as_deref(),
+            Some("grammar-error")
+        );
+        assert_eq!(
+            block.set_property("text-decoration-line", "underline spelling-error", false),
+            CssSetResult::ParseError
+        );
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn pending_shorthand_serializes_only_its_own_substitutions() {
+        use crate::properties::{Importance, LonghandId, PropertyDeclarationId};
+
+        let mut block = parse_declaration_block("margin: var(--gap) !important;");
+        assert_eq!(
+            block.property_value("margin").as_deref(),
+            Some("var(--gap)")
+        );
+        assert_eq!(block.property_value("margin-left").as_deref(), Some(""));
+        assert!(block.property_priority("margin-left"));
+
+        let unrelated = parse_declaration_block("margin: var(--gap) !important;");
+        let id = PropertyDeclarationId::Longhand(LonghandId::MarginLeft);
+        let replacement = unrelated.block.get(id).unwrap().0.clone();
+        block.block.push(replacement, Importance::Important);
+
+        assert_eq!(block.property_value("margin").as_deref(), Some(""));
+        assert!(block.property_priority("margin"));
+        assert!(block.property_priority("margin-left"));
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn system_font_shorthand_survives_unrelated_writes() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        static_prefs::set_pref!("layout.variable_fonts.enabled", true);
+        let mut block = parse_declaration_block("font: small-caption !important; color: red;");
+        assert_eq!(
+            block.property_value("font").as_deref(),
+            Some("small-caption")
+        );
+        for longhand in [
+            "font-style",
+            "font-size",
+            "line-height",
+            "font-kerning",
+            "font-optical-sizing",
+            "font-size-adjust",
+        ] {
+            assert_eq!(
+                block.property_value(longhand).as_deref(),
+                Some(""),
+                "{longhand}"
+            );
+            assert!(block.property_priority(longhand));
+        }
+        assert_eq!(
+            block.property_value("font-variant").as_deref(),
+            Some("normal")
+        );
+        assert_ne!(
+            block.set_property("color", "blue", false),
+            CssSetResult::ParseError
+        );
+        assert!(block.css_text().contains("font: small-caption !important;"));
+        assert_ne!(
+            block.set_property("font-family", "serif", false),
+            CssSetResult::ParseError
+        );
+        assert_eq!(block.property_value("font").as_deref(), Some(""));
+        assert_eq!(
+            block.property_value("font-family").as_deref(),
+            Some("serif")
+        );
+        assert!(block.remove_property("font-size").changed);
+        assert!(block.remove_property("font").changed);
+        assert_eq!(block.css_text(), "color: blue;");
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn compact_all_preserves_explicit_entries_and_expands_for_the_cascade() {
+        use crate::properties::{CSSWideKeyword, LonghandId, PropertyDeclarationId};
+
+        let mut block = parse_declaration_block(
+            "margin-left: 1px; direction: rtl; all: initial !important; color: red !important;",
+        );
+        assert_eq!(block.len(), 4);
+        assert_eq!(block.item(0).as_deref(), Some("margin-left"));
+        assert_eq!(block.item(1).as_deref(), Some("direction"));
+        assert_eq!(block.item(2).as_deref(), Some("all"));
+        assert_eq!(block.item(3).as_deref(), Some("color"));
+        assert_eq!(block.property_value("all").as_deref(), Some(""));
+        assert_eq!(block.property_value("color").as_deref(), Some("red"));
+        assert_eq!(
+            block.property_value("margin-left").as_deref(),
+            Some("initial")
+        );
+        assert!(block.property_priority("all"));
+        assert!(!block.property_priority("margin-left"));
+        let id = PropertyDeclarationId::Longhand(LonghandId::MarginLeft);
+        let (reset, priority) = block.block.get(id).unwrap();
+        assert_eq!(reset.get_css_wide_keyword(), Some(CSSWideKeyword::Initial));
+        assert!(priority.important());
+
+        block.remove_property("color");
+        assert_eq!(block.css_text(), "direction: rtl; all: initial !important;");
+        assert_eq!(block.property_value("all").as_deref(), Some("initial"));
+        assert!(block.remove_property("all").changed);
+        assert_eq!(block.css_text(), "direction: rtl;");
+        assert!(block.block.get(id).is_none());
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn mask_position_axes_use_the_public_names_in_all_operations() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        let mut block = parse_declaration_block(
+            "mask-position-x: 9px; -webkit-mask-position-x: 2px !important; --token: mask-position-x;",
+        );
+        assert_eq!(block.len(), 2);
+        assert_eq!(block.item(0).as_deref(), Some("-webkit-mask-position-x"));
+        assert_eq!(
+            block.property_value("-webkit-mask-position-x").as_deref(),
+            Some("2px")
+        );
+        assert_eq!(block.property_value("mask-position-x"), None);
+        assert!(block.property_priority("-webkit-mask-position-x"));
+        assert_eq!(
+            block.css_text(),
+            "-webkit-mask-position-x: 2px !important; --token: mask-position-x;"
+        );
+        assert_eq!(
+            block.set_property("mask-position-x", "4px", false),
+            CssSetResult::ParseError
+        );
+        assert!(!block.remove_property("mask-position-x").changed);
+        assert!(block.remove_property("-webkit-mask-position-x").changed);
+        assert_eq!(block.css_text(), "--token: mask-position-x;");
     }
 
     #[test]

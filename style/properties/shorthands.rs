@@ -2785,6 +2785,8 @@ pub mod font {
 
             #[cfg(feature = "gecko")]
             SystemFont::collect_completion_keywords(f);
+            #[cfg(feature = "moli")]
+            crate::values::specified::font::SystemFont::collect_completion_keywords(f);
         }
     }
 }

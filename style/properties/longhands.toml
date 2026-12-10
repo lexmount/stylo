@@ -1571,7 +1571,7 @@ animation_type = "discrete"
 affects = ""
 
 [overflow-block]
-type = "Overflow"
+type = "OverflowValue"
 initial = "computed::Overflow::Visible"
 struct = "box"
 logical_group = "overflow"
@@ -1589,7 +1589,7 @@ spec = "https://drafts.csswg.org/css-overflow/#propdef-overflow-clip-margin"
 affects = "overflow"
 
 [overflow-inline]
-type = "Overflow"
+type = "OverflowValue"
 initial = "computed::Overflow::Visible"
 struct = "box"
 logical_group = "overflow"
@@ -1610,7 +1610,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [overflow-x]
-type = "Overflow"
+type = "OverflowValue"
 initial = "computed::Overflow::Visible"
 struct = "box"
 logical_group = "overflow"
@@ -1620,7 +1620,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [overflow-y]
-type = "Overflow"
+type = "OverflowValue"
 initial = "computed::Overflow::Visible"
 struct = "box"
 logical_group = "overflow"

@@ -397,6 +397,14 @@ impl AnimationValue {
                     attribute_tracker,
                 )
             },
+            PropertyDeclaration::SystemFont(ref _declaration) => {
+                #[cfg(feature = "moli")]
+                return AnimationValue::from_declaration(
+                    &_declaration.for_cascade(), context, style, initial, attribute_tracker,
+                );
+                #[cfg(not(feature = "moli"))]
+                return None;
+            },
             PropertyDeclaration::Custom(ref declaration) => {
                 AnimationValue::Custom(CustomAnimatedValue::from_declaration(
                     declaration,

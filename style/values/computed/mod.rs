@@ -64,6 +64,8 @@ pub use self::box_::{
     ScrollSnapStop, ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, ScrollbarInset,
     TouchAction, WillChange, WritingModeProperty, Zoom,
 };
+// The generated longhand modules import both representations by this name.
+pub use self::box_::Overflow as OverflowValue;
 pub use self::color::{
     Color, ColorOrAuto, ColorPropertyValue, ColorScheme, ForcedColorAdjust, PrintColorAdjust,
 };

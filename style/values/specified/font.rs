@@ -35,7 +35,7 @@ use style_traits::{SpecifiedValueInfo, StyleParseErrorKind, ToCss};
 
 // FIXME(emilio): The system font code is copy-pasta, and should be cleaned up.
 macro_rules! system_font_methods {
-    ($ty:ident, $field:ident) => {
+    ($ty:ident, $field:ident, $servo_default:expr) => {
         system_font_methods!($ty);
 
         fn compute_system(&self, _context: &Context) -> <$ty as ToComputedValue>::ComputedValue {
@@ -44,7 +44,11 @@ macro_rules! system_font_methods {
             {
                 _context.cached_system_font.as_ref().unwrap().$field.clone()
             }
-            #[cfg(feature = "servo")]
+            #[cfg(feature = "moli")]
+            {
+                $servo_default
+            }
+            #[cfg(all(feature = "servo", not(feature = "moli")))]
             {
                 unreachable!()
             }
@@ -74,7 +78,7 @@ macro_rules! system_font_methods {
     Clone, Copy, Debug, Eq, Hash, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem,
 )]
 #[allow(missing_docs)]
-#[cfg(feature = "gecko")]
+#[cfg(any(feature = "gecko", feature = "moli"))]
 pub enum SystemFont {
     /// https://drafts.csswg.org/css-fonts/#valdef-font-caption
     Caption,
@@ -89,40 +93,32 @@ pub enum SystemFont {
     /// https://drafts.csswg.org/css-fonts/#valdef-font-status-bar
     StatusBar,
     /// Internal system font, used by the `<menupopup>`s on macOS.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozPullDownMenu,
     /// Internal system font, used for `<button>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozButton,
     /// Internal font, used by `<select>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozList,
     /// Internal font, used by `<input>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozField,
+    #[cfg(feature = "gecko")]
     #[css(skip)]
     End, // Just for indexing purposes.
 }
 
-// We don't parse system fonts in servo, but in the interest of not
-// littering a lot of code with `if engine == "gecko"` conditionals,
-// we have a dummy system font module that does nothing
-
+/// System font declarations are unavailable in the default Servo surface.
+#[cfg(all(feature = "servo", not(feature = "moli")))]
 #[derive(
     Clone, Copy, Debug, Eq, Hash, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem,
 )]
-#[allow(missing_docs)]
-#[cfg(feature = "servo")]
-/// void enum for system font, can never exist
 pub enum SystemFont {}
-
-#[allow(missing_docs)]
-#[cfg(feature = "servo")]
-impl SystemFont {
-    pub fn parse(_: &mut Parser) -> Result<Self, ()> {
-        Err(())
-    }
-}
 
 const DEFAULT_SCRIPT_MIN_SIZE_PT: u32 = 8;
 const DEFAULT_SCRIPT_SIZE_MULTIPLIER: f64 = 0.71;
@@ -156,7 +152,7 @@ pub enum FontWeight {
 }
 
 impl FontWeight {
-    system_font_methods!(FontWeight, font_weight);
+    system_font_methods!(FontWeight, font_weight, computed::FontWeight::NORMAL);
 
     /// `normal`
     #[inline]
@@ -385,7 +381,7 @@ impl FontStyle {
         FontStyle::Specified(generics::FontStyle::normal())
     }
 
-    system_font_methods!(FontStyle, font_style);
+    system_font_methods!(FontStyle, font_style, computed::FontStyle::NORMAL);
 }
 
 impl ToComputedValue for FontStyle {
@@ -453,7 +449,7 @@ impl FontWidth {
         FontWidth::Keyword(FontWidthKeyword::Normal)
     }
 
-    system_font_methods!(FontWidth, font_width);
+    system_font_methods!(FontWidth, font_width, computed::FontWidth::NORMAL);
 }
 
 impl ToComputedValue for FontWidth {
@@ -662,7 +658,11 @@ pub enum FontFamily {
 }
 
 impl FontFamily {
-    system_font_methods!(FontFamily, font_family);
+    system_font_methods!(
+        FontFamily,
+        font_family,
+        computed::FontFamily::for_system_font("Arial")
+    );
 }
 
 impl ToComputedValue for FontFamily {
@@ -975,7 +975,14 @@ impl FontSize {
                     )
                 },
                 FontSize::System(_) => {
-                    #[cfg(feature = "servo")]
+                    #[cfg(feature = "moli")]
+                    {
+                        context
+                            .device()
+                            .base_size_for_generic(computed::GenericFontFamily::SansSerif)
+                            .zoom(context.builder.effective_zoom)
+                    }
+                    #[cfg(all(feature = "servo", not(feature = "moli")))]
                     {
                         unreachable!()
                     }
