@@ -4,6 +4,7 @@
 
 //! Generic types for color properties.
 
+use crate::color::layers::ColorLayers;
 use crate::color::ColorMixItemList;
 use crate::color::{mix::ColorInterpolationMethod, AbsoluteColor, ColorFunction};
 use crate::derives::*;
@@ -27,6 +28,8 @@ pub enum GenericColor<Percentage> {
     CurrentColor,
     /// The color-mix() function.
     ColorMix(Box<GenericColorMix<Self, Percentage>>),
+    /// A color-layers() function awaiting resolution of currentcolor.
+    ColorLayers(Box<ColorLayers<Self>>),
     /// The contrast-color() function.
     ContrastColor(Box<Self>),
 }

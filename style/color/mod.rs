@@ -10,6 +10,7 @@ pub mod convert;
 mod color_function;
 pub mod component;
 pub mod gamut;
+pub mod layers;
 pub mod mix;
 pub mod parsing;
 mod to_css;
