@@ -368,33 +368,17 @@ impl ColorFunction<ComputedColor> {
                 result
             },
             ColorFunction::Hwb(origin_color, h, w, b, alpha) => {
-                let use_rgb_sytax = origin_color.is_none();
-
-                // Percent reference range for W and B: 0% = 0.0, 100% = 100.0
-                const WHITENESS_RANGE: f32 = 100.0;
-                const BLACKNESS_RANGE: f32 = 100.0;
+                const PERCENTAGE_BASIS: f32 = 100.0;
 
                 let mut result = AbsoluteColor::new(
                     ColorSpace::Hwb,
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
-                    w.resolve()?.map(|w| {
-                        if use_rgb_sytax {
-                            w.to_number(WHITENESS_RANGE).clamp(0.0, WHITENESS_RANGE)
-                        } else {
-                            w.to_number(WHITENESS_RANGE)
-                        }
-                    }),
-                    b.resolve()?.map(|b| {
-                        if use_rgb_sytax {
-                            b.to_number(BLACKNESS_RANGE).clamp(0.0, BLACKNESS_RANGE)
-                        } else {
-                            b.to_number(BLACKNESS_RANGE)
-                        }
-                    }),
+                    w.resolve()?.map(|w| w.to_number(PERCENTAGE_BASIS)),
+                    b.resolve()?.map(|b| b.to_number(PERCENTAGE_BASIS)),
                     alpha!(alpha),
                 );
 
-                if use_rgb_sytax {
+                if origin_color.is_none() {
                     result.flags.insert(ColorFlags::IS_LEGACY_SRGB);
                 }
 
