@@ -21,6 +21,8 @@ use crate::values::{
     specified::{calc::CalcNode, color::Color as SpecifiedColor},
 };
 use cssparser::color::{OPAQUE, clamp_floor_256_f32};
+use style_traits::{CssWriter, ToCss};
+
 
 // The 100% channel basis is also used for the inverse Typed OM projection.
 pub(crate) const LAB_AB: f64 = 125.;
@@ -536,8 +538,23 @@ impl ColorFunction<ComputedColor> {
     }
 }
 
-impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
-    fn to_css<W>(&self, dest: &mut style_traits::CssWriter<W>) -> std::fmt::Result
+fn write_legacy_number<W: Write>(
+    component: &ColorComponent<NumberOrPercentageComponent>,
+    percentage_basis: f32,
+    maximum: f32,
+    dest: &mut CssWriter<W>,
+) -> std::fmt::Result {
+    match component {
+        ColorComponent::Value(value) => value
+            .to_number(percentage_basis)
+            .clamp(0.0, maximum)
+            .to_css(dest),
+        component => component.to_css(dest),
+    }
+}
+
+impl<C: ToCss> ToCss for ColorFunction<C> {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> std::fmt::Result
     where
         W: std::fmt::Write,
     {
@@ -609,7 +626,28 @@ impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
             }};
         }
 
+        let legacy =
+            origin_color.is_none() && matches!(self, Self::Rgb(..) | Self::Hsl(..) | Self::Hwb(..));
         match self {
+            Self::Rgb(_, c0, c1, c2, _) if legacy => {
+                write_legacy_number(c0, 255.0, 255.0, dest)?;
+                dest.write_char(' ')?;
+                write_legacy_number(c1, 255.0, 255.0, dest)?;
+                dest.write_char(' ')?;
+                write_legacy_number(c2, 255.0, 255.0, dest)?;
+            },
+            Self::Hsl(_, c0, c1, c2, _) | Self::Hwb(_, c0, c1, c2, _) if legacy => {
+                match c0 {
+                    ColorComponent::Value(NumberOrAngleComponent::Angle(degrees)) => {
+                        degrees.to_css(dest)?;
+                    },
+                    component => component.to_css(dest)?,
+                }
+                dest.write_char(' ')?;
+                write_legacy_number(c1, 100.0, f32::INFINITY, dest)?;
+                dest.write_char(' ')?;
+                write_legacy_number(c2, 100.0, f32::INFINITY, dest)?;
+            },
             Self::Rgb(_, c0, c1, c2, _) => {
                 serialize_components!(c0, c1, c2);
             },
@@ -643,13 +681,18 @@ impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
         // (since otherwise it's different from the omitted alpha).
         let omit_alpha = match *alpha {
             ColorComponent::AlphaOmitted => true,
+            ColorComponent::Value(ref v) if legacy => v.to_number(OPAQUE) >= OPAQUE,
             ColorComponent::Value(ref v) => origin_color.is_none() && v.to_number(OPAQUE) == OPAQUE,
             _ => false,
         };
 
         if !omit_alpha {
             dest.write_str(" / ")?;
-            alpha.to_css(dest)?;
+            if legacy {
+                write_legacy_number(alpha, OPAQUE, OPAQUE, dest)?;
+            } else {
+                alpha.to_css(dest)?;
+            }
         }
 
         dest.write_str(")")
