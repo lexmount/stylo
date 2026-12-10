@@ -41,6 +41,8 @@ bitflags! {
         const NORMALIZE_WEIGHTS = 1 << 0;
         /// The result should always be converted to the modern color syntax.
         const RESULT_IN_MODERN_SYNTAX = 1 << 1;
+        /// Apply the Lab-family bounds to animation operands and results.
+        const CLAMP_LAB_COMPONENTS = 1 << 2;
     }
 }
 
