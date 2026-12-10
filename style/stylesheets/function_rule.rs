@@ -4,6 +4,7 @@
 
 //! Custom function definitions and their descriptors.
 
+use crate::Atom;
 use crate::custom_properties::{VariableValue, parse_name};
 use crate::derives::*;
 use crate::media_queries::MediaList;
@@ -50,11 +51,14 @@ impl FunctionRule {
     ) -> Arc<Locked<CssRules>> {
         let mut parser = FunctionBodyParser {
             context,
-            lock,
+            lock: Some(lock),
             return_type,
         };
         let mut rules = Vec::new();
-        let mut declarations = FunctionDeclarations::default();
+        let mut declarations = FunctionDeclarations {
+            descriptors: Vec::new(),
+            return_type: return_type.clone(),
+        };
         for item in RuleBodyParser::new(input, &mut parser).flatten() {
             match item {
                 FunctionBodyItem::Descriptor(name, value) => declarations.set(name, value),
@@ -66,6 +70,24 @@ impl FunctionRule {
         }
         declarations.flush(&mut rules, lock);
         CssRules::new(rules, lock)
+    }
+
+    /// Parse one conditional group for insertion into a function body.
+    pub fn parse_conditional_rule(
+        context: &mut ParserContext,
+        lock: &SharedRwLock,
+        return_type: &Descriptor,
+        input: &mut Parser,
+    ) -> Result<CssRule, ParseError> {
+        let mut parser = FunctionBodyParser {
+            context,
+            lock: Some(lock),
+            return_type,
+        };
+        match cssparser::parse_one_rule(input, &mut parser)? {
+            FunctionBodyItem::Rule(rule) => Ok(rule),
+            FunctionBodyItem::Descriptor(..) => unreachable!(),
+        }
     }
 }
 
@@ -89,6 +111,9 @@ impl ToCssWithGuard for FunctionRule {
         self.signature.to_css(&mut CssWriter::new(dest))?;
         dest.write_str(" {")?;
         for rule in &self.rules.read_with(guard).0 {
+            if rule.is_empty_declarations_rule(guard) {
+                continue;
+            }
             dest.write_char(' ')?;
             rule.to_css(guard, dest)?;
         }
@@ -324,11 +349,31 @@ pub enum FunctionDescriptorName {
     Variable(DashedIdent),
 }
 
+impl FunctionDescriptorName {
+    fn parse(name: &str) -> Result<Self, ParseError> {
+        if name.eq_ignore_ascii_case("result") {
+            return Ok(Self::Result);
+        }
+        parse_name(name).map_err(|_| ParseError::custom(StyleParseErrorKind::UnexpectedIdent))?;
+        Ok(Self::Variable(DashedIdent(Atom::from(name))))
+    }
+
+    /// The unescaped CSSOM name of this descriptor.
+    pub fn name(&self) -> String {
+        match self {
+            Self::Result => String::from("result"),
+            Self::Variable(name) => name.0.to_string(),
+        }
+    }
+}
+
 /// A contiguous block of descriptors in an `@function` body.
 #[derive(Clone, Debug, Default, ToShmem)]
 pub struct FunctionDeclarations {
     /// The surviving declarations, in CSSOM declaration order.
     pub descriptors: Vec<(FunctionDescriptorName, Arc<VariableValue>)>,
+    /// The grammar for `result`, retained even if the group is detached.
+    pub return_type: Descriptor,
 }
 
 impl FunctionDeclarations {
@@ -342,10 +387,63 @@ impl FunctionDeclarations {
 
     fn flush(&mut self, rules: &mut Vec<CssRule>, lock: &SharedRwLock) {
         if !self.descriptors.is_empty() {
-            rules.push(CssRule::FunctionDeclarations(Arc::new(
-                lock.wrap(std::mem::take(self)),
-            )));
+            let block = Self {
+                descriptors: std::mem::take(&mut self.descriptors),
+                return_type: self.return_type.clone(),
+            };
+            rules.push(CssRule::FunctionDeclarations(Arc::new(lock.wrap(block))));
         }
+    }
+
+    /// Parse a descriptor block, ignoring rules and invalid declarations.
+    pub fn parse_descriptors(
+        context: &mut ParserContext,
+        return_type: &Descriptor,
+        input: &mut Parser,
+    ) -> Self {
+        let mut parser = FunctionBodyParser {
+            context,
+            lock: None,
+            return_type,
+        };
+        let mut declarations = Self {
+            descriptors: Vec::new(),
+            return_type: return_type.clone(),
+        };
+        for item in RuleBodyParser::new(input, &mut parser).flatten() {
+            let FunctionBodyItem::Descriptor(name, value) = item else {
+                unreachable!()
+            };
+            declarations.set(name, value);
+        }
+        declarations
+    }
+
+    /// Set a single descriptor after validating its complete value.
+    pub fn set_descriptor(
+        &mut self,
+        context: &ParserContext,
+        name: &str,
+        input: &mut Parser,
+    ) -> Result<(), ParseError> {
+        let (name, value) = parse_descriptor(context, &self.return_type, name, input)?;
+        self.set(name, value);
+        Ok(())
+    }
+
+    /// Remove one descriptor, returning its previous value.
+    pub fn remove_descriptor(&mut self, name: &str) -> Option<Arc<VariableValue>> {
+        let name = FunctionDescriptorName::parse(name).ok()?;
+        let index = self.descriptors.iter().position(|(key, _)| *key == name)?;
+        Some(self.descriptors.remove(index).1)
+    }
+
+    /// Read a descriptor's specified value.
+    pub fn descriptor_value(&self, name: &str) -> Option<&str> {
+        let name = FunctionDescriptorName::parse(name).ok()?;
+        self.descriptors
+            .iter()
+            .find_map(|(key, value)| (*key == name).then(|| value.css_text()))
     }
 }
 
@@ -380,8 +478,24 @@ enum FunctionCondition {
 
 struct FunctionBodyParser<'a, 'context> {
     context: &'a mut ParserContext<'context>,
-    lock: &'a SharedRwLock,
+    lock: Option<&'a SharedRwLock>,
     return_type: &'a Descriptor,
+}
+
+fn parse_descriptor(
+    context: &ParserContext,
+    return_type: &Descriptor,
+    name: &str,
+    input: &mut Parser,
+) -> Result<(FunctionDescriptorName, Arc<VariableValue>), ParseError> {
+    let name = FunctionDescriptorName::parse(name)?;
+    let value = parse_value(context, input)?;
+    if name == FunctionDescriptorName::Result
+        && !value_matches_function_syntax(context, return_type, &value)
+    {
+        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+    }
+    Ok((name, Arc::new(value)))
 }
 
 impl<'i> DeclarationParser<'i> for FunctionBodyParser<'_, '_> {
@@ -394,18 +508,8 @@ impl<'i> DeclarationParser<'i> for FunctionBodyParser<'_, '_> {
         input: &mut Parser<'i>,
         _: &ParserState,
     ) -> Result<Self::Declaration, ParseError> {
-        let name = if name.eq_ignore_ascii_case("result") {
-            FunctionDescriptorName::Result
-        } else {
-            FunctionDescriptorName::Variable(parse_function_variable_name(&name)?)
-        };
-        let value = parse_value(self.context, input)?;
-        if name == FunctionDescriptorName::Result
-            && !value_matches_function_syntax(self.context, self.return_type, &value)
-        {
-            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-        }
-        Ok(FunctionBodyItem::Descriptor(name, Arc::new(value)))
+        let (name, value) = parse_descriptor(self.context, self.return_type, &name, input)?;
+        Ok(FunctionBodyItem::Descriptor(name, value))
     }
 }
 
@@ -419,6 +523,11 @@ impl<'i> AtRuleParser<'i> for FunctionBodyParser<'_, '_> {
         name: CowRcStr<'i>,
         input: &mut Parser<'i>,
     ) -> Result<Self::Prelude, ParseError> {
+        if self.lock.is_none() {
+            return Err(ParseError::from_basic_kind(
+                BasicParseErrorKind::AtRuleInvalid,
+            ));
+        }
         Ok(match_ignore_ascii_case! { &name,
             "media" => FunctionCondition::Media(MediaList::parse(self.context, input)),
             "supports" => FunctionCondition::Supports(SupportsCondition::parse(input)?),
@@ -438,11 +547,14 @@ impl<'i> AtRuleParser<'i> for FunctionBodyParser<'_, '_> {
         start: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<Self::AtRule, ParseError> {
+        let lock = self
+            .lock
+            .expect("conditional rule parsed with a stylesheet lock");
         let source_location = start.source_location();
-        let rules = FunctionRule::parse_body(self.context, self.lock, self.return_type, input);
+        let rules = FunctionRule::parse_body(self.context, lock, self.return_type, input);
         let rule = match condition {
             FunctionCondition::Media(media) => CssRule::Media(Arc::new(MediaRule {
-                media_queries: Arc::new(self.lock.wrap(media)),
+                media_queries: Arc::new(lock.wrap(media)),
                 rules,
                 source_location,
             })),
