@@ -2835,6 +2835,7 @@ fn substitute_all(
                     // The first argument is evaluated before looking up the name.
                     // Its dependencies belong to the current node, so they can cycle
                     // back through the referenced value.
+                    let mut argument_references = ReferenceFlags::empty();
                     if visit_value_references(
                         var,
                         &argument.references,
@@ -2845,10 +2846,30 @@ fn substitute_all(
                         lowlink,
                         self_ref,
                         attribute_tracker,
-                        non_custom_references,
+                        &mut argument_references,
                         in_cycle,
                     ) {
                         in_cycle = true;
+                        break 'primary false;
+                    }
+                    *non_custom_references |= argument_references;
+                    if next.substitution_kind == SubstitutionFunctionKind::Ident {
+                        // ident() evaluates math during substitution, including in otherwise
+                        // untyped properties whose font-relative units would remain tokens.
+                        argument_references.for_each_non_custom(
+                            context.computed_context.is_root_element(),
+                            |reference| {
+                                in_cycle |= visit_link(
+                                    VarType::NonCustom(reference),
+                                    index,
+                                    references_from_non_custom_properties,
+                                    context,
+                                    lowlink,
+                                    self_ref,
+                                    attribute_tracker,
+                                );
+                            },
+                        );
                         break 'primary false;
                     }
                 }
@@ -2936,6 +2957,7 @@ fn substitute_all(
                     SubstitutionFunctionKind::Attr => context.map().get_attr(&resolved_name),
                     SubstitutionFunctionKind::Env
                     | SubstitutionFunctionKind::Inherit
+                    | SubstitutionFunctionKind::Ident
                     | SubstitutionFunctionKind::Function => {
                         unreachable!("Handled above")
                     },

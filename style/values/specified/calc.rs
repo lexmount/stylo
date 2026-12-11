@@ -1535,32 +1535,8 @@ impl CalcNode {
 
     /// Resolves a number expression against computed length context.
     pub fn to_number_with_context(&self, context: &computed::Context) -> Result<CSSFloat, ()> {
-        use crate::values::computed::calc::ComputedLeaf;
-
-        let mut unsupported = false;
-        let node = self.map_leaves(|leaf| match leaf {
-            Leaf::Number(number) => ComputedLeaf::Number(number.value()),
-            Leaf::Percentage(percentage) => {
-                ComputedLeaf::Percentage(crate::values::computed::calc::CalcPercentageLeaf::new(
-                    percentage.get(),
-                    percentage.hint,
-                ))
-            },
-            Leaf::Length(length) => ComputedLeaf::Length(length.to_computed_value(context)),
-            Leaf::Angle(..)
-            | Leaf::Time(..)
-            | Leaf::Resolution(..)
-            | Leaf::ColorComponent(..)
-            | Leaf::TreeCountingFunction(..) => {
-                unsupported = true;
-                ComputedLeaf::Number(0.0)
-            },
-        });
-        if unsupported {
-            return Err(());
-        }
-        match node.resolve()? {
-            ComputedLeaf::Number(number) => Ok(number),
+        match self.to_computed_value(Some(context), None).resolve()? {
+            Leaf::Number(number) => Ok(number.value()),
             _ => Err(()),
         }
     }

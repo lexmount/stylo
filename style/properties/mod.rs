@@ -849,7 +849,14 @@ impl ShorthandId {
 }
 
 /// The arbitrary substitution functions we support.
-pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &["var", "env", "attr", "inherit"];
+pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &[
+    "var",
+    "env",
+    "attr",
+    "inherit",
+    #[cfg(feature = "moli")]
+    "ident",
+];
 
 fn parse_non_custom_property_declaration_value_into(
     declarations: &mut SourcePropertyDeclaration,
