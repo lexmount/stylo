@@ -3070,12 +3070,6 @@ fn substitute_all(
                 query.matches_features(&mut |feature| {
                     let mut inputs = condition_refs;
                     let resolved = feature.for_each_inline_property(|name| {
-                        if let Some(index) = context.index_map.var.get(name)
-                            && context.var_info[*index].var.is_some()
-                        {
-                            // A style test of a property already being computed is false.
-                            return false;
-                        }
                         in_cycle |= visit_link(
                             VarType::Custom(name.clone()),
                             index,
