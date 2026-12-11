@@ -26,6 +26,7 @@ use crate::font_metrics::{FontMetrics, FontMetricsOrientation};
 use crate::properties;
 use crate::properties::{ComputedValues, StyleBuilder};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
+use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
 use crate::rule_cache::RuleCacheConditions;
 use crate::rule_tree::{CascadeLevel, RuleCascadeFlags};
 use crate::selector_map::PrecomputedHashMap;
@@ -196,6 +197,13 @@ pub(crate) struct FunctionScope<'a> {
     pub(crate) registrations: &'a PrecomputedHashMap<Name, PropertyDescriptors>,
     pub(crate) initial_values: Option<&'a ComputedCustomProperties>,
     pub(crate) resolve: &'a ResolveCustomFunction<'a>,
+}
+
+impl FunctionScope<'_> {
+    pub(crate) fn initial_value(&self, name: &Name) -> Option<&ComputedRegisteredValue> {
+        self.initial_values
+            .and_then(|values| values.get_for_cssom(name))
+    }
 }
 
 /// A `Context` is all the data a specified value could ever need to compute
