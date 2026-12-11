@@ -19,6 +19,7 @@ use crate::context::{QuirksMode, TreeCountingCaches};
 use crate::custom_properties::{ComputedCustomProperties, Name, VariableValue};
 use crate::derives::*;
 use crate::device::Device;
+use crate::dom::AttributeTracker;
 use crate::dom::DummyElementContext;
 use crate::dom::ElementContext;
 use crate::font_metrics::{FontMetrics, FontMetricsOrientation};
@@ -192,6 +193,16 @@ pub(crate) type ResolveCustomFunction<'a> = dyn Fn(
     ) -> Result<(String, bool), ()>
     + 'a;
 
+pub(crate) type ResolveStyleFunction<'a> = dyn Fn(
+        &Context<'_>,
+        &Atom,
+        &VariableValue,
+        Option<&FxHashMap<Prefix, Namespace>>,
+        &ComputedCustomProperties,
+        &mut AttributeTracker<'_>,
+    ) -> Result<(String, bool), ()>
+    + 'a;
+
 pub(crate) struct FunctionScope<'a> {
     pub(crate) parent_variables: &'a ComputedCustomProperties,
     pub(crate) registrations: &'a PrecomputedHashMap<Name, PropertyDescriptors>,
@@ -216,6 +227,9 @@ pub struct Context<'a> {
 
     /// The variables and local registrations of a custom function invocation.
     pub(crate) function_scope: Option<FunctionScope<'a>>,
+
+    /// Resolve a custom function at the scope of a cascading declaration.
+    pub(crate) resolve_style_function: Option<&'a ResolveStyleFunction<'a>>,
 
     /// A cached computed system font value, for use by gecko.
     ///
@@ -315,6 +329,7 @@ impl<'a> Context<'a> {
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, None, None, None),
             function_scope: None,
+            resolve_style_function: None,
             cached_system_font: None,
             in_media_query: true,
             in_container_query: false,
@@ -358,6 +373,7 @@ impl<'a> Context<'a> {
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, stylist, style, None),
             function_scope: None,
+            resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: true,
@@ -395,6 +411,7 @@ impl<'a> Context<'a> {
         Self {
             builder,
             function_scope: None,
+            resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: false,
@@ -423,6 +440,7 @@ impl<'a> Context<'a> {
         Self {
             builder,
             function_scope: None,
+            resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: false,
@@ -448,6 +466,7 @@ impl<'a> Context<'a> {
         Self {
             builder: StyleBuilder::new(stylist.device(), Some(stylist), None, None, None, false),
             function_scope: None,
+            resolve_style_function: None,
             cached_system_font: None,
             // Because font-relative values are disallowed in @property initial values, we do not
             // need to keep track of whether we're in a media query, whether we're in a container
