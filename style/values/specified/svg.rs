@@ -6,14 +6,15 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
+use crate::typed_om::{KeywordValue, ToTyped, TypedValue};
+use crate::values::CustomIdent;
 use crate::values::generics::svg as generic;
-use crate::values::specified::color::Color;
-use crate::values::specified::url::SpecifiedUrl;
 use crate::values::specified::AllowQuirks;
 use crate::values::specified::LengthPercentage;
 use crate::values::specified::SVGPathData;
+use crate::values::specified::color::Color;
+use crate::values::specified::url::SpecifiedUrl;
 use crate::values::specified::{NonNegativeLengthPercentage, Opacity};
-use crate::values::CustomIdent;
 use cssparser::{Parser, Token};
 use std::fmt::{self, Write};
 use style_traits::{CommaWithSpace, CssWriter, ParseError, Separator};
@@ -107,8 +108,10 @@ pub const PAINT_ORDER_SHIFT: u8 = 2;
 /// Mask with above bits set
 pub const PAINT_ORDER_MASK: u8 = 0b11;
 
-/// The specified value is tree `PaintOrder` values packed into the
-/// bitfields below, as a six-bit field, of 3 two-bit pairs
+const PAINT_ORDER_SPECIFIED_COUNT_SHIFT: u8 = PAINT_ORDER_COUNT * PAINT_ORDER_SHIFT;
+
+/// Three `PaintOrder` values are packed into the low six bits.
+/// The high two bits record how many components were explicitly specified.
 ///
 /// Each pair can be set to FILL, STROKE, or MARKERS
 /// Lowest significant bit pairs are highest priority.
@@ -131,18 +134,6 @@ pub const PAINT_ORDER_MASK: u8 = 0b11;
 #[repr(transparent)]
 pub struct SVGPaintOrder(pub u8);
 
-impl crate::typed_om::ToTyped for SVGPaintOrder {
-    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
-        if *self != Self::normal() {
-            return Err(());
-        }
-        dest.push(crate::typed_om::TypedValue::Keyword(
-            crate::typed_om::KeywordValue("normal".into()),
-        ));
-        Ok(())
-    }
-}
-
 impl SVGPaintOrder {
     /// Get default `paint-order` with `0`
     pub fn normal() -> Self {
@@ -158,6 +149,42 @@ impl SVGPaintOrder {
             3 => PaintOrder::Markers,
             _ => unreachable!("this cannot happen"),
         }
+    }
+
+    fn specified_component_count(&self) -> u8 {
+        self.0 >> PAINT_ORDER_SPECIFIED_COUNT_SHIFT
+    }
+
+    /// Serialize every specified component for round-tripping an opaque Typed OM value.
+    pub fn specified_components_to_css_string(&self) -> String {
+        let count = self.specified_component_count();
+        if count == 0 {
+            return self.to_css_string();
+        }
+        let mut css = String::new();
+        self.write_components(count, &mut CssWriter::new(&mut css))
+            .unwrap();
+        css
+    }
+
+    fn write_components<W: Write>(&self, count: u8, dest: &mut CssWriter<W>) -> fmt::Result {
+        for pos in 0..count {
+            if pos != 0 {
+                dest.write_char(' ')?;
+            }
+            self.order_at(pos).to_css(dest)?;
+        }
+        Ok(())
+    }
+}
+
+impl ToTyped for SVGPaintOrder {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
+        if self.0 != 0 && self.specified_component_count() != 1 {
+            return Err(());
+        }
+        dest.push(TypedValue::Keyword(KeywordValue(self.to_css_string())));
+        Ok(())
     }
 }
 
@@ -214,7 +241,9 @@ impl Parse for SVGPaintOrder {
             }
         }
 
-        Ok(SVGPaintOrder(value))
+        Ok(SVGPaintOrder(
+            value | (pos << PAINT_ORDER_SPECIFIED_COUNT_SHIFT),
+        ))
     }
 }
 
@@ -237,13 +266,7 @@ impl ToCss for SVGPaintOrder {
             }
         }
 
-        for pos in 0..last_pos_to_serialize + 1 {
-            if pos != 0 {
-                dest.write_char(' ')?
-            }
-            self.order_at(pos).to_css(dest)?;
-        }
-        Ok(())
+        self.write_components(last_pos_to_serialize + 1, dest)
     }
 }
 
