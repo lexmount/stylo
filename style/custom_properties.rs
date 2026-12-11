@@ -2207,10 +2207,7 @@ fn substitute_and_apply(
             if let Some(ref scope) = context.function_scope {
                 let value =
                     match kw {
-                        CSSWideKeyword::Initial => scope
-                            .initial_values
-                            .and_then(|values| values.get_for_cssom(name))
-                            .cloned(),
+                        CSSWideKeyword::Initial => scope.initial_value(name).cloned(),
                         CSSWideKeyword::Inherit => scope
                             .parent_variables
                             .get_for_cssom(name)
