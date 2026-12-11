@@ -1031,8 +1031,13 @@ fn compute_cascaded_custom_function<E: TElement>(
                 },
                 CssRule::Container(rule) => {
                     let mut flags = ComputedValueFlags::empty();
+                    let originating_element_style = caller
+                        .builder
+                        .is_pseudo_element()
+                        .then_some(caller.builder.inherited_style);
                     let matches = rule.conditions.0.iter().any(|condition| {
-                        condition.matches(stylist, element, None, &mut flags) == KleeneValue::True
+                        condition.matches(stylist, element, originating_element_style, &mut flags)
+                            == KleeneValue::True
                     });
                     caller.builder.add_flags(flags);
                     if !matches {
