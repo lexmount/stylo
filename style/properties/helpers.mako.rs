@@ -689,6 +689,37 @@ pub mod ${property.ident} {
 
         /// Try to serialize a given shorthand to a string.
         pub fn to_css(declarations: &[&PropertyDeclaration], dest: &mut style_traits::CssStringWriter) -> fmt::Result {
+            % if shorthand.ident == "font_variant":
+            #[cfg(feature = "moli")]
+            if declarations.iter().any(|d| matches!(d, PropertyDeclaration::SystemFont(_))) {
+                use crate::properties::LonghandId;
+                % for sub_property in shorthand.sub_properties:
+                let initial_${sub_property.ident} = PropertyDeclaration::${sub_property.camel_case}(
+                    % if sub_property.boxed:
+                    Box::new(longhands::${sub_property.ident}::get_initial_specified_value())
+                    % else:
+                    longhands::${sub_property.ident}::get_initial_specified_value()
+                    % endif
+                );
+                % endfor
+                let declarations = declarations.iter().map(|&declaration| {
+                    if let PropertyDeclaration::SystemFont(value) = declaration {
+                        match value.id {
+                            % for sub_property in shorthand.sub_properties:
+                            LonghandId::${sub_property.camel_case} => &initial_${sub_property.ident},
+                            % endfor
+                            _ => declaration,
+                        }
+                    } else {
+                        declaration
+                    }
+                });
+                if let Ok(longhands) = LonghandsToSerialize::from_iter(declarations) {
+                    return longhands.to_css(&mut CssWriter::new(dest));
+                }
+                return Ok(());
+            }
+            % endif
             match LonghandsToSerialize::from_iter(declarations.iter().cloned()) {
                 Ok(longhands) => longhands.to_css(&mut CssWriter::new(dest)),
                 Err(_) => Ok(())
