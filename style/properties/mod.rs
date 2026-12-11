@@ -792,18 +792,12 @@ impl ShorthandId {
         }
 
         #[cfg(feature = "moli")]
-        if let PropertyDeclaration::SystemFont(first) = first_declaration {
-            if self == ShorthandId::Font
-                && rest().all(|d| matches!(d, PropertyDeclaration::SystemFont(value) if value.font == first.font))
-            {
-                return Some(AppendableValue::SystemFont(first.font));
-            }
-            if self == ShorthandId::FontVariant
-                && rest().all(|d| matches!(d, PropertyDeclaration::SystemFont(_)))
-            {
-                return Some(AppendableValue::Css("normal"));
-            }
-            return None;
+        if self == ShorthandId::Font
+            && let PropertyDeclaration::SystemFont(first) = first_declaration
+        {
+            return rest()
+                .all(|d| matches!(d, PropertyDeclaration::SystemFont(value) if value.font == first.font))
+                .then_some(AppendableValue::SystemFont(first.font));
         }
 
         // Check whether they are all the same CSS-wide keyword.
@@ -819,11 +813,18 @@ impl ShorthandId {
             return None;
         }
 
-        // Check whether all declarations can be serialized as part of shorthand.
-        if declarations
-            .iter()
-            .all(|d| d.may_serialize_as_part_of_shorthand())
-        {
+        // A system font resets the font-variant longhands without specifying a
+        // font-variant value. Expose a shorthand only once a longhand is set
+        // explicitly, using the initial values for the remaining resets.
+        let allow_font_variant_resets = cfg!(feature = "moli")
+            && self == ShorthandId::FontVariant
+            && declarations
+                .iter()
+                .any(|d| !matches!(d, PropertyDeclaration::SystemFont(_)));
+        if declarations.iter().all(|d| {
+            d.may_serialize_as_part_of_shorthand()
+                || (allow_font_variant_resets && matches!(d, PropertyDeclaration::SystemFont(_)))
+        }) {
             return Some(AppendableValue::DeclarationsForShorthand(
                 self,
                 declarations,
