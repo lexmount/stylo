@@ -9,7 +9,7 @@ use crate::color::AbsoluteColor;
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::TreeCountingCaches;
 use crate::custom_properties::{
-    ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
+    self, ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
     ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
     compute_function_argument, compute_value, get_attr_value_for_cycle_resolution,
     handle_invalid_at_computed_value_time, inherited_custom_property_value, parse_name,
@@ -27,6 +27,7 @@ use crate::properties::{
 use crate::properties::{CustomDeclaration, CustomDeclarationValue, UnparsedValue};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
 use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
+use crate::queries::condition::IfTest;
 use crate::rule_cache::{RuleCache, RuleCacheConditions};
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags, StrongRuleNode};
 use crate::selector_map::{PrecomputedHashMap, PrecomputedHashSet};
@@ -48,6 +49,7 @@ use crate::values::{Parser, computed, specified};
 use crate::{Atom, Namespace, Prefix};
 use cssparser::Delimiter;
 use rustc_hash::FxHashMap;
+use selectors::kleene_value::KleeneValue;
 use selectors::matching::ElementSelectorFlags;
 use servo_arc::Arc;
 use smallvec::SmallVec;
@@ -2577,6 +2579,12 @@ impl<'a> Cascade<'a> {
                     refs_stack.push(&argument.references);
                     continue;
                 }
+                if let custom_properties::SubstitutionFunctionName::Conditional(function) =
+                    &next.name
+                {
+                    refs_stack.extend(function.arguments().map(|arg| &arg.value.references));
+                    continue;
+                }
                 let Some(name) = next.name.as_static_name() else {
                     continue;
                 };
@@ -2831,6 +2839,24 @@ fn substitute_all(
                 continue;
             };
             let needs_fallback = 'primary: {
+                if let custom_properties::SubstitutionFunctionName::Conditional(function) =
+                    &next.name
+                {
+                    if !in_cycle {
+                        in_cycle = visit_conditional_references(
+                            function,
+                            var,
+                            index,
+                            references_from_non_custom_properties,
+                            context,
+                            lowlink,
+                            self_ref,
+                            attribute_tracker,
+                            non_custom_references,
+                        );
+                    }
+                    break 'primary false;
+                }
                 if let Some(argument) = next.argument_value() {
                     // The first argument is evaluated before looking up the name.
                     // Its dependencies belong to the current node, so they can cycle
@@ -2958,6 +2984,7 @@ fn substitute_all(
                     SubstitutionFunctionKind::Env
                     | SubstitutionFunctionKind::Inherit
                     | SubstitutionFunctionKind::Ident
+                    | SubstitutionFunctionKind::If
                     | SubstitutionFunctionKind::Function => {
                         unreachable!("Handled above")
                     },
@@ -2992,6 +3019,133 @@ fn substitute_all(
             }
         }
         in_cycle
+    }
+
+    fn visit_conditional_references<'a, 'b, 'c, 'd>(
+        function: &custom_properties::conditional::IfFunction,
+        var: &VarType,
+        index: usize,
+        non_custom_references: &NonCustomReferenceMap<Vec<Arc<UnparsedValue>>>,
+        context: &mut Context<'a, 'b, 'c, 'd>,
+        lowlink: &mut usize,
+        self_ref: &mut bool,
+        attribute_tracker: &mut AttributeTracker,
+        value_non_custom_refs: &mut ReferenceFlags,
+    ) -> bool {
+        for branch in function.branches.iter() {
+            let mut condition_refs = ReferenceFlags::empty();
+            if visit_value_references(
+                var,
+                &branch.condition.value.references,
+                &branch.condition.value.url_data,
+                index,
+                non_custom_references,
+                context,
+                lowlink,
+                self_ref,
+                attribute_tracker,
+                &mut condition_refs,
+                false,
+            ) {
+                return true;
+            }
+            let (condition, _) = function.resolve_condition(
+                branch,
+                context.map(),
+                context.stylist,
+                context.computed_context,
+                attribute_tracker,
+                &mut SmallVec::new(),
+            );
+            let Some(condition) = condition else { continue };
+            let mut in_cycle = false;
+            let matches = condition.matches(&mut |test| {
+                let IfTest::Style(query) = test else {
+                    return function.evaluate_device_test(
+                        test,
+                        &branch.condition.value.url_data,
+                        context.computed_context,
+                    );
+                };
+                query.matches_features(&mut |feature| {
+                    let mut inputs = condition_refs;
+                    let resolved = feature.for_each_inline_property(|name| {
+                        if let Some(index) = context.index_map.var.get(name)
+                            && context.var_info[*index].var.is_some()
+                        {
+                            // A style test of a property already being computed is false.
+                            return false;
+                        }
+                        in_cycle |= visit_link(
+                            VarType::Custom(name.clone()),
+                            index,
+                            non_custom_references,
+                            context,
+                            lowlink,
+                            self_ref,
+                            attribute_tracker,
+                        );
+                        let registration = context
+                            .computed_context
+                            .custom_property_registration(context.stylist, name);
+                        if let Some(value) = context
+                            .map()
+                            .get_var(registration, name)
+                            .and_then(|v| v.as_universal())
+                        {
+                            inputs |= value.references.flags;
+                        }
+                        !in_cycle
+                    });
+                    if !resolved {
+                        return KleeneValue::False;
+                    }
+                    if feature.computes_inline_values(context.computed_context, context.stylist) {
+                        inputs.for_each_non_custom(
+                            context.computed_context.is_root_element(),
+                            |r| {
+                                in_cycle |= visit_link(
+                                    VarType::NonCustom(r),
+                                    index,
+                                    non_custom_references,
+                                    context,
+                                    lowlink,
+                                    self_ref,
+                                    attribute_tracker,
+                                );
+                            },
+                        );
+                    }
+                    feature.matches_inline(
+                        context.computed_context,
+                        context.map(),
+                        context.stylist,
+                        attribute_tracker,
+                        &mut false,
+                    )
+                })
+            });
+            if in_cycle {
+                return true;
+            }
+            if matches == KleeneValue::True {
+                let result = &branch.result.value;
+                return visit_value_references(
+                    var,
+                    &result.references,
+                    &result.url_data,
+                    index,
+                    non_custom_references,
+                    context,
+                    lowlink,
+                    self_ref,
+                    attribute_tracker,
+                    value_non_custom_refs,
+                    false,
+                );
+            }
+        }
+        false
     }
 
     /// Traverse a single dependency `var` of the variable at order index `index`, updating its
