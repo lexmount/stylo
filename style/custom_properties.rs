@@ -300,6 +300,20 @@ fn custom_property_name_from_ident(ident: &str) -> Option<Name> {
     parse_name(ident).ok().map(Atom::from)
 }
 
+fn ident_function_parser_context(url_data: &UrlExtraData) -> ParserContext<'_> {
+    ParserContext::new(
+        Origin::Author,
+        url_data,
+        Some(CssRuleType::Style),
+        ParsingMode::DEFAULT,
+        QuirksMode::NoQuirks,
+        Default::default(),
+        None,
+        None,
+        Default::default(),
+    )
+}
+
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
 pub(crate) enum SubstitutionFunctionName {
     Static(Name),
@@ -315,6 +329,8 @@ pub(crate) enum SubstitutionFunctionName {
 pub(crate) struct UnparsedSubstitutionArgument {
     value: VariableValue,
     namespaces: Option<ThinVec<(Prefix, Namespace)>>,
+    // The start of the argument inside the function's original, serialized text.
+    offset: usize,
 }
 
 impl SubstitutionFunctionName {
@@ -332,17 +348,7 @@ impl SubstitutionFunctionName {
         }
 
         input.expect_function_matching("ident")?;
-        let context = ParserContext::new(
-            Origin::Author,
-            url_data,
-            Some(CssRuleType::Style),
-            ParsingMode::DEFAULT,
-            QuirksMode::NoQuirks,
-            Default::default(),
-            None,
-            None,
-            Default::default(),
-        );
+        let context = ident_function_parser_context(url_data);
         Ok(Self::DynamicIdent(SpecifiedIdentFunction::parse(
             &context, input,
         )?))
@@ -374,7 +380,13 @@ impl SubstitutionFunctionName {
         match *self {
             Self::Static(ref name) => Ok(format!("--{}", name)),
             Self::DynamicIdent(ref function) => Ok(function.to_css_string()),
-            Self::Unparsed(_) | Self::Function(..) | Self::Invalid => Err(()),
+            Self::Unparsed(ref argument) => Parser::new(&argument.value.css)
+                .parse_entirely(|input| {
+                    Self::parse_custom_property(input, &argument.value.url_data)
+                })
+                .map_err(|_| ())?
+                .to_css_string_for_reification(),
+            Self::Function(..) | Self::Invalid => Err(()),
         }
     }
 
@@ -458,68 +470,65 @@ impl ToTyped for SpecifiedValue {
 }
 
 fn reify_variable_value(value: &VariableValue) -> Result<UnparsedValue, ()> {
-    let mut reference_index = 0;
-    reify_variable_value_range(
-        &value.css,
-        &value.references.refs,
-        &mut reference_index,
-        0,
-        value.css.len(),
-    )
+    reify_variable_value_range(&value.css, &value.references, 0, 0, value.css.len())
 }
 
-/// Reify a slice of the CSS string into UnparsedSegment entries.
-///
-/// References are stored in source order, with outer substitution functions
-/// inserted before references in their fallback. The shared `reference_index`
-/// relies on this ordering to recurse into fallbacks without reprocessing
-/// nested referecences.
 fn reify_variable_value_range(
     css: &str,
-    references: &[SubstitutionFunctionReference],
-    reference_index: &mut usize,
+    references: &References,
+    offset: usize,
     start: usize,
     end: usize,
 ) -> Result<UnparsedValue, ()> {
-    debug_assert!(start <= end);
-    debug_assert!(end <= css.len());
-
     let mut values = ThinVec::new();
     let mut cur_pos = start;
+    reify_variable_references(css, references, offset, &mut cur_pos, &mut values)?;
+    if cur_pos < end {
+        values.push(UnparsedSegment::String(CssString::from(&css[cur_pos..end])));
+    }
+    Ok(values)
+}
 
-    while *reference_index < references.len() {
-        let reference = &references[*reference_index];
-
-        if reference.start >= end {
-            break;
+fn reify_variable_references(
+    css: &str,
+    references: &References,
+    offset: usize,
+    cur_pos: &mut usize,
+    values: &mut UnparsedValue,
+) -> Result<(), ()> {
+    for reference in &references.refs {
+        let start = offset + reference.start;
+        if reference.substitution_kind == SubstitutionFunctionKind::Ident {
+            // Typed OM keeps ident() as text while reifying var() calls in its argument.
+            let SubstitutionFunctionName::Unparsed(argument) = &reference.name else {
+                unreachable!("ident() always retains its argument");
+            };
+            reify_variable_references(
+                css,
+                &argument.value.references,
+                start + argument.offset,
+                cur_pos,
+                values,
+            )?;
+            continue;
         }
-
-        debug_assert!(reference.start >= cur_pos);
-        debug_assert!(reference.start <= reference.end);
-        debug_assert!(reference.end <= css.len());
-
-        if cur_pos < reference.start {
-            values.push(UnparsedSegment::String(CssString::from(
-                &css[cur_pos..reference.start],
-            )));
-        }
-
-        *reference_index += 1;
-
         if reference.substitution_kind != SubstitutionFunctionKind::Var {
             return Err(());
         }
+        if *cur_pos < start {
+            values.push(UnparsedSegment::String(CssString::from(
+                &css[*cur_pos..start],
+            )));
+        }
 
         let (fallback, has_fallback) = if let Some(fallback) = &reference.fallback {
-            debug_assert!(fallback.start.get() < reference.end);
-
             (
                 reify_variable_value_range(
                     css,
-                    references,
-                    reference_index,
-                    fallback.start.get(),
-                    fallback.end,
+                    &fallback.references,
+                    offset,
+                    offset + fallback.start.get(),
+                    offset + fallback.end,
                 )?,
                 true,
             )
@@ -533,14 +542,9 @@ fn reify_variable_value_range(
             has_fallback,
         }));
 
-        cur_pos = reference.end;
+        *cur_pos = offset + reference.end;
     }
-
-    if cur_pos < end {
-        values.push(UnparsedSegment::String(CssString::from(&css[cur_pos..end])));
-    }
-
-    Ok(values)
+    Ok(())
 }
 
 /// A pair of separate CustomPropertiesMaps, split between custom properties
@@ -697,8 +701,11 @@ bitflags! {
         const INHERIT = 1 << 8;
         /// At least one custom function call, which can read bindings in the caller's frame.
         const FUNCTION = 1 << 9;
+        /// At least one ident() reference.
+        const IDENT = 1 << 10;
         /// References whose values may depend on the element's attributes or custom properties.
-        const CASCADE_DEPENDENCIES = Self::ATTR.0 | Self::VAR.0 | Self::INHERIT.0 | Self::FUNCTION.0;
+        const CASCADE_DEPENDENCIES =
+            Self::ATTR.0 | Self::VAR.0 | Self::INHERIT.0 | Self::FUNCTION.0 | Self::IDENT.0;
     }
 }
 
@@ -804,7 +811,7 @@ impl<T> IndexMut<SingleNonCustomReference> for NonCustomReferenceMap<T> {
     }
 }
 
-/// Substitution function source: var, env, attr, inherit.
+/// The function that produces a substitution value.
 #[derive(Copy, Clone, Debug, MallocSizeOf, Hash, Eq, PartialEq, ToShmem)]
 pub enum SubstitutionFunctionKind {
     /// CSS variable / custom property
@@ -815,6 +822,8 @@ pub enum SubstitutionFunctionKind {
     Attr,
     /// Parent's computed value of a custom property
     Inherit,
+    /// An identifier built from strings, identifiers and integers.
+    Ident,
     /// A named function defined by `@function`.
     Function,
 }
@@ -827,6 +836,7 @@ impl SubstitutionFunctionKind {
             "env" => Ok(Self::Env),
             "attr" => Ok(Self::Attr),
             "inherit" => Ok(Self::Inherit),
+            "ident" => cfg!(feature = "moli").then_some(Self::Ident).ok_or(()),
             _ => Err(()),
         }
     }
@@ -1496,8 +1506,8 @@ fn parse_substitution_name(
             let (name, data) = parse_attr_arguments(input, namespaces)?;
             return Ok((SubstitutionFunctionName::Static(name), data));
         },
-        SubstitutionFunctionKind::Function => {
-            unreachable!("A custom function has its own argument grammar")
+        SubstitutionFunctionKind::Ident | SubstitutionFunctionKind::Function => {
+            unreachable!("The function does not take a lookup name")
         },
     };
     Ok((name, AttributeData::default()))
@@ -1528,6 +1538,7 @@ fn parse_free_form_argument<'i, T>(
 
 fn parse_substitution_first_argument(
     input: &mut Parser,
+    function_start: SourcePosition,
     kind: SubstitutionFunctionKind,
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     url_data: &UrlExtraData,
@@ -1566,7 +1577,7 @@ fn parse_substitution_first_argument(
         end_recovery.suffix.push('}');
     }
 
-    if !references.has_references() {
+    if kind != SubstitutionFunctionKind::Ident && !references.has_references() {
         let parsed = Parser::new(&css)
             .parse_entirely(|input| parse_substitution_name(input, kind, namespaces, url_data));
         return Ok(parsed.unwrap_or((SubstitutionFunctionName::Invalid, AttributeData::default())));
@@ -1593,6 +1604,7 @@ fn parse_substitution_first_argument(
         SubstitutionFunctionName::Unparsed(Box::new(UnparsedSubstitutionArgument {
             value,
             namespaces,
+            offset: start.byte_index() - function_start.byte_index(),
         })),
         AttributeData::default(),
     ))
@@ -1765,12 +1777,14 @@ fn parse_declaration_value_block(
                         input.parse_nested_block(|input| {
                             let (name, attribute_data) = parse_substitution_first_argument(
                                 input,
+                                token_start,
                                 substitution_kind,
                                 namespaces,
                                 url_data,
                                 end_recovery,
                             )?;
-                            let fallback = if input.try_parse(|input| input.expect_comma()).is_ok()
+                            let fallback = if substitution_kind != SubstitutionFunctionKind::Ident
+                                && input.try_parse(|input| input.expect_comma()).is_ok()
                             {
                                 Some(parse_substitution_fallback(
                                     input,
@@ -1803,6 +1817,7 @@ fn parse_declaration_value_block(
                         SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
                         SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
                         SubstitutionFunctionKind::Inherit => ReferenceFlags::INHERIT,
+                        SubstitutionFunctionKind::Ident => ReferenceFlags::IDENT,
                         SubstitutionFunctionKind::Function => unreachable!(),
                     };
                     if let Some(argument) = name.argument_value() {
@@ -1830,14 +1845,16 @@ fn parse_declaration_value_block(
                 } else if end_recovery.track_custom_functions && parse_name(name).is_ok() {
                     let name = Atom::from(name.as_ref());
                     let mut recovery = end_recovery.for_nested_value();
-                    let (value, inner_end) = input.parse_nested_block(|input| {
+                    let (value, offset, inner_end) = input.parse_nested_block(|input| {
+                        input.skip_whitespace();
+                        let offset = input.position().byte_index() - token_start.byte_index();
                         let value = VariableValue::parse_with_recovery(
                             input,
                             namespaces,
                             url_data,
                             &mut recovery,
                         )?;
-                        Ok((value, input.position()))
+                        Ok((value, offset, input.position()))
                     })?;
                     end_recovery.suffix.push_str(&recovery.suffix);
                     end_recovery.drop_trailing_backslash |= recovery.drop_trailing_backslash;
@@ -1851,7 +1868,11 @@ fn parse_declaration_value_block(
                     references.refs.push(SubstitutionFunctionReference {
                         name: SubstitutionFunctionName::Function(
                             name,
-                            Box::new(UnparsedSubstitutionArgument { value, namespaces }),
+                            Box::new(UnparsedSubstitutionArgument {
+                                value,
+                                namespaces,
+                                offset,
+                            }),
                         ),
                         start: token_start.byte_index() - input_start.byte_index(),
                         end: input.position().byte_index() - input_start.byte_index()
@@ -2191,6 +2212,7 @@ pub fn substitute_references_if_needed_and_apply(
         },
         SubstitutionFunctionKind::Env
         | SubstitutionFunctionKind::Inherit
+        | SubstitutionFunctionKind::Ident
         | SubstitutionFunctionKind::Function => {
             unreachable!("Only custom properties and attributes have cascade entries")
         },
@@ -2495,6 +2517,29 @@ fn substitute_one_reference<'a>(
     attribute_tracker: &mut AttributeTracker,
     seen: &mut SmallVec<[Name; 8]>,
 ) -> Result<Substitution<'a>, ()> {
+    if reference.substitution_kind == SubstitutionFunctionKind::Ident {
+        let argument = reference.argument_value().ok_or(())?;
+        let substituted = substitute_internal(
+            argument,
+            substitution_functions,
+            stylist,
+            computed_context,
+            attribute_tracker,
+            seen,
+            None,
+        )?;
+        let parse_context = ident_function_parser_context(&argument.url_data);
+        let function = Parser::new(&substituted.css)
+            .parse_entirely(|input| SpecifiedIdentFunction::parse_arguments(&parse_context, input))
+            .map_err(|_| ())?;
+        let ident = function.resolve_ident(computed_context).ok_or(())?;
+        return Ok(Substitution::new(
+            Cow::Owned(ident.to_css_string()),
+            TokenSerializationType::Ident,
+            TokenSerializationType::Ident,
+            substituted.attr_tainted,
+        ));
+    }
     if let SubstitutionFunctionName::Function(name, arguments) = &reference.name {
         let resolve = computed_context.function_scope.as_ref().ok_or(())?.resolve;
         let namespaces = arguments
@@ -2659,7 +2704,9 @@ fn substitute_one_reference<'a>(
                     },
                 )
         },
-        (SubstitutionFunctionKind::Function, _) => unreachable!(),
+        (SubstitutionFunctionKind::Ident | SubstitutionFunctionKind::Function, _) => {
+            unreachable!()
+        },
         (_, None) => None,
     };
 
