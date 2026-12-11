@@ -22,7 +22,9 @@ pub mod generated {
 }
 
 use crate::applicable_declarations::RevertKind;
-use crate::custom_properties::{self, ComputedSubstitutionFunctions, SubstitutionResult};
+use crate::custom_properties::{
+    self, ComputedSubstitutionFunctions, ReferenceFlags, SubstitutionResult,
+};
 use crate::derives::*;
 use crate::dom::AttributeTracker;
 #[cfg(feature = "gecko")]
@@ -895,17 +897,18 @@ fn parse_non_custom_property_declaration_value_into(
     input.reset(start);
     input.look_for_arbitrary_substitution_functions(ARBITRARY_SUBSTITUTION_FUNCTIONS);
 
-    let mut saw_arbitrary_substitution_functions = false;
-    let err = match parse_entirely_into(declarations, input) {
-        Ok(()) => {
-            saw_arbitrary_substitution_functions = input.seen_arbitrary_substitution_functions();
-            if !saw_arbitrary_substitution_functions {
-                return Ok(());
-            }
-            ParseError::custom(style_traits::StyleParseErrorKind::UnspecifiedError)
-        },
-        Err(e) => e,
-    };
+    let parsed = parse_entirely_into(declarations, input);
+    let mut saw_arbitrary_substitution_functions = input.seen_arbitrary_substitution_functions();
+    let may_contain_dashed_function =
+        |css: &str| cfg!(feature = "moli") && (css.contains("--") || css.contains('\\'));
+    if parsed.is_ok()
+        && !saw_arbitrary_substitution_functions
+        && !may_contain_dashed_function(input.slice_from(start.position()))
+    {
+        return Ok(());
+    }
+    let parsed_end = input.state();
+    input.look_for_arbitrary_substitution_functions(ARBITRARY_SUBSTITUTION_FUNCTIONS);
 
     // Look for var(), env() and top-level curly blocks after the error.
     let start_pos = start.position();
@@ -923,17 +926,32 @@ fn parse_non_custom_property_declaration_value_into(
         }
         at_start = false;
     }
-    saw_arbitrary_substitution_functions =
-        saw_arbitrary_substitution_functions || input.seen_arbitrary_substitution_functions();
-    if !saw_arbitrary_substitution_functions || invalid {
-        return Err(err);
+    saw_arbitrary_substitution_functions |= input.seen_arbitrary_substitution_functions();
+    let track_functions = may_contain_dashed_function(input.slice_from(start.position()));
+    if invalid && saw_arbitrary_substitution_functions {
+        return parsed.and(Err(ParseError::custom(
+            style_traits::StyleParseErrorKind::UnspecifiedError,
+        )));
+    }
+    if invalid || (!saw_arbitrary_substitution_functions && !track_functions) {
+        return parsed;
     }
     input.reset(start);
-    let value = custom_properties::VariableValue::parse(
-        input,
-        Some(&context.namespaces.prefixes),
-        context.url_data,
-    )?;
+    let namespaces = Some(&context.namespaces.prefixes);
+    let value = if track_functions {
+        custom_properties::VariableValue::parse_function_value(input, namespaces, context.url_data)
+    } else {
+        custom_properties::VariableValue::parse(input, namespaces, context.url_data)
+    };
+    if !saw_arbitrary_substitution_functions
+        && !value
+            .as_ref()
+            .is_ok_and(|value| value.references.flags.contains(ReferenceFlags::FUNCTION))
+    {
+        input.reset(&parsed_end);
+        return parsed;
+    }
+    let value = value?;
     let authored = input.slice_from(start.position()).trim_ascii_start();
     let eof_open_var = cfg!(feature = "moli")
         && authored
@@ -941,6 +959,7 @@ fn parse_non_custom_property_declaration_value_into(
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("var("))
         && !authored.contains(')')
         && value.css.strip_suffix(')') == Some(authored);
+    declarations.clear();
     parsed_custom(declarations, value, eof_open_var);
     Ok(())
 }

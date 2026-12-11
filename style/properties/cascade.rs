@@ -12,10 +12,11 @@ use crate::custom_properties::{
     self, ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
     ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
     compute_function_argument, compute_value, get_attr_value_for_cycle_resolution,
-    handle_invalid_at_computed_value_time, inherited_custom_property_value, parse_name,
-    remove_and_insert_initial_value, substitute, substitute_references_if_needed_and_apply,
+    handle_invalid_at_computed_value_time, inherited_custom_property_value,
+    parse_custom_function_argument, parse_name, remove_and_insert_initial_value, substitute,
+    substitute_references_if_needed_and_apply,
 };
-use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement};
+use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement, TShadowRoot};
 #[cfg(feature = "gecko")]
 use crate::font_metrics::FontMetricsOrientation;
 use crate::properties::{
@@ -34,12 +35,12 @@ use crate::selector_map::{PrecomputedHashMap, PrecomputedHashSet};
 use crate::selector_parser::PseudoElement;
 use crate::shared_lock::StylesheetGuards;
 use crate::style_adjuster::StyleAdjuster;
-use crate::stylesheets::UrlExtraData;
 use crate::stylesheets::container_rule::ContainerSizeQuery;
 use crate::stylesheets::function_rule::{
     FunctionDeclarations, FunctionDescriptorName, FunctionParameter,
 };
 use crate::stylesheets::layer_rule::LayerOrder;
+use crate::stylesheets::{CssRule, EffectiveRules, Origin, RulesIterator, UrlExtraData};
 use crate::stylist::Stylist;
 use crate::values::computed::ToComputedValue;
 #[cfg(feature = "gecko")]
@@ -47,7 +48,6 @@ use crate::values::specified::length::FontBaseSize;
 use crate::values::specified::position::PositionTryFallbacksTryTactic;
 use crate::values::{Parser, computed, specified};
 use crate::{Atom, Namespace, Prefix};
-use cssparser::Delimiter;
 use rustc_hash::FxHashMap;
 use selectors::kleene_value::KleeneValue;
 use selectors::matching::ElementSelectorFlags;
@@ -57,7 +57,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::cmp;
 use std::collections::hash_map::Entry;
-use style_traits::{ParseError, StyleParseErrorKind, ToCss};
+use style_traits::ToCss;
 
 /// Whether we're resolving a style with the purposes of reparenting for ::first-line.
 #[derive(Copy, Clone)]
@@ -327,6 +327,25 @@ where
         None => &DummyElementContext {},
     };
 
+    let resolve_function = |caller: &computed::Context<'_>,
+                            name: &Atom,
+                            arguments: &VariableValue,
+                            namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+                            bindings: &ComputedCustomProperties,
+                            attributes: &mut AttributeTracker<'_>| {
+        compute_cascaded_custom_function(
+            stylist,
+            originating_element.ok_or(())?,
+            guards,
+            caller,
+            name,
+            arguments,
+            namespaces,
+            bindings,
+            attributes,
+        )
+    };
+
     let mut context = computed::Context::new(
         // We'd really like to own the rules here to avoid refcount traffic, but
         // animation's usage of `apply_declarations` make this tricky. See bug
@@ -346,6 +365,9 @@ where
         element_context,
         tree_counting_caches,
     );
+    if cfg!(feature = "moli") {
+        context.resolve_style_function = Some(&resolve_function);
+    }
 
     context.style().add_flags(cascade_input_flags);
     // Reuse flags from computing registered custom properties initial values, such as
@@ -837,6 +859,7 @@ impl<'a> KeyframeCustomPropertiesBuilder<'a> {
 }
 
 /// A custom function definition selected for evaluation at a particular call site.
+#[derive(Clone)]
 pub struct CustomFunctionDefinition {
     /// Tree scope where the definition was found.
     pub scope: usize,
@@ -849,6 +872,8 @@ pub struct CustomFunctionDefinition {
 /// Look up a definition from an invocation or definition's tree scope.
 pub type CustomFunctionLookup<'a> =
     dyn Fn(usize, &Atom) -> Option<&'a CustomFunctionDefinition> + 'a;
+
+type FunctionLookup<'a> = dyn Fn(usize, &Atom) -> Option<Cow<'a, CustomFunctionDefinition>> + 'a;
 
 /// A custom function call and the definitions available to it.
 pub struct CustomFunctionInvocation<'a> {
@@ -874,34 +899,10 @@ fn parse_function_arguments(
         if arguments.len() == limit {
             return Err(());
         }
-        let value = input
-            .parse_until_before(Delimiter::Comma, |input| {
-                if input.is_exhausted() {
-                    return Ok(None);
-                }
-                if input
-                    .try_parse(|input| input.expect_curly_bracket_block())
-                    .is_ok()
-                {
-                    let argument = input.parse_nested_block(|input| {
-                        if input.is_exhausted() {
-                            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                        }
-                        VariableValue::parse_function_value(input, namespaces, url_data)
-                    })?;
-                    return Ok(Some(argument));
-                }
-                // A top-level brace block can only appear as the entire argument.
-                let state = input.state();
-                while let Ok(token) = input.next() {
-                    if matches!(token, cssparser::Token::CurlyBracketBlock) {
-                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                    }
-                }
-                input.reset(&state);
-                VariableValue::parse_function_value(input, namespaces, url_data).map(Some)
-            })
-            .map_err(|_| ())?;
+        let value = parse_custom_function_argument(&mut input, |input| {
+            VariableValue::parse_function_value(input, namespaces, url_data)
+        })
+        .map_err(|_| ())?;
         arguments.push(value);
         if !input.is_exhausted() {
             input.expect_comma().map_err(|_| ())?;
@@ -923,23 +924,17 @@ pub fn compute_custom_function_body<E: TElement>(
     let argument_url = caller_value
         .and_then(ComputedRegisteredValue::as_universal)
         .map(|value| &value.url_data);
-    let mut parent = ComputedCustomProperties {
-        inherited: caller_variables.inherited.clone(),
-        non_inherited: Default::default(),
-    };
-    for index in 0..caller_variables.non_inherited.len() {
-        if let Some((name, Some(value))) = caller_variables.non_inherited.get_index(index) {
-            parent.inherited.insert(name, value.clone());
-        }
-    }
+    let mut parent = function_variables(caller_variables);
     parent.inherited.remove(caller_property);
     let evaluator = CustomFunctionEvaluator {
         stylist,
         element,
-        caller_style,
-        lookup: invocation.lookup,
+        caller_style: FunctionCallerStyle::Computed(caller_style),
+        lookup: &|scope, name| (invocation.lookup)(scope, name).map(Cow::Borrowed),
         active: RefCell::new(Vec::new()),
         depth: Cell::new(0),
+        attributes: RefCell::new(AttributeTracker::new_dummy()),
+        flags: Cell::new(ComputedValueFlags::empty()),
     };
     evaluator
         .invoke(
@@ -955,19 +950,150 @@ pub fn compute_custom_function_body<E: TElement>(
         .map(|(css, _)| css)
 }
 
+fn function_variables(variables: &ComputedCustomProperties) -> ComputedCustomProperties {
+    let mut parent = ComputedCustomProperties {
+        inherited: variables.inherited.clone(),
+        non_inherited: Default::default(),
+    };
+    for index in 0..variables.non_inherited.len() {
+        if let Some((name, Some(value))) = variables.non_inherited.get_index(index) {
+            parent.inherited.insert(name, value.clone());
+        }
+    }
+    parent
+}
+
+fn compute_cascaded_custom_function<E: TElement>(
+    stylist: &Stylist,
+    element: E,
+    guards: &StylesheetGuards<'_>,
+    caller: &computed::Context<'_>,
+    name: &Atom,
+    arguments: &VariableValue,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+    bindings: &ComputedCustomProperties,
+    attributes: &mut AttributeTracker<'_>,
+) -> Result<(String, bool), ()> {
+    let origin = caller.scope.origin().origin();
+    let mut scopes = SmallVec::<[_; 4]>::new();
+    if origin == Origin::Author {
+        let mut root = caller.scope.get_shadow_root_for_scoped(element);
+        while let Some(shadow) = root {
+            if let Some(data) = shadow.style_data() {
+                scopes.push((Origin::Author, data));
+            }
+            root = shadow.host().containing_shadow();
+        }
+    }
+    scopes.extend(
+        origin
+            .following_including()
+            .map(|origin| (origin, stylist.cascade_data().borrow_for_origin(origin))),
+    );
+    let lookup = |scope: usize, name: &Atom| {
+        let (scope, origin, data, definition) =
+            scopes
+                .iter()
+                .enumerate()
+                .skip(scope)
+                .find_map(|(index, (origin, data))| {
+                    data.function_rule(name)
+                        .map(|rule| (index, *origin, *data, rule))
+                })?;
+        let guard = guards.for_origin(origin);
+        let mut body = FunctionDeclarations {
+            descriptors: Vec::new(),
+            return_type: definition.signature.return_type.clone(),
+        };
+        let rules = definition.rules.read_with(guard);
+        if rules
+            .0
+            .iter()
+            .any(|rule| !matches!(rule, CssRule::FunctionDeclarations(_)))
+        {
+            caller
+                .builder
+                .add_flags(ComputedValueFlags::USES_VIEWPORT_UNITS);
+        }
+        let mut rules = RulesIterator::<EffectiveRules, _>::new(
+            stylist.device(),
+            stylist.quirks_mode(),
+            data.custom_media_map(),
+            guard,
+            rules.0.iter(),
+        );
+        while let Some(rule) = rules.next() {
+            match rule {
+                CssRule::FunctionDeclarations(block) => {
+                    body.descriptors
+                        .extend(block.read_with(guard).descriptors.iter().cloned());
+                },
+                CssRule::Container(rule) => {
+                    let mut flags = ComputedValueFlags::empty();
+                    let matches = rule.conditions.0.iter().any(|condition| {
+                        condition.matches(stylist, element, None, &mut flags) == KleeneValue::True
+                    });
+                    caller.builder.add_flags(flags);
+                    if !matches {
+                        rules.skip_children();
+                    }
+                },
+                _ => {},
+            }
+        }
+        Some(Cow::Owned(CustomFunctionDefinition {
+            scope,
+            parameters: definition.signature.parameters.clone(),
+            body,
+        }))
+    };
+    let parent = function_variables(bindings);
+    let evaluator = CustomFunctionEvaluator {
+        stylist,
+        element,
+        caller_style: FunctionCallerStyle::Cascading(&caller.builder),
+        lookup: &lookup,
+        active: RefCell::new(Vec::new()),
+        depth: Cell::new(0),
+        attributes: RefCell::new(AttributeTracker::new(&element)),
+        flags: Cell::new(ComputedValueFlags::empty()),
+    };
+    let result = evaluator.invoke(
+        0,
+        name,
+        arguments.css_text(),
+        Some(&arguments.url_data),
+        namespaces,
+        arguments.explicitly_attr_tainted,
+        &parent,
+        &parent,
+    );
+    caller.builder.add_flags(evaluator.flags.get());
+    attributes.extend(evaluator.attributes.into_inner().finalize());
+    result
+}
+
 struct ActiveCustomFunction {
     scope: usize,
     name: Atom,
     cyclic: bool,
 }
 
+#[derive(Clone, Copy)]
+enum FunctionCallerStyle<'a> {
+    Computed(&'a ComputedValues),
+    Cascading(&'a StyleBuilder<'a>),
+}
+
 struct CustomFunctionEvaluator<'style, 'definition, E> {
     stylist: &'style Stylist,
     element: E,
-    caller_style: &'style ComputedValues,
-    lookup: &'definition CustomFunctionLookup<'definition>,
+    caller_style: FunctionCallerStyle<'style>,
+    lookup: &'definition FunctionLookup<'definition>,
     active: RefCell<Vec<ActiveCustomFunction>>,
     depth: Cell<usize>,
+    attributes: RefCell<AttributeTracker<'style>>,
+    flags: Cell<ComputedValueFlags>,
 }
 
 impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
@@ -1009,7 +1135,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             argument_tainted,
             parent,
             caller_parent,
-            definition,
+            &definition,
         );
         self.depth.set(depth);
         result
@@ -1123,13 +1249,14 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
                 parent,
             )
         };
+        let builder = match caller_style {
+            FunctionCallerStyle::Computed(style) => {
+                StyleBuilder::for_inheritance(stylist.device(), Some(stylist), Some(style), None)
+            },
+            FunctionCallerStyle::Cascading(builder) => builder.for_custom_function(),
+        };
         let mut context = computed::Context::new(
-            StyleBuilder::for_inheritance(
-                stylist.device(),
-                Some(stylist),
-                Some(caller_style),
-                None,
-            ),
+            builder,
             stylist.quirks_mode(),
             &mut conditions,
             ContainerSizeQuery::for_element(element, None, false),
@@ -1241,6 +1368,8 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             compute_value(&css, &result.url_data, &registration, &context, attr_taint)
                 .map(|value| (value.to_css_string(), tainted || value.attr_tainted))
         })();
+        self.flags.set(self.flags.get() | context.builder.flags());
+        self.attributes.borrow_mut().extend(attributes.finalize());
         let active = self.active.borrow_mut().pop().unwrap();
         if active.cyclic {
             return Err(());
@@ -1548,8 +1677,10 @@ impl<'a> Cascade<'a> {
             }
         }
 
+        let previous_scope = std::mem::replace(&mut context.scope, priority.cascade_level());
         let mut declaration =
             self.substitute_variables_if_needed(context, cache, declaration, attribute_tracker);
+        context.scope = previous_scope;
 
         #[cfg(feature = "moli")]
         if let PropertyDeclaration::SystemFont(value) = &*declaration {
