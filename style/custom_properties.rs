@@ -651,7 +651,10 @@ pub(crate) fn inherited_custom_property_value<'a>(
     context: &'a computed::Context<'_>,
 ) -> Option<&'a ComputedRegisteredValue> {
     if let Some(ref scope) = context.function_scope {
-        return scope.parent_variables.get_for_cssom(name);
+        return scope
+            .parent_variables
+            .get_for_cssom(name)
+            .filter(|value| !scope.awaits_caller_binding(name, value));
     }
     let registration = stylist.get_custom_property_registration(name);
     let properties = if let Some(info) = &context.container_info {
@@ -2223,6 +2226,15 @@ fn substitute_and_apply(
     if traversal.deferred {
         return None;
     }
+    if context
+        .pending_function_binding
+        .as_ref()
+        .is_some_and(|probe| probe.pending.borrow().is_some())
+    {
+        // The caller must visit the newly discovered dependency before applying a result.
+        return None;
+    }
+
     let Ok(substitution) = substitution else {
         if is_var {
             handle_invalid_at_computed_value_time(name, registration, context);
@@ -2243,21 +2255,19 @@ fn substitute_and_apply(
 
         if let Ok(kw) = css_wide_kw {
             if let Some(ref scope) = context.function_scope {
-                let value =
-                    match kw {
-                        CSSWideKeyword::Initial => scope.initial_value(name).cloned(),
-                        CSSWideKeyword::Inherit => scope
-                            .parent_variables
-                            .get_for_cssom(name)
-                            .and_then(|value| {
-                                let variable = value.to_variable_value();
-                                let url_data = variable.url_data.clone();
-                                Substitution::from_value(variable, value.attr_tainted)
-                                    .into_value(&url_data, registration, context)
-                                    .ok()
-                            }),
-                        _ => None,
-                    };
+                let value = match kw {
+                    CSSWideKeyword::Initial => scope.initial_value(name).cloned(),
+                    CSSWideKeyword::Inherit => {
+                        inherited_custom_property_value(name, stylist, context).and_then(|value| {
+                            let variable = value.to_variable_value();
+                            let url_data = variable.url_data.clone();
+                            Substitution::from_value(variable, value.attr_tainted)
+                                .into_value(&url_data, registration, context)
+                                .ok()
+                        })
+                    },
+                    _ => None,
+                };
                 let variables = &mut context.builder.substitution_functions;
                 if let Some(value) = value {
                     variables.insert_var(registration, name, value);
@@ -2799,7 +2809,15 @@ fn substitute_one_reference<'a>(
                 }
             }
             let registration = computed_context.custom_property_registration(stylist, &name);
-            match substitution_functions.get_var(registration, &name) {
+            let value = substitution_functions
+                .get_var(registration, &name)
+                .filter(|value| {
+                    !computed_context
+                        .function_scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.awaits_caller_binding(&name, value))
+                });
+            match value {
                 None => None,
                 // If the referenced value is itself still unresolved (i.e. it has references),
                 // we are substituting against a partially-resolved map. Resolve it recursively,
