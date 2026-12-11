@@ -929,29 +929,59 @@ impl QueryStyleRange {
         context: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
     ) -> KleeneValue {
+        self.evaluate_with(|value| {
+            Self::resolve_value(
+                value,
+                context,
+                attribute_tracker,
+                &mut Default::default(),
+                None,
+            )
+        })
+    }
+
+    pub(crate) fn evaluate_inline(
+        &self,
+        context: &computed::Context,
+        attribute_tracker: &mut AttributeTracker,
+        substitutions: &ComputedSubstitutionFunctions,
+    ) -> KleeneValue {
+        self.evaluate_with(|value| {
+            Self::resolve_value(
+                value,
+                context,
+                attribute_tracker,
+                &mut Default::default(),
+                Some(substitutions),
+            )
+        })
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &QueryExpressionValue> {
+        let values = match self {
+            Self::StyleRange2 { value1, value2, .. } => [Some(value1), Some(value2), None],
+            Self::StyleRange3 {
+                value1,
+                value2,
+                value3,
+                ..
+            } => [Some(value1), Some(value2), Some(value3)],
+        };
+        values.into_iter().flatten()
+    }
+
+    fn evaluate_with(
+        &self,
+        mut resolve: impl FnMut(&QueryExpressionValue) -> Option<Component>,
+    ) -> KleeneValue {
         match self {
             QueryStyleRange::StyleRange2 {
                 value1,
                 op1,
                 value2,
-            } => Self::compare_values(
-                Self::resolve_value(
-                    value1,
-                    context,
-                    attribute_tracker,
-                    &mut PrecomputedHashSet::default(),
-                )
-                .as_ref(),
-                Self::resolve_value(
-                    value2,
-                    context,
-                    attribute_tracker,
-                    &mut PrecomputedHashSet::default(),
-                )
-                .as_ref(),
-            )
-            .is_some_and(|c| op1.evaluate(c))
-            .into(),
+            } => Self::compare_values(resolve(value1).as_ref(), resolve(value2).as_ref())
+                .is_some_and(|c| op1.evaluate(c))
+                .into(),
 
             QueryStyleRange::StyleRange3 {
                 value1,
@@ -960,32 +990,13 @@ impl QueryStyleRange {
                 op2,
                 value3,
             } => {
-                let v1 = Self::resolve_value(
-                    value1,
-                    context,
-                    attribute_tracker,
-                    &mut PrecomputedHashSet::default(),
-                );
-                let v2 = Self::resolve_value(
-                    value2,
-                    context,
-                    attribute_tracker,
-                    &mut PrecomputedHashSet::default(),
-                );
+                let v1 = resolve(value1);
+                let v2 = resolve(value2);
                 Self::compare_values(v1.as_ref(), v2.as_ref())
                     .is_some_and(|c1| {
                         op1.evaluate(c1)
-                            && Self::compare_values(
-                                v2.as_ref(),
-                                Self::resolve_value(
-                                    value3,
-                                    context,
-                                    attribute_tracker,
-                                    &mut PrecomputedHashSet::default(),
-                                )
-                                .as_ref(),
-                            )
-                            .is_some_and(|c2| op2.evaluate(c2))
+                            && Self::compare_values(v2.as_ref(), resolve(value3).as_ref())
+                                .is_some_and(|c2| op2.evaluate(c2))
                     })
                     .into()
             },
@@ -998,6 +1009,7 @@ impl QueryStyleRange {
         context: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
         visited_set: &mut PrecomputedHashSet<DashedIdent>,
+        inline: Option<&ComputedSubstitutionFunctions>,
     ) -> Option<Component> {
         match value {
             QueryExpressionValue::Custom(ident) => {
@@ -1008,10 +1020,15 @@ impl QueryStyleRange {
                     .builder
                     .stylist
                     .expect("container queries should have a stylist around");
-                let registration = stylist.get_custom_property_registration(&name);
-                let current_value = context
-                    .inherited_custom_properties()
-                    .get(registration, &name)?;
+                let current_value = if let Some(substitutions) = inline {
+                    let registration = context.custom_property_registration(stylist, &name);
+                    substitutions.get_var(registration, &name)?
+                } else {
+                    let registration = stylist.get_custom_property_registration(&name);
+                    context
+                        .inherited_custom_properties()
+                        .get(registration, &name)?
+                };
                 match &current_value.v {
                     ValueInner::Component(component) => Some(component.clone()),
                     ValueInner::Universal(v) => {
@@ -1025,29 +1042,33 @@ impl QueryStyleRange {
                                 context,
                                 attribute_tracker,
                                 visited_set,
+                                inline,
                             )
                         } else {
                             None
                         }
                     },
-                    ValueInner::List(_) => {
-                        debug_assert!(false, "We don't parse list values in style queries");
-                        None
-                    },
+                    ValueInner::List(_) => None,
                 }
             },
             QueryExpressionValue::Function(value) => {
-                let sub_funcs = ComputedSubstitutionFunctions::new(
-                    Some(context.inherited_custom_properties().clone()),
-                    None,
-                );
+                let inherited;
+                let sub_funcs = if let Some(substitutions) = inline {
+                    substitutions
+                } else {
+                    inherited = ComputedSubstitutionFunctions::new(
+                        Some(context.inherited_custom_properties().clone()),
+                        None,
+                    );
+                    &inherited
+                };
                 let stylist = context
                     .builder
                     .stylist
                     .expect("container queries should have a stylist around");
                 let substituted = custom_properties::substitute(
                     value,
-                    &sub_funcs,
+                    sub_funcs,
                     stylist,
                     context,
                     attribute_tracker,
@@ -1059,6 +1080,7 @@ impl QueryStyleRange {
                     context,
                     attribute_tracker,
                     visited_set,
+                    inline,
                 )
             },
             QueryExpressionValue::Length(v) => {
@@ -1095,6 +1117,7 @@ impl QueryStyleRange {
         context: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
         visited_set: &mut PrecomputedHashSet<DashedIdent>,
+        inline: Option<&ComputedSubstitutionFunctions>,
     ) -> Option<Component> {
         let parser_context = ParserContext::new(
             Origin::Author,
@@ -1110,7 +1133,7 @@ impl QueryStyleRange {
         QueryExpressionValue::parse_for_style_range(&parser_context, &mut Parser::new(css_text))
             .ok()
             .and_then(|parsed| {
-                Self::resolve_value(&parsed, context, attribute_tracker, visited_set)
+                Self::resolve_value(&parsed, context, attribute_tracker, visited_set, inline)
             })
     }
 
