@@ -61,6 +61,21 @@ use compact_all::CompactAll;
 #[cfg(feature = "moli")]
 pub use specified_units::SpecifiedUnit;
 
+impl PropertyDeclaration {
+    /// Serialize a single CSSOM value, including an explicitly empty custom property.
+    pub(crate) fn cssom_value_to_css(&self, dest: &mut CssStringWriter) -> fmt::Result {
+        #[cfg(feature = "moli")]
+        if let Self::Custom(custom) = self
+            && let super::CustomDeclarationValue::Unparsed(value) = &custom.value
+            && value.css.is_empty()
+        {
+            // A space allows this valid empty value to round-trip through setProperty.
+            return dest.write_str(" ");
+        }
+        self.to_css(dest)
+    }
+}
+
 /// A set of property declarations including animations and transitions.
 #[derive(Default)]
 pub struct AnimationDeclarations {
@@ -691,7 +706,7 @@ impl PropertyDeclarationBlock {
 
         if let Some((value, _importance)) = self.get(longhand_or_custom) {
             // Step 2
-            value.to_css(dest)
+            value.cssom_value_to_css(dest)
         } else {
             // Step 3
             Ok(())

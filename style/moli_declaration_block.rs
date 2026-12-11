@@ -483,7 +483,7 @@ impl ParsedCssomProperty {
                     append_declaration_value(&mut value, appendable).ok()?;
                 }
             },
-            Err(id) => self.find_declaration(id)?.to_css(&mut value).ok()?,
+            Err(id) => self.find_declaration(id)?.cssom_value_to_css(&mut value).ok()?,
         }
         Some(value)
     }
@@ -1410,12 +1410,14 @@ mod tests {
         let ordinary = parse_declaration_block("background: var(--paint)");
         let mut important = parse_declaration_block("all: initial !important").into_inner();
         ordinary.restore_pending_substitutions(&mut important, &base);
-        let important = CssDeclarationBlock::new(important);
-        assert_eq!(
-            important.property_value("background-image").as_deref(),
-            Some("initial")
-        );
-        assert!(important.property_priority("background-image"));
+        // CSSOM keeps compact all and the explicit shorthand separately.
+        // Check the winning declaration after expansion for the cascade.
+        let (image, priority) = important
+            .declaration_importance_iter()
+            .find(|(decl, _)| decl.id().name() == "background-image")
+            .unwrap();
+        assert_eq!(image.get_css_wide_keyword(), Some(crate::properties::CSSWideKeyword::Initial));
+        assert_eq!(priority, Importance::Important);
         assert!(
             restored
                 .style_resolution_text()
@@ -2388,7 +2390,7 @@ mod tests {
 
         let projection = block.set_property_with_projection("--token", "  ", false);
         assert_eq!(projection.set_result, CssSetResult::ModifiedExisting);
-        assert_eq!(block.property_value("--token").as_deref(), Some(""));
+        assert_eq!(block.property_value("--token").as_deref(), Some(" "));
         assert!(!block.property_priority("--token"));
         assert_eq!(block.css_text(), "--token: ;");
 
