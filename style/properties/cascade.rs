@@ -930,6 +930,7 @@ pub fn compute_custom_function_body<E: TElement>(
         stylist,
         element,
         caller_style: FunctionCallerStyle::Computed(caller_style),
+        caller_bindings: None,
         lookup: &|scope, name| (invocation.lookup)(scope, name).map(Cow::Borrowed),
         active: RefCell::new(Vec::new()),
         depth: Cell::new(0),
@@ -1052,6 +1053,12 @@ fn compute_cascaded_custom_function<E: TElement>(
         stylist,
         element,
         caller_style: FunctionCallerStyle::Cascading(&caller.builder),
+        caller_bindings: caller.pending_function_binding.as_ref().map(|probe| {
+            computed::FunctionCallerBindings {
+                values: bindings,
+                probe,
+            }
+        }),
         lookup: &lookup,
         active: RefCell::new(Vec::new()),
         depth: Cell::new(0),
@@ -1089,6 +1096,7 @@ struct CustomFunctionEvaluator<'style, 'definition, E> {
     stylist: &'style Stylist,
     element: E,
     caller_style: FunctionCallerStyle<'style>,
+    caller_bindings: Option<computed::FunctionCallerBindings<'style>>,
     lookup: &'definition FunctionLookup<'definition>,
     active: RefCell<Vec<ActiveCustomFunction>>,
     depth: Cell<usize>,
@@ -1215,6 +1223,13 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
                 )
             })
             .collect::<PrecomputedHashMap<_, _>>();
+        let mut inherited = Cow::Borrowed(parent);
+        if self.depth.get() == 1
+            && let Some(caller) = self.caller_bindings
+        {
+            // The property containing the call is guaranteed-invalid in the function body.
+            inherited.to_mut().inherited.remove(&caller.probe.property);
+        }
         let mut parameter_values = ComputedCustomProperties::default();
         let mut conditions = RuleCacheConditions::default();
         let mut tree_counting = TreeCountingCaches::default();
@@ -1246,7 +1261,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
                 namespaces,
                 value.explicitly_attr_tainted,
                 bindings,
-                parent,
+                &inherited,
             )
         };
         let builder = match caller_style {
@@ -1265,6 +1280,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             &mut tree_counting,
         );
         context.function_scope = Some(computed::FunctionScope {
+            caller_bindings: self.caller_bindings,
             parent_variables: caller_parent,
             registrations: &registrations,
             initial_values: None,
@@ -1276,7 +1292,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             RuleCascadeFlags::empty(),
         );
         let mut attributes = AttributeTracker::new(&element);
-        let mut bindings = parent.clone();
+        let mut bindings = inherited.as_ref().clone();
         let mut defaults = Vec::new();
         if !parameters.is_empty() {
             // Arguments are evaluated in the caller's scope. Parameter defaults are
@@ -1306,7 +1322,8 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             }
         }
         context.function_scope = Some(computed::FunctionScope {
-            parent_variables: parent,
+            caller_bindings: self.caller_bindings,
+            parent_variables: &inherited,
             registrations: &registrations,
             initial_values: None,
             resolve: &resolve_in_body,
@@ -3345,9 +3362,18 @@ fn substitute_all(
                     let registration = context
                         .computed_context
                         .custom_property_registration(context.stylist, name);
+                    let value = map.get_var(registration, name)?;
+                    if context
+                        .computed_context
+                        .function_scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.awaits_caller_binding(name, value))
+                    {
+                        return None;
+                    }
                     (
                         registration,
-                        map.get_var(registration, name)?.as_universal()?,
+                        value.as_universal()?,
                         SubstitutionFunctionKind::Var,
                     )
                 } else {
@@ -3480,14 +3506,58 @@ fn substitute_all(
                     VarType::Attr(name) => (name, SubstitutionFunctionKind::Attr),
                     _ => break,
                 };
-                let Some(revert_kind) = substitute_references_if_needed_and_apply(
-                    name,
-                    kind,
-                    &value,
-                    context.stylist,
-                    context.computed_context,
-                    attribute_tracker,
-                ) else {
+                let previous_scope = context.computed_context.scope;
+                if kind == SubstitutionFunctionKind::Var
+                    && value.references.flags.contains(ReferenceFlags::FUNCTION)
+                    && let Some(candidate) = context.cascade.custom_property_candidates.get(name)
+                {
+                    context.computed_context.scope = candidate.priority.cascade_level();
+                }
+                let track_caller_bindings = kind == SubstitutionFunctionKind::Var
+                    && value.references.flags.contains(ReferenceFlags::FUNCTION)
+                    && context.computed_context.function_scope.is_none();
+                let revert_kind = loop {
+                    if track_caller_bindings {
+                        context.computed_context.pending_function_binding =
+                            Some(computed::FunctionDependencyProbe {
+                                property: name.clone(),
+                                pending: RefCell::new(None),
+                            });
+                    }
+                    let revert = substitute_references_if_needed_and_apply(
+                        name,
+                        kind,
+                        &value,
+                        context.stylist,
+                        context.computed_context,
+                        attribute_tracker,
+                    );
+                    let pending = context
+                        .computed_context
+                        .pending_function_binding
+                        .take()
+                        .and_then(|probe| probe.pending.into_inner());
+                    let Some(pending) = pending else {
+                        break revert;
+                    };
+                    context.computed_context.scope = previous_scope;
+                    if visit_link(
+                        VarType::Custom(pending),
+                        index,
+                        references_from_non_custom_properties,
+                        context,
+                        &mut lowlink,
+                        &mut self_ref,
+                        attribute_tracker,
+                    ) {
+                        break None;
+                    }
+                    if let Some(candidate) = context.cascade.custom_property_candidates.get(name) {
+                        context.computed_context.scope = candidate.priority.cascade_level();
+                    }
+                };
+                context.computed_context.scope = previous_scope;
+                let Some(revert_kind) = revert_kind else {
                     break;
                 };
                 // Keep this node active while resolving the exposed declaration. Its references
