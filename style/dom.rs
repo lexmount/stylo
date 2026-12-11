@@ -977,6 +977,16 @@ pub trait TElement:
         display: &Display,
     ) -> euclid::default::Size2D<Option<app_units::Au>>;
 
+    /// Returns the query container size using the style already available to the caller.
+    ///
+    /// The element's primary style may still be under construction.
+    fn query_container_size_with_style(
+        &self,
+        style: &ComputedValues,
+    ) -> euclid::default::Size2D<Option<app_units::Au>> {
+        self.query_container_size(&style.get_box().clone_display())
+    }
+
     /// Returns true if the element has all of specified selector flags.
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool;
 
