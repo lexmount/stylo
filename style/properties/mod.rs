@@ -1098,13 +1098,23 @@ impl PropertyDeclaration {
             PropertyId::Custom(property_name) => {
                 let value = match input.try_parse(CSSWideKeyword::parse) {
                     Ok(keyword) => CustomDeclarationValue::CSSWideKeyword(keyword),
-                    Err(()) => CustomDeclarationValue::Unparsed(Arc::new(
-                        custom_properties::VariableValue::parse(
-                            input,
-                            Some(&context.namespaces.prefixes),
-                            context.url_data,
-                        )?,
-                    )),
+                    Err(()) => {
+                        let namespaces = Some(&context.namespaces.prefixes);
+                        let value = if cfg!(feature = "moli") {
+                            custom_properties::VariableValue::parse_function_value(
+                                input,
+                                namespaces,
+                                context.url_data,
+                            )
+                        } else {
+                            custom_properties::VariableValue::parse(
+                                input,
+                                namespaces,
+                                context.url_data,
+                            )
+                        }?;
+                        CustomDeclarationValue::Unparsed(Arc::new(value))
+                    },
                 };
                 declarations.push(PropertyDeclaration::Custom(CustomDeclaration {
                     name: property_name,

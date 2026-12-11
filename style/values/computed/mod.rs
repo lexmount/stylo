@@ -27,6 +27,7 @@ use crate::font_metrics::{FontMetrics, FontMetricsOrientation};
 use crate::properties;
 use crate::properties::{ComputedValues, StyleBuilder};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
+use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
 use crate::rule_cache::RuleCacheConditions;
 use crate::rule_tree::{CascadeLevel, RuleCascadeFlags};
 use crate::selector_map::PrecomputedHashMap;
@@ -202,11 +203,53 @@ pub(crate) type ResolveStyleFunction<'a> = dyn Fn(
     ) -> Result<(String, bool), ()>
     + 'a;
 
+#[derive(Clone, Copy)]
+pub(crate) struct FunctionCallerBindings<'a> {
+    pub(crate) values: &'a ComputedCustomProperties,
+    pub(crate) probe: &'a FunctionDependencyProbe,
+}
+
+pub(crate) struct FunctionDependencyProbe {
+    pub(crate) property: Name,
+    pub(crate) pending: RefCell<Option<Name>>,
+}
+
 pub(crate) struct FunctionScope<'a> {
+    pub(crate) caller_bindings: Option<FunctionCallerBindings<'a>>,
     pub(crate) parent_variables: &'a ComputedCustomProperties,
     pub(crate) registrations: &'a PrecomputedHashMap<Name, PropertyDescriptors>,
     pub(crate) initial_values: Option<&'a ComputedCustomProperties>,
     pub(crate) resolve: &'a ResolveCustomFunction<'a>,
+}
+
+impl FunctionScope<'_> {
+    /// Ask the caller to finish an inherited property's cascade before using it.
+    pub(crate) fn awaits_caller_binding(
+        &self,
+        name: &Name,
+        value: &ComputedRegisteredValue,
+    ) -> bool {
+        let Some(bindings) = self.caller_bindings else {
+            return false;
+        };
+        let Some(value) = value.as_universal() else {
+            return false;
+        };
+        if !value.has_references()
+            || !bindings
+                .values
+                .get_for_cssom(name)
+                .and_then(ComputedRegisteredValue::as_universal)
+                .is_some_and(|caller| Arc::ptr_eq(value, caller))
+        {
+            return false;
+        }
+        let mut pending = bindings.probe.pending.borrow_mut();
+        if pending.is_none() {
+            *pending = Some(name.clone());
+        }
+        true
+    }
 }
 
 /// A `Context` is all the data a specified value could ever need to compute
@@ -219,6 +262,9 @@ pub struct Context<'a> {
 
     /// The variables and local registrations of a custom function invocation.
     pub(crate) function_scope: Option<FunctionScope<'a>>,
+
+    /// An inherited binding needed to evaluate a function during this cascade.
+    pub(crate) pending_function_binding: Option<FunctionDependencyProbe>,
 
     /// Resolve a custom function at the scope of a cascading declaration.
     pub(crate) resolve_style_function: Option<&'a ResolveStyleFunction<'a>>,
@@ -321,6 +367,7 @@ impl<'a> Context<'a> {
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, None, None, None),
             function_scope: None,
+            pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
             in_media_query: true,
@@ -365,6 +412,7 @@ impl<'a> Context<'a> {
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, stylist, style, None),
             function_scope: None,
+            pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
@@ -403,6 +451,7 @@ impl<'a> Context<'a> {
         Self {
             builder,
             function_scope: None,
+            pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
@@ -432,6 +481,7 @@ impl<'a> Context<'a> {
         Self {
             builder,
             function_scope: None,
+            pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
@@ -458,6 +508,7 @@ impl<'a> Context<'a> {
         Self {
             builder: StyleBuilder::new(stylist.device(), Some(stylist), None, None, None, false),
             function_scope: None,
+            pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
             // Because font-relative values are disallowed in @property initial values, we do not
