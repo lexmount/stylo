@@ -1094,6 +1094,22 @@ impl<'a> AttributeTracker<'a> {
         self.references
     }
 
+    /// Keep the attributes read by a nested value computation.
+    pub(crate) fn extend(&mut self, references: AttributeReferences) {
+        let Some(references) = references else {
+            return;
+        };
+        let current = self.references.get_or_insert_default();
+        for (name, namespaces) in *references {
+            let known_namespaces = current.entry(name).or_default();
+            for namespace in namespaces {
+                if !known_namespaces.contains(&namespace) {
+                    known_namespaces.push(namespace);
+                }
+            }
+        }
+    }
+
     /// Query the value and save the name of the attribtue.
     pub fn query(&mut self, name: &LocalName, namespace: &Namespace) -> Option<String> {
         // We need to save namespaces in case we are thinking of sharing this element's

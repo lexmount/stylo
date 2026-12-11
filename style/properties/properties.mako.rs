@@ -2673,6 +2673,30 @@ impl<'a> StyleBuilder<'a> {
         }
     }
 
+    /// Begin a function-local computation with the caller's current property values.
+    pub(crate) fn for_custom_function(&self) -> StyleBuilder<'_> {
+        let mut builder = StyleBuilder::new(
+            self.device,
+            self.stylist,
+            Some(self.inherited_style),
+            self.pseudo,
+            None,
+            self.is_root_element,
+        );
+        builder.writing_mode = self.writing_mode;
+        builder.effective_zoom = self.effective_zoom;
+        builder.effective_zoom_for_inheritance = self.effective_zoom_for_inheritance;
+        builder.color_scheme = self.color_scheme;
+        % for style_struct in data.active_style_structs():
+        builder.${style_struct.ident} = match &self.${style_struct.ident} {
+            StyleStructRef::Borrowed(value) => StyleStructRef::Borrowed(value),
+            StyleStructRef::Owned(value) => StyleStructRef::Owned(UniqueArc::new((**value).clone())),
+            StyleStructRef::Vacated => unreachable!(),
+        };
+        % endfor
+        builder
+    }
+
     /// Copy the reset properties from `style`.
     pub fn copy_reset_from(&mut self, style: &'a ComputedValues) {
         % for style_struct in data.active_style_structs():

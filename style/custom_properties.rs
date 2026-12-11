@@ -1563,6 +1563,25 @@ fn parse_free_form_argument<'i, T>(
     Ok((value, inner_end == input.position()))
 }
 
+/// Parse one comma-delimited argument in a custom function call.
+pub(crate) fn parse_custom_function_argument<'i, T>(
+    input: &mut Parser<'i>,
+    parse: impl FnOnce(&mut Parser<'i>) -> Result<T, ParseError>,
+) -> Result<Option<T>, ParseError> {
+    input.parse_until_before(Delimiter::Comma, |input| {
+        if input.is_exhausted() {
+            return Ok(None);
+        }
+        let (argument, _) = parse_free_form_argument(input, Delimiter::CurlyBracketBlock, |input| {
+            if input.is_exhausted() {
+                return Err(ParseError::unexpected_token());
+            }
+            parse(input)
+        })?;
+        Ok(Some(argument))
+    })
+}
+
 fn parse_substitution_first_argument(
     input: &mut Parser,
     function_start: SourcePosition,
@@ -1896,7 +1915,24 @@ fn parse_declaration_value_block(
                     let mut recovery = end_recovery.for_nested_value();
                     let (value, offset, inner_end) = input.parse_nested_block(|input| {
                         input.skip_whitespace();
-                        let offset = input.position().byte_index() - token_start.byte_index();
+                        let start = input.state();
+                        while !input.is_exhausted() {
+                            parse_custom_function_argument(input, |input| {
+                                while let Ok(token) = input.next() {
+                                    // The braces group an argument and do not become part
+                                    // of its declaration value.
+                                    if matches!(token, Token::Delim('!') | Token::Semicolon) {
+                                        return Err(ParseError::unexpected_token());
+                                    }
+                                }
+                                Ok(())
+                            })?;
+                            if !input.is_exhausted() {
+                                input.expect_comma()?;
+                            }
+                        }
+                        input.reset(&start);
+                        let offset = start.position().byte_index() - token_start.byte_index();
                         let value = VariableValue::parse_with_recovery(
                             input,
                             namespaces,
@@ -2600,17 +2636,24 @@ fn substitute_one_reference<'a>(
         ));
     }
     if let SubstitutionFunctionName::Function(name, arguments) = &reference.name {
-        let resolve = computed_context.function_scope.as_ref().ok_or(())?.resolve;
         let namespaces = arguments
             .namespaces
             .as_ref()
             .map(|ns| ns.iter().cloned().collect());
-        let (css, tainted) = resolve(
-            name,
-            &arguments.value,
-            namespaces.as_ref(),
-            &substitution_functions.custom_properties,
-        )?;
+        let bindings = &substitution_functions.custom_properties;
+        let (css, tainted) = match computed_context.function_scope {
+            Some(ref scope) => {
+                (scope.resolve)(name, &arguments.value, namespaces.as_ref(), bindings)
+            },
+            None => computed_context.resolve_style_function.ok_or(())?(
+                computed_context,
+                name,
+                &arguments.value,
+                namespaces.as_ref(),
+                bindings,
+                attribute_tracker,
+            ),
+        }?;
         let mut input = Parser::new(&css);
         let value = VariableValue::parse(&mut input, None, url_data).map_err(|_| ())?;
         return Ok(Substitution::from_value(value, tainted));
