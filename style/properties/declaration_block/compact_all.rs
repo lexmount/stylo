@@ -43,7 +43,8 @@ impl CompactAll {
                 PropertyDeclaration::WithVariables(declaration) => {
                     declaration.value.from_shorthand.is_none()
                         && declaration.value.variable_value == value.variable_value
-                        && declaration.value.variable_value.url_data == value.variable_value.url_data
+                        && declaration.value.variable_value.url_data
+                            == value.variable_value.url_data
                 },
                 _ => false,
             },
@@ -236,6 +237,7 @@ impl PropertyDeclarationBlock {
 
         let mut first = true;
         let mut declarations = self.explicit_declarations();
+        let all_has_variables = matches!(&all.value, AllShorthand::WithVariables(_));
         for index in 0..=self.declarations.len() {
             if index == all.index {
                 append_serialization(
@@ -250,8 +252,11 @@ impl PropertyDeclarationBlock {
                 break;
             };
             let id = declaration.id();
+            // Pending longhands retain their own grammar when substitution resolves.
             if !id.is_longhand_of(ShorthandId::All)
-                || (index >= all.index && (!all.importance.important() || importance.important()))
+                || (all_has_variables
+                    && index >= all.index
+                    && (!all.importance.important() || importance.important()))
             {
                 append_serialization(
                     dest,

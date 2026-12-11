@@ -724,7 +724,18 @@ impl MallocSizeOf for FontFamily {
 
 #[cfg(feature = "moli")]
 fn can_unquote_family_name(context: &ParserContext, name: &str) -> bool {
-    if name.starts_with("--") || name.eq_ignore_ascii_case("math") {
+    // Reserve generic family names even when they are unavailable on this platform.
+    if name.starts_with("--")
+        || [
+            "math",
+            "ui-serif",
+            "ui-sans-serif",
+            "ui-monospace",
+            "ui-rounded",
+        ]
+        .iter()
+        .any(|keyword| name.eq_ignore_ascii_case(keyword))
+    {
         return false;
     }
     let mut input = Parser::new(name);

@@ -656,6 +656,14 @@ impl PropertyDeclarationBlock {
 
         if let Some((value, _importance)) = self.get(longhand_or_custom) {
             // Step 2
+            #[cfg(feature = "moli")]
+            if let PropertyDeclaration::Custom(custom) = value
+                && let super::CustomDeclarationValue::Unparsed(value) = &custom.value
+                && value.css.is_empty()
+            {
+                // A space allows this valid empty value to round-trip through setProperty.
+                return dest.write_str(" ");
+            }
             value.to_css(dest)
         } else {
             // Step 3
