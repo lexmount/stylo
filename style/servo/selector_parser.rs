@@ -587,6 +587,7 @@ pub enum NonTSPseudoClass {
     UserValid,
     Valid,
     Visited,
+    VolumeLocked,
 }
 
 impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
@@ -689,6 +690,7 @@ impl ToCss for NonTSPseudoClass {
             Self::UserValid => ":user-valid",
             Self::Valid => ":valid",
             Self::Visited => ":visited",
+            Self::VolumeLocked => ":volume-locked",
             Self::Lang(_) | Self::Dir(_) | Self::Heading(_) => unreachable!(),
         })
     }
@@ -741,9 +743,10 @@ impl NonTSPseudoClass {
             Self::UserValid => ElementState::USER_VALID,
             Self::Valid => ElementState::VALID,
             Self::Visited => ElementState::VISITED,
-            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
-                ElementState::empty()
-            },
+            Self::CustomState(_)
+            | Self::Lang(_)
+            | Self::ServoNonZeroBorder
+            | Self::VolumeLocked => ElementState::empty(),
         }
     }
 
@@ -866,6 +869,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "user-valid" => NonTSPseudoClass::UserValid,
             "valid" => NonTSPseudoClass::Valid,
             "visited" => NonTSPseudoClass::Visited,
+            "volume-locked" => NonTSPseudoClass::VolumeLocked,
             "-moz-meter-optimum" => NonTSPseudoClass::MozMeterOptimum,
             "-moz-meter-sub-optimum" => NonTSPseudoClass::MozMeterSubOptimum,
             "-moz-meter-sub-sub-optimum" => NonTSPseudoClass::MozMeterSubSubOptimum,
