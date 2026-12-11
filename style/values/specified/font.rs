@@ -738,12 +738,15 @@ fn can_unquote_family_name(context: &ParserContext, name: &str) -> bool {
     {
         return false;
     }
-    let mut input = Parser::new(name);
-    if !input
-        .expect_ident()
-        .is_ok_and(|ident| ident.as_ref() == name)
-        || !input.is_exhausted()
-    {
+    // The serializer separates identifiers with single spaces. A name with
+    // empty segments or escaped characters would change when parsed again.
+    if !name.split(' ').all(|word| {
+        let mut input = Parser::new(word);
+        input
+            .expect_ident()
+            .is_ok_and(|ident| ident.as_ref() == word)
+            && input.is_exhausted()
+    }) {
         return false;
     }
     if crate::properties::CSSWideKeyword::from_ident(name).is_ok()
@@ -752,6 +755,8 @@ fn can_unquote_family_name(context: &ParserContext, name: &str) -> bool {
     {
         return false;
     }
+    // The family parser tries a generic keyword first, including when
+    // additional identifiers follow it.
     GenericFontFamily::parse(context, &mut Parser::new(name)).is_err()
 }
 
