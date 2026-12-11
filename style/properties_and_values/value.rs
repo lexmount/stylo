@@ -248,51 +248,64 @@ impl SpecifiedIdentFunction {
         context: &ParserContext,
         input: &mut CSSParser,
     ) -> Result<Self, StyleParseError> {
+        input.parse_nested_block(|input| Self::parse_arguments(context, input))
+    }
+
+    pub(crate) fn parse_arguments(
+        context: &ParserContext,
+        input: &mut CSSParser,
+    ) -> Result<Self, StyleParseError> {
         let mut components = vec![];
-        input.parse_nested_block(|input| {
-            while !input.is_exhausted() {
-                let _location = input.current_source_location();
-                match *input.next()? {
-                    Token::Ident(ref ident) => {
-                        components.push(IdentFunctionComponent::Ident(OwnedStr::from(
-                            ident.as_ref().to_owned(),
-                        )));
-                    },
-                    Token::QuotedString(ref string) => {
-                        components.push(IdentFunctionComponent::String(OwnedStr::from(
-                            string.as_ref().to_owned(),
-                        )));
-                    },
-                    Token::Number {
-                        int_value: Some(value),
-                        ..
-                    } => {
-                        components.push(IdentFunctionComponent::Integer(specified::Integer::new(
-                            value,
-                        )));
-                    },
-                    Token::Function(ref name) => {
-                        let function = specified::calc::CalcNode::math_function(context, name)?;
-                        let value =
-                            specified::calc::CalcNode::parse_number_node(context, input, function)?;
-                        components.push(IdentFunctionComponent::CalcNumber(value));
-                    },
-                    _ => return Err(StyleParseError::unexpected_token()),
-                }
-            }
-            if components.is_empty() {
-                return Err(cssparser::ParseError::custom(
-                    StyleParseErrorKind::UnspecifiedError,
-                ));
-            }
-            Ok(())
-        })?;
+        while !input.is_exhausted() {
+            let component = match *input.next()? {
+                Token::Ident(ref ident) => {
+                    IdentFunctionComponent::Ident(OwnedStr::from(ident.as_ref().to_owned()))
+                },
+                Token::QuotedString(ref string) => {
+                    IdentFunctionComponent::String(OwnedStr::from(string.as_ref().to_owned()))
+                },
+                Token::Number {
+                    int_value: Some(value),
+                    ..
+                } => IdentFunctionComponent::Integer(specified::Integer::new(value)),
+                Token::Function(ref name) => {
+                    let function = specified::calc::CalcNode::math_function(context, name)?;
+                    let value =
+                        specified::calc::CalcNode::parse_number_node(context, input, function)?;
+                    IdentFunctionComponent::CalcNumber(value)
+                },
+                _ => return Err(StyleParseError::unexpected_token()),
+            };
+            components.push(component);
+        }
+        if components.is_empty() {
+            return Err(cssparser::ParseError::custom(
+                StyleParseErrorKind::UnspecifiedError,
+            ));
+        }
         Ok(Self {
             components: components.into(),
         })
     }
 
     pub(crate) fn to_computed_ident(&self, context: &computed::Context) -> CustomIdent {
+        let value = self
+            .compute_ident(context, Some(0))
+            .expect("unresolved numbers have a fallback");
+        CustomIdent(Atom::from(value))
+    }
+
+    pub(crate) fn resolve_ident(&self, context: &computed::Context) -> Option<CustomIdent> {
+        self.compute_ident(context, None)
+            .filter(|ident| !ident.is_empty())
+            .map(|ident| CustomIdent(Atom::from(ident)))
+    }
+
+    fn compute_ident(
+        &self,
+        context: &computed::Context,
+        unresolved_number: Option<i32>,
+    ) -> Option<String> {
         let mut result = String::new();
         for component in self.components.iter() {
             match *component {
@@ -304,13 +317,14 @@ impl SpecifiedIdentFunction {
                 IdentFunctionComponent::CalcNumber(ref calc) => {
                     let value = calc
                         .to_number_with_context(context)
+                        .ok()
                         .map(|value| (value + 0.5).floor() as i32)
-                        .unwrap_or_default();
+                        .or(unresolved_number)?;
                     result.push_str(&value.to_string());
                 },
             }
         }
-        CustomIdent(Atom::from(result))
+        Some(result)
     }
 
     pub(crate) fn has_font_relative_length(&self) -> bool {
