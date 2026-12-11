@@ -736,7 +736,13 @@ impl StyleFeaturePlain {
                 equals(inherited())
             },
             StyleFeatureValue::Keyword(CSSWideKeyword::Initial | CSSWideKeyword::Unset) => {
-                equals(initial().as_ref())
+                if let Some(ref scope) = ctx.function_scope {
+                    let value = scope.initial_value(&self.name);
+                    *attr_tainted |= value.is_some_and(|value| value.attr_tainted);
+                    equals(value)
+                } else {
+                    equals(initial().as_ref())
+                }
             },
             StyleFeatureValue::Keyword(_) => false,
         }

@@ -223,6 +223,11 @@ pub(crate) struct FunctionScope<'a> {
 }
 
 impl FunctionScope<'_> {
+    pub(crate) fn initial_value(&self, name: &Name) -> Option<&ComputedRegisteredValue> {
+        self.initial_values
+            .and_then(|values| values.get_for_cssom(name))
+    }
+
     /// Ask the caller to finish an inherited property's cascade before using it.
     pub(crate) fn awaits_caller_binding(
         &self,

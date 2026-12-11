@@ -2211,10 +2211,7 @@ pub fn substitute_references_if_needed_and_apply(
         if let Ok(kw) = css_wide_kw {
             if let Some(ref scope) = context.function_scope {
                 let value = match kw {
-                    CSSWideKeyword::Initial => scope
-                        .initial_values
-                        .and_then(|values| values.get_for_cssom(name))
-                        .cloned(),
+                    CSSWideKeyword::Initial => scope.initial_value(name).cloned(),
                     CSSWideKeyword::Inherit => {
                         inherited_custom_property_value(name, stylist, context).and_then(|value| {
                             let variable = value.to_variable_value();
