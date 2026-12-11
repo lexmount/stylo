@@ -39,14 +39,14 @@ impl CompactAll {
         match &self.value {
             AllShorthand::CSSWideKeyword(keyword) => {
                 declaration.get_css_wide_keyword() == Some(*keyword)
-            },
+            }
             AllShorthand::WithVariables(value) => match declaration {
                 PropertyDeclaration::WithVariables(declaration) => {
                     declaration.value.from_shorthand.is_none()
                         && declaration.value.variable_value == value.variable_value
                         && declaration.value.variable_value.url_data
                             == value.variable_value.url_data
-                },
+                }
                 _ => false,
             },
             AllShorthand::NotSet => false,
@@ -208,7 +208,7 @@ impl PropertyDeclarationBlock {
                 } else {
                     dest.write_str(all.css())
                 })
-            },
+            }
             Err(PropertyDeclarationId::Longhand(id)) if id.is_longhand_of(ShorthandId::All) => {
                 let explicit = self.declarations[all.index..]
                     .iter()
@@ -217,7 +217,7 @@ impl PropertyDeclarationBlock {
                     Some(value) => self.write_property_value(value, dest),
                     None => dest.write_str(all.css()),
                 })
-            },
+            }
             _ => None,
         }
     }
@@ -295,7 +295,7 @@ impl PropertyDeclarationBlock {
                 let declarations = self.shorthand_declarations(shorthand)?;
                 shorthand.get_shorthand_appendable_value(&declarations)?;
                 Some(CssomDeclaration::Pending(shorthand, &value.variable_value))
-            },
+            }
             Err(id) => Some(CssomDeclaration::Property(self.get_explicit(id)?.0)),
         }
     }
@@ -351,6 +351,15 @@ impl PropertyDeclarationBlock {
             return None;
         }
         let list = self.shorthand_declarations(shorthand)?;
+        // A system font resets every variant component. Typed OM can copy
+        // the reset even though there is no authored CSSOM shorthand.
+        if shorthand == ShorthandId::FontVariant
+            && list
+                .iter()
+                .all(|d| matches!(d, PropertyDeclaration::SystemFont(_)))
+        {
+            return Some(read(&list, AppendableValue::Css("normal")));
+        }
         let value = shorthand.get_shorthand_appendable_value(&list)?;
         let available = match value {
             AppendableValue::DeclarationsForShorthand(id, decls) => id.has_longhands_value(decls),
