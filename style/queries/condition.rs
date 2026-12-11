@@ -7,6 +7,7 @@
 //! https://drafts.csswg.org/mediaqueries-4/#typedef-media-condition
 //! https://drafts.csswg.org/css-contain-3/#typedef-container-condition
 
+use super::feature_expression::QueryExpressionValue;
 use super::{FeatureFlags, FeatureType, QueryFeatureExpression, QueryStyleRange};
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::QuirksMode;
@@ -20,6 +21,7 @@ use crate::properties_and_values::value::{
     SpecifiedValue as SpecifiedRegisteredValue,
 };
 use crate::stylesheets::container_rule::AttrReferenceSet;
+use crate::stylesheets::supports_rule::{SupportsCondition, parse_condition_or_declaration};
 use crate::stylesheets::{CssRuleType, CustomMediaEvaluator, Origin, UrlExtraData};
 use crate::stylist::Stylist;
 use crate::values::{AtomString, DashedIdent, computed};
@@ -114,6 +116,94 @@ trait OperationParser: Sized {
 
     // Create an Operation result with the given list of `conditions` using `operator`.
     fn new_operation(conditions: Box<[Self]>, operator: Operator) -> Self;
+}
+
+pub(crate) enum IfTest {
+    Supports(SupportsCondition),
+    Media(QueryCondition),
+    Style(StyleQuery),
+}
+
+pub(crate) enum IfCondition {
+    Else,
+    Test(Box<IfTest>),
+    Not(Box<Self>),
+    Operation(Box<[Self]>, Operator),
+    Unknown,
+}
+
+impl IfCondition {
+    pub(crate) fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        if input
+            .try_parse(|input| input.expect_ident_matching("else"))
+            .is_ok()
+        {
+            return Ok(Self::Else);
+        }
+        Self::parse_internal(context, input, FeatureType::Media, AllowOr::Yes)
+    }
+
+    pub(crate) fn matches(&self, evaluate: &mut impl FnMut(&IfTest) -> KleeneValue) -> KleeneValue {
+        match self {
+            Self::Else => KleeneValue::True,
+            Self::Unknown => KleeneValue::Unknown,
+            Self::Test(test) => evaluate(test),
+            Self::Not(condition) => !condition.matches(evaluate),
+            Self::Operation(conditions, Operator::And) => {
+                KleeneValue::any_false(conditions.iter(), |condition| condition.matches(evaluate))
+            },
+            Self::Operation(conditions, Operator::Or) => {
+                KleeneValue::any(conditions.iter(), |condition| condition.matches(evaluate))
+            },
+        }
+    }
+}
+
+impl OperationParser for IfCondition {
+    fn parse_in_parens(
+        context: &ParserContext,
+        input: &mut Parser,
+        feature_type: FeatureType,
+    ) -> Result<Self, ParseError> {
+        let name = match *input.next()? {
+            Token::ParenthesisBlock => {
+                if let Ok(condition) = input.try_parse(|input| {
+                    input.parse_nested_block(|input| {
+                        Self::parse_internal(context, input, feature_type, AllowOr::Yes)
+                    })
+                }) {
+                    return Ok(condition);
+                }
+                input.parse_nested_block(consume_any_value)?;
+                return Ok(Self::Unknown);
+            },
+            Token::Function(ref name) => name.clone(),
+            _ => return Err(ParseError::unexpected_token()),
+        };
+        if let Ok(parsed) = input.try_parse(|input| {
+            input.parse_nested_block(|input| {
+                match_ignore_ascii_case! { &name,
+                    "supports" => parse_condition_or_declaration(input).map(IfTest::Supports),
+                    "media" => QueryCondition::parse_in_parenthesis_block(context, input, FeatureType::Media)
+                        .map(IfTest::Media),
+                    "style" => StyleQuery::parse(context, input, FeatureType::Container).map(IfTest::Style),
+                    _ => Err(ParseError::unexpected_token()),
+                }
+            })
+        }) {
+            return Ok(Self::Test(Box::new(parsed)));
+        }
+        input.parse_nested_block(consume_any_value)?;
+        Ok(Self::Unknown)
+    }
+
+    fn new_not(inner: Box<Self>) -> Self {
+        Self::Not(inner)
+    }
+
+    fn new_operation(conditions: Box<[Self]>, operator: Operator) -> Self {
+        Self::Operation(conditions, operator)
+    }
 }
 
 fn try_parse_block<'i, T, F>(
@@ -255,18 +345,25 @@ impl StyleQuery {
     ) -> KleeneValue {
         ctx.builder
             .add_flags(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY);
+        self.matches_features(&mut |feature| feature.matches(ctx, attribute_tracker))
+    }
+
+    pub(crate) fn matches_features(
+        &self,
+        evaluate: &mut impl FnMut(&StyleFeature) -> KleeneValue,
+    ) -> KleeneValue {
         match *self {
-            StyleQuery::Feature(ref f) => f.matches(ctx, attribute_tracker),
-            StyleQuery::Not(ref c) => !c.matches(ctx, attribute_tracker),
-            StyleQuery::InParens(ref c) => c.matches(ctx, attribute_tracker),
+            StyleQuery::Feature(ref f) => evaluate(f),
+            StyleQuery::Not(ref c) => !c.matches_features(evaluate),
+            StyleQuery::InParens(ref c) => c.matches_features(evaluate),
             StyleQuery::Operation(ref conditions, op) => {
                 debug_assert!(!conditions.is_empty(), "We never create an empty op");
                 match op {
-                    Operator::And => KleeneValue::any_false(conditions.iter(), |c| {
-                        c.matches(ctx, attribute_tracker)
-                    }),
+                    Operator::And => {
+                        KleeneValue::any_false(conditions.iter(), |c| c.matches_features(evaluate))
+                    },
                     Operator::Or => {
-                        KleeneValue::any(conditions.iter(), |c| c.matches(ctx, attribute_tracker))
+                        KleeneValue::any(conditions.iter(), |c| c.matches_features(evaluate))
                     },
                 }
             },
@@ -353,6 +450,63 @@ impl StyleFeature {
         match self {
             Self::Plain(plain) => plain.matches(ctx, attribute_tracker),
             Self::Range(range) => range.evaluate(ctx, attribute_tracker),
+        }
+    }
+
+    pub(crate) fn for_each_inline_property(
+        &self,
+        mut visit: impl FnMut(&custom_properties::Name) -> bool,
+    ) -> bool {
+        match self {
+            Self::Plain(plain) => visit(&plain.name),
+            Self::Range(range) => range.values().all(|value| match value {
+                QueryExpressionValue::Custom(ident) => visit(&ident.undashed()),
+                _ => true,
+            }),
+        }
+    }
+
+    pub(crate) fn computes_inline_values(
+        &self,
+        ctx: &computed::Context,
+        stylist: &Stylist,
+    ) -> bool {
+        match self {
+            Self::Range(_) => true,
+            Self::Plain(plain) => {
+                matches!(plain.value, StyleFeatureValue::Value(Some(_)))
+                    && !ctx
+                        .custom_property_registration(stylist, &plain.name)
+                        .is_universal()
+            },
+        }
+    }
+
+    pub(crate) fn matches_inline(
+        &self,
+        ctx: &computed::Context,
+        substitutions: &custom_properties::ComputedSubstitutionFunctions,
+        stylist: &Stylist,
+        attribute_tracker: &mut AttributeTracker,
+        attr_tainted: &mut bool,
+    ) -> KleeneValue {
+        // An unresolved value can belong to a declaration currently being
+        // computed, including the declaration containing this condition.
+        if !self.for_each_inline_property(|name| {
+            let registration = ctx.custom_property_registration(stylist, name);
+            let Some(current) = substitutions.get_var(registration, name) else {
+                return true;
+            };
+            *attr_tainted |= current.attr_tainted;
+            !current
+                .as_universal()
+                .is_some_and(|value| value.has_references())
+        }) {
+            return KleeneValue::False;
+        }
+        match self {
+            Self::Plain(plain) => plain.matches_inline(ctx, substitutions, stylist, attr_tainted),
+            Self::Range(range) => range.evaluate_inline(ctx, attribute_tracker, substitutions),
         }
     }
 
@@ -541,6 +695,52 @@ impl StyleFeaturePlain {
                 }
             },
         })
+    }
+
+    fn matches_inline(
+        &self,
+        ctx: &computed::Context,
+        substitutions: &custom_properties::ComputedSubstitutionFunctions,
+        stylist: &Stylist,
+        attr_tainted: &mut bool,
+    ) -> KleeneValue {
+        let registration = ctx.custom_property_registration(stylist, &self.name);
+        let current = substitutions
+            .get_var(registration, &self.name)
+            .map(ComputedRegisteredValue::inner);
+        // Compare CSS values here. The selected branch retains the taint of
+        // values read by the test independently of equality.
+        let equals = |expected: Option<&ComputedRegisteredValue>| {
+            current == expected.map(ComputedRegisteredValue::inner)
+        };
+        let initial = || {
+            registration.initial_value.as_ref().and_then(|value| {
+                custom_properties::compute_variable_value(value, registration, ctx)
+            })
+        };
+        let mut inherited = || {
+            let value =
+                custom_properties::inherited_custom_property_value(&self.name, stylist, ctx);
+            *attr_tainted |= value.is_some_and(|value| value.attr_tainted);
+            value
+        };
+        match &self.value {
+            StyleFeatureValue::Value(None) => !equals(initial().as_ref()),
+            StyleFeatureValue::Value(Some(value)) => {
+                custom_properties::compute_variable_value(value, registration, ctx)
+                    .as_ref()
+                    .is_some_and(|expected| equals(Some(expected)))
+            },
+            StyleFeatureValue::Keyword(CSSWideKeyword::Inherit) => equals(inherited()),
+            StyleFeatureValue::Keyword(CSSWideKeyword::Unset) if registration.inherits() => {
+                equals(inherited())
+            },
+            StyleFeatureValue::Keyword(CSSWideKeyword::Initial | CSSWideKeyword::Unset) => {
+                equals(initial().as_ref())
+            },
+            StyleFeatureValue::Keyword(_) => false,
+        }
+        .into()
     }
 
     fn collect_attribute_references(&self, references: &mut AttrReferenceSet) -> bool {

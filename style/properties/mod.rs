@@ -856,6 +856,8 @@ pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &[
     "inherit",
     #[cfg(feature = "moli")]
     "ident",
+    #[cfg(feature = "moli")]
+    "if",
 ];
 
 fn parse_non_custom_property_declaration_value_into(

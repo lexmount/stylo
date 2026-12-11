@@ -47,6 +47,10 @@ use std::ops::{Index, IndexMut};
 use style_traits::{CssString, CssWriter, ParseError, ParsingMode, StyleParseErrorKind, ToCss};
 use thin_vec::ThinVec;
 
+pub(crate) mod conditional;
+
+use self::conditional::IfFunction;
+
 /// The environment from which to get `env` function values.
 ///
 /// TODO(emilio): If this becomes a bit more complex we should probably move it
@@ -320,6 +324,7 @@ pub(crate) enum SubstitutionFunctionName {
     DynamicIdent(SpecifiedIdentFunction),
     Unparsed(Box<UnparsedSubstitutionArgument>),
     Function(Atom, Box<UnparsedSubstitutionArgument>),
+    Conditional(Box<IfFunction>),
     Invalid,
 }
 
@@ -368,7 +373,7 @@ impl SubstitutionFunctionName {
                 let ident = function.to_computed_ident(context);
                 custom_property_name_from_ident(ident.0.as_ref())
             },
-            Self::Unparsed(_) | Self::Function(..) | Self::Invalid => None,
+            Self::Unparsed(_) | Self::Function(..) | Self::Conditional(_) | Self::Invalid => None,
         }
     }
 
@@ -386,7 +391,7 @@ impl SubstitutionFunctionName {
                 })
                 .map_err(|_| ())?
                 .to_css_string_for_reification(),
-            Self::Function(..) | Self::Invalid => Err(()),
+            Self::Function(..) | Self::Conditional(_) | Self::Invalid => Err(()),
         }
     }
 
@@ -498,6 +503,18 @@ fn reify_variable_references(
 ) -> Result<(), ()> {
     for reference in &references.refs {
         let start = offset + reference.start;
+        if let SubstitutionFunctionName::Conditional(function) = &reference.name {
+            for argument in function.arguments() {
+                reify_variable_references(
+                    css,
+                    &argument.value.references,
+                    start + argument.offset,
+                    cur_pos,
+                    values,
+                )?;
+            }
+            continue;
+        }
         if reference.substitution_kind == SubstitutionFunctionKind::Ident {
             // Typed OM keeps ident() as text while reifying var() calls in its argument.
             let SubstitutionFunctionName::Unparsed(argument) = &reference.name else {
@@ -703,9 +720,11 @@ bitflags! {
         const FUNCTION = 1 << 9;
         /// At least one ident() reference.
         const IDENT = 1 << 10;
+        /// At least one inline conditional can read styles or select a branch.
+        const IF = 1 << 11;
         /// References whose values may depend on the element's attributes or custom properties.
         const CASCADE_DEPENDENCIES =
-            Self::ATTR.0 | Self::VAR.0 | Self::INHERIT.0 | Self::FUNCTION.0 | Self::IDENT.0;
+            Self::ATTR.0 | Self::VAR.0 | Self::INHERIT.0 | Self::FUNCTION.0 | Self::IDENT.0 | Self::IF.0;
     }
 }
 
@@ -824,6 +843,8 @@ pub enum SubstitutionFunctionKind {
     Inherit,
     /// An identifier built from strings, identifiers and integers.
     Ident,
+    /// An inline conditional substitution.
+    If,
     /// A named function defined by `@function`.
     Function,
 }
@@ -837,6 +858,7 @@ impl SubstitutionFunctionKind {
             "attr" => Ok(Self::Attr),
             "inherit" => Ok(Self::Inherit),
             "ident" => cfg!(feature = "moli").then_some(Self::Ident).ok_or(()),
+            "if" => cfg!(feature = "moli").then_some(Self::If).ok_or(()),
             _ => Err(()),
         }
     }
@@ -1440,6 +1462,9 @@ impl VariableValue {
                     dynamic |= reference.substitution_kind == SubstitutionFunctionKind::Attr;
                     stack.push(&argument.references);
                 }
+                if let SubstitutionFunctionName::Conditional(function) = &reference.name {
+                    stack.extend(function.arguments().map(|arg| &arg.value.references));
+                }
                 if reference.substitution_kind != SubstitutionFunctionKind::Attr {
                     continue;
                 }
@@ -1506,7 +1531,9 @@ fn parse_substitution_name(
             let (name, data) = parse_attr_arguments(input, namespaces)?;
             return Ok((SubstitutionFunctionName::Static(name), data));
         },
-        SubstitutionFunctionKind::Ident | SubstitutionFunctionKind::Function => {
+        SubstitutionFunctionKind::Ident
+        | SubstitutionFunctionKind::If
+        | SubstitutionFunctionKind::Function => {
             unreachable!("The function does not take a lookup name")
         },
     };
@@ -1775,6 +1802,21 @@ fn parse_declaration_value_block(
                 if let Some(substitution_kind) = substitution_kind {
                     let (name, attribute_data, fallback, inner_end) =
                         input.parse_nested_block(|input| {
+                            if substitution_kind == SubstitutionFunctionKind::If {
+                                let function = IfFunction::parse(
+                                    input,
+                                    token_start,
+                                    namespaces,
+                                    url_data,
+                                    end_recovery,
+                                )?;
+                                return Ok((
+                                    SubstitutionFunctionName::Conditional(Box::new(function)),
+                                    AttributeData::default(),
+                                    None,
+                                    input.position(),
+                                ));
+                            }
                             let (name, attribute_data) = parse_substitution_first_argument(
                                 input,
                                 token_start,
@@ -1818,10 +1860,17 @@ fn parse_declaration_value_block(
                         SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
                         SubstitutionFunctionKind::Inherit => ReferenceFlags::INHERIT,
                         SubstitutionFunctionKind::Ident => ReferenceFlags::IDENT,
+                        SubstitutionFunctionKind::If => ReferenceFlags::IF,
                         SubstitutionFunctionKind::Function => unreachable!(),
                     };
                     if let Some(argument) = name.argument_value() {
                         references.flags |= argument.references.flags;
+                    }
+                    if let SubstitutionFunctionName::Conditional(function) = &name {
+                        for argument in function.arguments() {
+                            references.flags |=
+                                argument.value.references.flags & !ReferenceFlags::NON_CUSTOM;
+                        }
                     }
                     if name.has_font_relative_length() {
                         references.flags.insert(ReferenceFlags::FONT_UNITS);
@@ -2213,6 +2262,7 @@ pub fn substitute_references_if_needed_and_apply(
         SubstitutionFunctionKind::Env
         | SubstitutionFunctionKind::Inherit
         | SubstitutionFunctionKind::Ident
+        | SubstitutionFunctionKind::If
         | SubstitutionFunctionKind::Function => {
             unreachable!("Only custom properties and attributes have cascade entries")
         },
@@ -2517,6 +2567,15 @@ fn substitute_one_reference<'a>(
     attribute_tracker: &mut AttributeTracker,
     seen: &mut SmallVec<[Name; 8]>,
 ) -> Result<Substitution<'a>, ()> {
+    if let SubstitutionFunctionName::Conditional(function) = &reference.name {
+        return function.substitute(
+            substitution_functions,
+            stylist,
+            computed_context,
+            attribute_tracker,
+            seen,
+        );
+    }
     if reference.substitution_kind == SubstitutionFunctionKind::Ident {
         let argument = reference.argument_value().ok_or(())?;
         let substituted = substitute_internal(
@@ -2704,7 +2763,12 @@ fn substitute_one_reference<'a>(
                     },
                 )
         },
-        (SubstitutionFunctionKind::Ident | SubstitutionFunctionKind::Function, _) => {
+        (
+            SubstitutionFunctionKind::Ident
+            | SubstitutionFunctionKind::If
+            | SubstitutionFunctionKind::Function,
+            _,
+        ) => {
             unreachable!()
         },
         (_, None) => None,
