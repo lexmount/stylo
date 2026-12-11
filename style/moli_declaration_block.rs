@@ -1280,15 +1280,27 @@ mod tests {
             );
             assert!(block.property_priority(longhand));
         }
-        assert_eq!(
-            block.property_value("font-variant").as_deref(),
-            Some("normal")
-        );
+        assert_eq!(block.property_value("font-variant").as_deref(), Some(""));
+        let Some(super::StyleMapValue::Opaque(variant)) = block
+            .block
+            .shorthand_style_value(crate::properties::ShorthandId::FontVariant)
+        else {
+            panic!("missing system font variant reset");
+        };
+        assert_eq!(variant.css_text().as_deref(), Some("normal"));
         assert_ne!(
             block.set_property("color", "blue", false),
             CssSetResult::ParseError
         );
         assert!(block.css_text().contains("font: small-caption !important;"));
+        assert_ne!(
+            block.set_property("font-variant-numeric", "tabular-nums", true),
+            CssSetResult::ParseError
+        );
+        assert_eq!(
+            block.property_value("font-variant").as_deref(),
+            Some("tabular-nums")
+        );
         assert_ne!(
             block.set_property("font-family", "serif", false),
             CssSetResult::ParseError
