@@ -1193,6 +1193,13 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
         let argument_url = argument_url.unwrap_or(&result.url_data);
         let mut arguments =
             parse_function_arguments(arguments, argument_url, namespaces, parameters.len())?;
+        if parameters
+            .iter()
+            .skip(arguments.len())
+            .any(|parameter| parameter.default_value.is_none())
+        {
+            return Err(());
+        }
         if argument_tainted {
             for argument in arguments.iter_mut().flatten() {
                 argument.explicitly_attr_tainted = true;
@@ -1377,9 +1384,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
                 (Cow::Borrowed(result.css_text()), Default::default())
             };
             let tainted = !attr_taint.is_empty() || result.explicitly_attr_tainted;
-            if return_type.is_universal()
-                || CSSWideKeyword::parse(&mut crate::values::Parser::new(&css)).is_ok()
-            {
+            if return_type.is_universal() {
                 return Ok((css.into_owned(), tainted));
             }
             let registration = PropertyDescriptors {
