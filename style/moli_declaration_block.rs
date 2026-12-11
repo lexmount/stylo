@@ -813,15 +813,20 @@ mod tests {
             );
             assert!(block.property_priority(longhand));
         }
-        assert_eq!(
-            block.property_value("font-variant").as_deref(),
-            Some("normal")
-        );
+        assert_eq!(block.property_value("font-variant").as_deref(), Some(""));
         assert_ne!(
             block.set_property("color", "blue", false),
             CssSetResult::ParseError
         );
         assert!(block.css_text().contains("font: small-caption !important;"));
+        assert_ne!(
+            block.set_property("font-variant-numeric", "tabular-nums", true),
+            CssSetResult::ParseError
+        );
+        assert_eq!(
+            block.property_value("font-variant").as_deref(),
+            Some("tabular-nums")
+        );
         assert_ne!(
             block.set_property("font-family", "serif", false),
             CssSetResult::ParseError
