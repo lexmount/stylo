@@ -16,6 +16,7 @@ use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::{ComputedValues, PropertyFlags};
 use crate::selector_parser::AttrValue as SelectorAttrValue;
 use crate::selector_parser::{Direction, PseudoElementCascadeType, SelectorParser};
+use crate::str::{starts_with_ignore_ascii_case, string_as_ascii_lowercase};
 use crate::values::{AtomIdent, AtomString, CSSInteger};
 use crate::{Atom, CaseSensitivityExt, LocalName, Namespace, Prefix};
 use cssparser::{
@@ -86,10 +87,13 @@ pub enum PseudoElement {
     ServoAnonymousTableRow,
     ServoTableGrid,
     ServoTableWrapper,
+
+    // Kept in selector lists for CSSOM, but discarded by the stylist.
+    UnknownWebkit(AtomIdent),
 }
 
 /// The count of all pseudo-elements.
-pub const PSEUDO_COUNT: usize = 34;
+pub const PSEUDO_COUNT: usize = 35;
 
 impl ToCss for PseudoElement {
     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
@@ -154,13 +158,20 @@ impl ToCss for PseudoElement {
             ServoAnonymousTableRow => dest.write_str("::-servo-anonymous-table-row"),
             ServoTableGrid => dest.write_str("::-servo-table-grid"),
             ServoTableWrapper => dest.write_str("::-servo-table-wrapper"),
+            UnknownWebkit(name) => {
+                dest.write_str("::")?;
+                serialize_identifier(name, dest)
+            },
         }
     }
 }
 
 impl ::selectors::parser::PseudoElement for PseudoElement {
     fn accepts_state_pseudo_classes(&self) -> bool {
-        matches!(self, Self::DetailsContent | Self::Picker)
+        matches!(
+            self,
+            Self::DetailsContent | Self::Picker | Self::UnknownWebkit(_)
+        )
     }
 
     // ::slotted() can be followed by a tree-abiding pseudo-element.
@@ -239,6 +250,7 @@ impl PseudoElement {
             PseudoElement::ServoTableGrid => 31,
             PseudoElement::ServoTableWrapper => 32,
             PseudoElement::MozProgressBar => 33,
+            PseudoElement::UnknownWebkit(_) => 34,
         }
     }
 
@@ -270,7 +282,7 @@ impl PseudoElement {
     /// Whether this is an unknown ::-webkit- pseudo-element.
     #[inline]
     pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
-        false
+        matches!(self, Self::UnknownWebkit(_))
     }
 
     /// Whether this pseudo-element is the ::marker pseudo.
@@ -382,6 +394,7 @@ impl PseudoElement {
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
             | PseudoElement::MozProgressBar
+            | PseudoElement::UnknownWebkit(_)
             | PseudoElement::ServoTextControlInnerContainer
             | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
             PseudoElement::ServoAnonymousBox
@@ -972,8 +985,12 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 }
                 ServoTableWrapper
             },
-            _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
-
+            _ => {
+                if self.for_supports_rule || !starts_with_ignore_ascii_case(&name, "-webkit-") {
+                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
+                }
+                UnknownWebkit(AtomIdent::from(string_as_ascii_lowercase(&name).as_ref()))
+            },
         };
 
         Ok(pseudo_element)
