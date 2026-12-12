@@ -92,6 +92,7 @@ inline-size
 input
 inputsourceschange
 invalid
+inverted-colors
 keydown
 keypress
 kind
