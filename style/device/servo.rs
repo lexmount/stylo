@@ -72,6 +72,8 @@ pub struct ServoMediaFeaturePreferences {
     pub prefers_contrast: PrefersContrast,
     /// The current forced colors state.
     pub forced_colors: ForcedColors,
+    /// Whether the display colors are inverted.
+    pub inverted_colors: bool,
 }
 
 impl Default for ServoMediaFeaturePreferences {
@@ -82,6 +84,7 @@ impl Default for ServoMediaFeaturePreferences {
             prefers_reduced_transparency: false,
             prefers_contrast: PrefersContrast::NoPreference,
             forced_colors: ForcedColors::None,
+            inverted_colors: false,
         }
     }
 }
