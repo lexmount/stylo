@@ -12,8 +12,8 @@ use crate::media_queries::MediaType;
 use crate::parser::ParserContext;
 use crate::queries::feature::{AllowsRanges, Evaluator, FeatureFlags, QueryFeatureDescription};
 use crate::queries::values::{
-    Orientation, OverflowBlock, OverflowInline, PrefersColorScheme, eval_overflow_block,
-    eval_overflow_inline,
+    InvertedColors, Orientation, OverflowBlock, OverflowInline, PrefersColorScheme,
+    eval_overflow_block, eval_overflow_inline,
 };
 use crate::values::computed::{CSSPixelLength, Context, Ratio, Resolution};
 use crate::values::specified::color::ForcedColors;
@@ -284,30 +284,11 @@ fn eval_forced_colors(context: &Context, query_value: Option<ForcedColors>) -> b
     }
 }
 
-/// Possible values for the inverted-colors media query.
-/// https://drafts.csswg.org/mediaqueries-5/#inverted
-#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
-#[repr(u8)]
-enum InvertedColors {
-    /// Colors are displayed normally.
-    None,
-    /// All pixels within the displayed area have been inverted.
-    Inverted,
-}
-
 /// https://drafts.csswg.org/mediaqueries-5/#inverted
 fn eval_inverted_colors(context: &Context, query_value: Option<InvertedColors>) -> bool {
     let inverted_colors =
         unsafe { bindings::Gecko_MediaFeatures_InvertedColors(context.device().document()) };
-    let query_value = match query_value {
-        Some(v) => v,
-        None => return inverted_colors,
-    };
-
-    match query_value {
-        InvertedColors::None => !inverted_colors,
-        InvertedColors::Inverted => inverted_colors,
-    }
+    InvertedColors::eval(inverted_colors, query_value)
 }
 
 #[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
