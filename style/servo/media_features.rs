@@ -7,7 +7,10 @@
 use crate::derives::*;
 use crate::media_queries::MediaType;
 use crate::queries::feature::{AllowsRanges, Evaluator, FeatureFlags, QueryFeatureDescription};
-use crate::queries::values::{Orientation, PrefersColorScheme};
+use crate::queries::values::{
+    Orientation, OverflowBlock, OverflowInline, PrefersColorScheme, eval_overflow_block,
+    eval_overflow_inline,
+};
 use crate::values::computed::{CSSPixelLength, Context, Ratio, Resolution};
 use crate::values::specified::color::ForcedColors;
 use std::fmt::Debug;
@@ -374,7 +377,7 @@ fn eval_aspect_ratio(context: &Context) -> Ratio {
 }
 
 /// A list with all the media features that Servo supports.
-pub static MEDIA_FEATURES: [QueryFeatureDescription; 31] = [
+pub static MEDIA_FEATURES: [QueryFeatureDescription; 33] = [
     feature!(
         atom!("width"),
         AllowsRanges::Yes,
@@ -550,6 +553,18 @@ pub static MEDIA_FEATURES: [QueryFeatureDescription; 31] = [
         atom!("video-dynamic-range"),
         AllowsRanges::No,
         keyword_evaluator!(eval_video_dynamic_range, DynamicRange),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("overflow-block"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_overflow_block, OverflowBlock),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("overflow-inline"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_overflow_inline, OverflowInline),
         FeatureFlags::empty(),
     ),
     feature!(
