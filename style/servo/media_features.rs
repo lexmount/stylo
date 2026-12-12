@@ -74,9 +74,11 @@ pub enum DisplayMode {
     MinimalUi,
     Standalone,
     Fullscreen,
+    PictureInPicture,
+    Application,
 }
 
-/// https://w3c.github.io/manifest/#the-display-mode-media-feature
+/// https://drafts.csswg.org/mediaqueries-5/#display-mode
 fn eval_display_mode(_: &Context, query_value: Option<DisplayMode>) -> bool {
     query_value.is_none_or(|value| value == DisplayMode::Browser)
 }
