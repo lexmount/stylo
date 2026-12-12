@@ -115,6 +115,7 @@ impl IfFunction {
         attribute_tracker: &mut AttributeTracker,
         seen: &mut SmallVec<[Name; 8]>,
     ) -> (Option<IfCondition>, bool) {
+        let mut unresolved = 0;
         let Ok(value) = substitute_internal(
             &branch.condition.value,
             substitution_functions,
@@ -123,13 +124,17 @@ impl IfFunction {
             attribute_tracker,
             seen,
             None,
+            Some(&mut unresolved),
         ) else {
             return (None, false);
         };
         let context = self.parser_context(&branch.condition.value.url_data, computed_context);
         let condition = Parser::new(&value.css)
             .parse_entirely(|input| IfCondition::parse(&context, input))
-            .ok();
+            .ok()
+            .filter(|condition| {
+                unresolved == 0 || condition.unresolved_style_values() == unresolved
+            });
         (condition, value.attr_tainted)
     }
 
@@ -210,6 +215,7 @@ impl IfFunction {
                 context,
                 attribute_tracker,
                 seen,
+                None,
                 None,
             )?;
             result.attr_tainted |= attr_tainted;

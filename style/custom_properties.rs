@@ -1095,6 +1095,7 @@ impl SubstitutionFunctionReference {
             attribute_tracker,
             seen,
             None,
+            None,
         ) else {
             return (None, false);
         };
@@ -2140,6 +2141,7 @@ pub fn substitute_references_if_needed_and_apply(
         attribute_tracker,
         &mut SmallVec::new(),
         None,
+        None,
     );
 
     let Ok(substitution) = substitution else {
@@ -2454,6 +2456,7 @@ fn do_substitute_chunk<'a>(
     attribute_tracker: &mut AttributeTracker,
     seen: &mut SmallVec<[Name; 8]>,
     mut attr_taint: Option<&mut AttrTaint>,
+    mut unresolved_condition_values: Option<&mut usize>,
 ) -> Result<Substitution<'a>, ()> {
     if start == end {
         // Empty string. Easy.
@@ -2487,7 +2490,7 @@ fn do_substitute_chunk<'a>(
             )?;
         }
 
-        let substitution = substitute_one_reference(
+        let substitution = match substitute_one_reference(
             css,
             url_data,
             substitution_functions,
@@ -2496,7 +2499,19 @@ fn do_substitute_chunk<'a>(
             computed_context,
             attribute_tracker,
             seen,
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(()) => {
+                let unresolved = unresolved_condition_values.as_deref_mut().ok_or(())?;
+                *unresolved += 1;
+                Substitution::new(
+                    Cow::Borrowed(&css[reference.start..reference.end]),
+                    TokenSerializationType::Function,
+                    TokenSerializationType::Other,
+                    false,
+                )
+            },
+        };
 
         // Optimize the property: var(--...) case to avoid allocating at all.
         if reference.start == start && reference.end == end {
@@ -2583,6 +2598,7 @@ fn substitute_one_reference<'a>(
             attribute_tracker,
             seen,
             None,
+            None,
         )?;
         let parse_context = ident_function_parser_context(&argument.url_data);
         let function = Parser::new(&substituted.css)
@@ -2650,6 +2666,7 @@ fn substitute_one_reference<'a>(
                                 attribute_tracker,
                                 seen,
                                 /* attr_taint */ None,
+                                None,
                             );
                             seen.pop();
                             match result {
@@ -2789,13 +2806,15 @@ fn substitute_one_reference<'a>(
             attribute_tracker,
             seen,
             /* attr_taint */ None,
+            None,
         )?
     };
     substitution.attr_tainted |= argument_attr_tainted;
     Ok(substitution)
 }
 
-/// Replace substitution functions. Return `Err(..)` for invalid at computed time.
+/// Replace substitution functions. Condition parsing can retain failed references
+/// until it knows whether they are part of style comparison values.
 fn substitute_internal<'a>(
     variable_value: &'a VariableValue,
     substitution_functions: &'a ComputedSubstitutionFunctions,
@@ -2804,6 +2823,7 @@ fn substitute_internal<'a>(
     attribute_tracker: &mut AttributeTracker,
     seen: &mut SmallVec<[Name; 8]>,
     attr_taint: Option<&mut AttrTaint>,
+    unresolved_condition_values: Option<&mut usize>,
 ) -> Result<Substitution<'a>, ()> {
     do_substitute_chunk(
         &variable_value.css,
@@ -2819,6 +2839,7 @@ fn substitute_internal<'a>(
         attribute_tracker,
         seen,
         attr_taint,
+        unresolved_condition_values,
     )
 }
 
@@ -2840,6 +2861,7 @@ pub fn substitute<'a>(
         attribute_tracker,
         &mut SmallVec::new(),
         Some(&mut attr_taint),
+        None,
     )?;
     Ok(SubstitutionResult {
         css: v.css,
@@ -2862,6 +2884,7 @@ pub(crate) fn compute_function_argument(
         context,
         attribute_tracker,
         &mut SmallVec::new(),
+        None,
         None,
     )
     .ok()?;
