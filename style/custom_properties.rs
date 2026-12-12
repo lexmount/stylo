@@ -1096,6 +1096,7 @@ impl SubstitutionFunctionReference {
             attribute_tracker,
             traversal,
             None,
+            None,
         ) else {
             return (None, false);
         };
@@ -2181,6 +2182,7 @@ fn substitute_and_apply(
         attribute_tracker,
         &mut traversal,
         None,
+        None,
     );
 
     if traversal.deferred {
@@ -2559,6 +2561,7 @@ fn do_substitute_chunk<'a>(
     attribute_tracker: &mut AttributeTracker,
     traversal: &mut SubstitutionTraversal,
     mut attr_taint: Option<&mut AttrTaint>,
+    mut unresolved_condition_values: Option<&mut usize>,
 ) -> Result<Substitution<'a>, ()> {
     if start == end {
         // Empty string. Easy.
@@ -2592,7 +2595,7 @@ fn do_substitute_chunk<'a>(
             )?;
         }
 
-        let substitution = substitute_one_reference(
+        let substitution = match substitute_one_reference(
             css,
             url_data,
             substitution_functions,
@@ -2601,7 +2604,19 @@ fn do_substitute_chunk<'a>(
             computed_context,
             attribute_tracker,
             traversal,
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(()) => {
+                let unresolved = unresolved_condition_values.as_deref_mut().ok_or(())?;
+                *unresolved += 1;
+                Substitution::new(
+                    Cow::Borrowed(&css[reference.start..reference.end]),
+                    TokenSerializationType::Function,
+                    TokenSerializationType::Other,
+                    false,
+                )
+            },
+        };
 
         // Optimize the property: var(--...) case to avoid allocating at all.
         if reference.start == start && reference.end == end {
@@ -2688,6 +2703,7 @@ fn substitute_one_reference<'a>(
             attribute_tracker,
             traversal,
             None,
+            None,
         )?;
         let parse_context = ident_function_parser_context(&argument.url_data);
         let function = Parser::new(&substituted.css)
@@ -2761,6 +2777,7 @@ fn substitute_one_reference<'a>(
                                 attribute_tracker,
                                 traversal,
                                 /* attr_taint */ None,
+                                None,
                             );
                             traversal.seen.pop();
                             match result {
@@ -2903,13 +2920,15 @@ fn substitute_one_reference<'a>(
             attribute_tracker,
             traversal,
             /* attr_taint */ None,
+            None,
         )?
     };
     substitution.attr_tainted |= argument_attr_tainted;
     Ok(substitution)
 }
 
-/// Replace substitution functions. Return `Err(..)` for invalid at computed time.
+/// Replace substitution functions. Condition parsing can retain failed references
+/// until it knows whether they are part of style comparison values.
 fn substitute_internal<'a>(
     variable_value: &'a VariableValue,
     substitution_functions: &'a ComputedSubstitutionFunctions,
@@ -2918,6 +2937,7 @@ fn substitute_internal<'a>(
     attribute_tracker: &mut AttributeTracker,
     traversal: &mut SubstitutionTraversal,
     mut attr_taint: Option<&mut AttrTaint>,
+    unresolved_condition_values: Option<&mut usize>,
 ) -> Result<Substitution<'a>, ()> {
     let mut result = do_substitute_chunk(
         &variable_value.css,
@@ -2933,6 +2953,7 @@ fn substitute_internal<'a>(
         attribute_tracker,
         traversal,
         attr_taint.as_deref_mut(),
+        unresolved_condition_values,
     )?;
     // A value committed by an animation can already be tainted even if
     // substitution has removed every reference to the original attribute.
@@ -2986,6 +3007,7 @@ pub fn substitute_with_property_lookup<'a>(
             ..Default::default()
         },
         Some(&mut attr_taint),
+        None,
     )?;
     Ok(SubstitutionResult {
         css: v.css,
@@ -3008,6 +3030,7 @@ pub(crate) fn compute_function_argument(
         context,
         attribute_tracker,
         &mut SubstitutionTraversal::default(),
+        None,
         None,
     )
     .ok()?;
