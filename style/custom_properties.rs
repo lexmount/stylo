@@ -2078,7 +2078,14 @@ pub fn get_attr_value_for_cycle_resolution(
     })?;
     let mut parser = Parser::new(&attr);
     // TODO(Bug 2021110): Support namespaced attributes in chained references.
-    let value = VariableValue::parse(&mut parser, None, url_data).map_err(|_| ())?;
+    // Typed attribute contents participate in function substitution and cycle
+    // detection just like a custom property in the same scope.
+    let value = if cfg!(feature = "moli") {
+        VariableValue::parse_function_value(&mut parser, None, url_data)
+    } else {
+        VariableValue::parse(&mut parser, None, url_data)
+    }
+    .map_err(|_| ())?;
     Ok(ComputedRegisteredValue::universal(Arc::new(value)))
 }
 
