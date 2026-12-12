@@ -8,8 +8,8 @@ use crate::derives::*;
 use crate::media_queries::MediaType;
 use crate::queries::feature::{AllowsRanges, Evaluator, FeatureFlags, QueryFeatureDescription};
 use crate::queries::values::{
-    Orientation, OverflowBlock, OverflowInline, PrefersColorScheme, eval_overflow_block,
-    eval_overflow_inline,
+    InvertedColors, Orientation, OverflowBlock, OverflowInline, PrefersColorScheme,
+    eval_overflow_block, eval_overflow_inline,
 };
 use crate::values::computed::{CSSPixelLength, Context, Ratio, Resolution};
 use crate::values::specified::color::ForcedColors;
@@ -84,6 +84,14 @@ fn eval_display_mode(_: &Context, query_value: Option<DisplayMode>) -> bool {
 /// https://drafts.csswg.org/mediaqueries-4/#grid
 fn eval_grid(_: &Context) -> bool {
     false
+}
+
+/// https://drafts.csswg.org/mediaqueries-5/#inverted
+fn eval_inverted_colors(context: &Context, value: Option<InvertedColors>) -> bool {
+    InvertedColors::eval(
+        context.device().media_feature_preferences().inverted_colors,
+        value,
+    )
 }
 
 /// https://drafts.csswg.org/mediaqueries-4/#color
@@ -377,7 +385,7 @@ fn eval_aspect_ratio(context: &Context) -> Ratio {
 }
 
 /// A list with all the media features that Servo supports.
-pub static MEDIA_FEATURES: [QueryFeatureDescription; 33] = [
+pub static MEDIA_FEATURES: [QueryFeatureDescription; 34] = [
     feature!(
         atom!("width"),
         AllowsRanges::Yes,
@@ -535,6 +543,12 @@ pub static MEDIA_FEATURES: [QueryFeatureDescription; 33] = [
         atom!("forced-colors"),
         AllowsRanges::No,
         keyword_evaluator!(eval_forced_colors, ForcedColors),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("inverted-colors"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_inverted_colors, InvertedColors),
         FeatureFlags::empty(),
     ),
     feature!(
