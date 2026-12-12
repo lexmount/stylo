@@ -843,6 +843,18 @@ impl<'a> KeyframeCustomPropertiesBuilder<'a> {
             .cascade_custom_property(context, declaration, priority);
     }
 
+    // A value substituted after the cascade can itself reference attributes
+    // whose contents depend on the bindings in this scope.
+    fn note_attributes(
+        &mut self,
+        context: &mut computed::Context,
+        value: &'a VariableValue,
+        attributes: &mut AttributeTracker,
+    ) {
+        self.cascade
+            .update_attributes_map(context, value, attributes);
+    }
+
     /// Resolves the cascaded custom properties into `context.builder.substitution_functions`.
     pub fn build(
         mut self,
@@ -1309,8 +1321,21 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
         if !parameters.is_empty() {
             // Arguments are evaluated in the caller's scope. Parameter defaults are
             // cascaded separately so they see the other parameters before any locals.
-            context.builder.substitution_functions =
-                ComputedSubstitutionFunctions::new(Some(parent.clone()), None);
+            if arguments
+                .iter()
+                .flatten()
+                .any(|argument| argument.references.flags.intersects(ReferenceFlags::ATTR))
+            {
+                let mut inputs =
+                    KeyframeCustomPropertiesBuilder::new(stylist, &mut context, parent.clone());
+                for argument in arguments.iter().flatten() {
+                    inputs.note_attributes(&mut context, argument, &mut attributes);
+                }
+                inputs.build(&mut context, &mut attributes);
+            } else {
+                context.builder.substitution_functions =
+                    ComputedSubstitutionFunctions::new(Some(parent.clone()), None);
+            }
             for (index, (name, parameter)) in parameter_names.iter().zip(parameters).enumerate() {
                 bindings.inherited.remove(name);
                 let argument = arguments.get(index).and_then(Option::as_ref);
@@ -1369,6 +1394,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             for local in locals.values() {
                 cascade.cascade(&mut context, local, priority);
             }
+            cascade.note_attributes(&mut context, result, &mut attributes);
             cascade.build(&mut context, &mut attributes);
 
             let (css, attr_taint) = if result.has_references() {
