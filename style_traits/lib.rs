@@ -214,6 +214,8 @@ bitflags! {
         /// Media query conditions in the preludes for @media, @custom-media, and @import.
         /// <https://drafts.csswg.org/mediaqueries/>
         const MEDIA_QUERY_CONDITION = 1 << 4;
+        /// Values originating in SVG presentation attributes.
+        const SVG_PRESENTATION_ATTRIBUTE = 1 << 5;
     }
 }
 
