@@ -5,6 +5,8 @@
 //! Common feature values between media and container features.
 
 use crate::derives::*;
+use crate::media_queries::MediaType;
+use crate::values::computed::Context;
 use app_units::Au;
 use euclid::default::Size2D;
 
@@ -43,4 +45,40 @@ impl Orientation {
 pub enum PrefersColorScheme {
     Light,
     Dark,
+}
+
+/// Values for the block-axis overflow media feature.
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+pub(crate) enum OverflowBlock {
+    None,
+    Scroll,
+    Paged,
+}
+
+/// https://drafts.csswg.org/mediaqueries-4/#overflow-block
+pub(crate) fn eval_overflow_block(context: &Context, value: Option<OverflowBlock>) -> bool {
+    let overflow = if context.device().media_type() == MediaType::print() {
+        OverflowBlock::Paged
+    } else {
+        OverflowBlock::Scroll
+    };
+    value.is_none_or(|value| value == overflow)
+}
+
+/// Values for the inline-axis overflow media feature.
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+pub(crate) enum OverflowInline {
+    None,
+    Scroll,
+}
+
+/// https://drafts.csswg.org/mediaqueries-4/#overflow-inline
+pub(crate) fn eval_overflow_inline(context: &Context, value: Option<OverflowInline>) -> bool {
+    let scrolling = context.device().media_type() != MediaType::print();
+    match value {
+        Some(OverflowInline::None) => !scrolling,
+        Some(OverflowInline::Scroll) | None => scrolling,
+    }
 }
