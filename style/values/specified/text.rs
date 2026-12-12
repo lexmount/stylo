@@ -135,7 +135,7 @@ pub enum TextSizeAdjust {
     Auto,
     /// `none`
     None,
-    /// A non-negative percentage that can be resolved at parse time.
+    /// A non-negative percentage, which may depend on element context.
     Percentage(NonNegativePercentage),
     /// A validated percentage calculation that needs element context.
     Dynamic(crate::OwnedStr),
@@ -223,8 +223,14 @@ impl ToCss for TextSizeAdjust {
 impl ToComputedValue for TextSizeAdjust {
     type ComputedValue = Self;
 
-    fn to_computed_value(&self, _: &Context) -> Self::ComputedValue {
-        self.clone()
+    fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
+        match self {
+            Self::Percentage(value) => {
+                let computed = value.to_computed_value(context);
+                Self::Percentage(NonNegativePercentage::from_computed_value(&computed))
+            },
+            _ => self.clone(),
+        }
     }
 
     fn from_computed_value(computed: &Self::ComputedValue) -> Self {
