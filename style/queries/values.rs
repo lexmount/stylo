@@ -47,6 +47,23 @@ pub enum PrefersColorScheme {
     Dark,
 }
 
+/// Values for the inverted-colors media feature.
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+pub(crate) enum InvertedColors {
+    None,
+    Inverted,
+}
+
+impl InvertedColors {
+    pub(crate) fn eval(inverted: bool, value: Option<Self>) -> bool {
+        match value {
+            Some(Self::None) => !inverted,
+            Some(Self::Inverted) | None => inverted,
+        }
+    }
+}
+
 /// Values for the block-axis overflow media feature.
 #[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
 #[repr(u8)]
