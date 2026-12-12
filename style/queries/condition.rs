@@ -143,6 +143,21 @@ impl IfCondition {
         Self::parse_internal(context, input, FeatureType::Media, AllowOr::Yes)
     }
 
+    pub(crate) fn unresolved_style_values(&self) -> usize {
+        let mut count = 0;
+        // Unknown keeps the boolean walk from short-circuiting before a style test.
+        self.matches(&mut |test| {
+            if let IfTest::Style(query) = test {
+                query.matches_features(&mut |feature| {
+                    count += feature.unresolved_values();
+                    KleeneValue::Unknown
+                });
+            }
+            KleeneValue::Unknown
+        });
+        count
+    }
+
     pub(crate) fn matches(&self, evaluate: &mut impl FnMut(&IfTest) -> KleeneValue) -> KleeneValue {
         match self {
             Self::Else => KleeneValue::True,
@@ -466,11 +481,30 @@ impl StyleFeature {
         }
     }
 
+    fn unresolved_values(&self) -> usize {
+        match self {
+            Self::Plain(plain) => match &plain.value {
+                StyleFeatureValue::Value(Some(value)) => value.references.refs.len(),
+                _ => 0,
+            },
+            Self::Range(range) => range
+                .values()
+                .map(|value| match value {
+                    QueryExpressionValue::Function(value) => value.references.refs.len(),
+                    _ => 0,
+                })
+                .sum(),
+        }
+    }
+
     pub(crate) fn computes_inline_values(
         &self,
         ctx: &computed::Context,
         stylist: &Stylist,
     ) -> bool {
+        if self.unresolved_values() != 0 {
+            return false;
+        }
         match self {
             Self::Range(_) => true,
             Self::Plain(plain) => {
@@ -501,7 +535,8 @@ impl StyleFeature {
             !current
                 .as_universal()
                 .is_some_and(|value| value.has_references())
-        }) {
+        }) || self.unresolved_values() != 0
+        {
             return KleeneValue::False;
         }
         match self {
