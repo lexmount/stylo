@@ -652,6 +652,48 @@ mod tests {
 
     #[cfg(feature = "moli")]
     #[test]
+    fn compact_all_omits_redundant_keywords_but_preserves_pending_longhands() {
+        // The author declaration parser orders important declarations last.
+        for (priority, expected) in [
+            ("", "--a: a; all: inherit; --b: b; direction: rtl;"),
+            (
+                " !important",
+                "--a: a; --b: b; direction: rtl; all: inherit !important;",
+            ),
+        ] {
+            let block = parse_declaration_block(&format!(
+                "--a: a; all: inherit{priority}; --b: b; height: inherit{priority}; direction: rtl;"
+            ));
+            assert_eq!(block.css_text(), expected);
+            assert_eq!(block.property_value("height").as_deref(), Some("inherit"));
+            assert_eq!(block.property_priority("height"), !priority.is_empty());
+        }
+        let pending = parse_declaration_block("all: var(--x); height: var(--x);");
+        assert_eq!(pending.css_text(), "all: var(--x); height: var(--x);");
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn literal_generic_family_names_keep_their_quotes() {
+        for family in [
+            "math",
+            "MATH",
+            "ui-serif",
+            "ui-sans-serif",
+            "ui-monospace",
+            "ui-rounded",
+        ] {
+            let value = format!("\"{family}\"");
+            let block = parse_declaration_block(&format!("font-family: {value};"));
+            assert_eq!(
+                block.property_value("font-family").as_deref(),
+                Some(value.as_str())
+            );
+        }
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
     fn compact_all_preserves_an_overriding_shorthand_with_the_same_tokens() {
         for priority in ["", " !important"] {
             let mut block =
