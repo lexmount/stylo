@@ -1047,7 +1047,11 @@ impl FontSize {
                     }
                 },
             };
-        let size = NonNegative(Self::quantize_font_size(size));
+        // Moli needs the CSS size for inheritance, CSSOM and shaping. Font-cache
+        // rounding here also rounds every descendant's percentage or em base.
+        #[cfg(not(feature = "moli"))]
+        let size = Self::quantize_font_size(size);
+        let size = NonNegative(size);
         computed::FontSize {
             computed_size: size,
             used_size: size,

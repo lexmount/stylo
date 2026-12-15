@@ -269,6 +269,16 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
 
     /// Compute a few common flags for both text and element's style.
     fn set_bits(&mut self) {
+        #[cfg(feature = "moli")]
+        if self
+            .style
+            .device
+            .is_dark_color_scheme(self.style.color_scheme)
+        {
+            self.style
+                .add_flags(ComputedValueFlags::USES_DARK_COLOR_SCHEME);
+        }
+
         let box_style = self.style.get_box();
         let display = box_style.clone_display();
 
