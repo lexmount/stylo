@@ -1165,6 +1165,18 @@ impl<'a> Cascade<'a> {
                 .builder
                 .add_flags(ComputedValueFlags::HAS_OWN_VISIBILITY);
         }
+        #[cfg(feature = "moli")]
+        if longhand_id == LonghandId::Color
+            && !can_skip_apply
+            && !matches!(
+                &*declaration,
+                PropertyDeclaration::Color(value) if matches!(value.0, specified::Color::CurrentColor)
+            )
+        {
+            context
+                .builder
+                .add_flags(ComputedValueFlags::HAS_OWN_TEXT_COLOR);
+        }
         if origin.is_author_origin() {
             self.author_specified.insert(longhand_id);
         }

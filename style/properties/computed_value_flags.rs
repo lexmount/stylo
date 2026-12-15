@@ -150,6 +150,11 @@ bitflags! {
         /// The used color scheme for native painting, resolved like light-dark().
         #[cfg(feature = "moli")]
         const USES_DARK_COLOR_SCHEME = 1 << 29;
+
+        /// The winning color declaration supplies the element's text color.
+        /// CSS-wide inheritance and currentColor keep using the parent color.
+        #[cfg(feature = "moli")]
+        const HAS_OWN_TEXT_COLOR = 1 << 30;
     }
 }
 
