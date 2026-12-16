@@ -14,11 +14,11 @@ type = "Negative"
 
 # https://drafts.csswg.org/css-counter-styles/#counter-style-negative
 [prefix]
-type = "Symbol"
+type = "DescriptorSymbol"
 
 # https://drafts.csswg.org/css-counter-styles/#counter-style-suffix
 [suffix]
-type = "Symbol"
+type = "DescriptorSymbol"
 
 # https://drafts.csswg.org/css-counter-styles/#counter-style-range
 [range]
@@ -34,7 +34,7 @@ type = "Fallback"
 
 # https://drafts.csswg.org/css-counter-styles/#descdef-counter-style-symbols
 [symbols]
-type = "Symbols"
+type = "DescriptorSymbols"
 
 # https://drafts.csswg.org/css-counter-styles/#descdef-counter-style-additive-symbols
 [additive-symbols]
