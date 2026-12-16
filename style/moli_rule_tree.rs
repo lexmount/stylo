@@ -2224,6 +2224,52 @@ mod tests {
     }
 
     #[test]
+    fn counter_style_descriptors_accept_images_as_single_symbols() {
+        let view = parse_counter_style_rule_view(
+            r#"@counter-style steps {
+                system: numeric;
+                symbols: zero "one" url(two.svg);
+                prefix: url(start.svg);
+                suffix: linear-gradient(yellow, blue);
+                negative: url(minus.svg) ")";
+                pad: 3 url(space.svg);
+            }"#,
+        )
+        .expect("an image can be one of the symbols of a numeric counter");
+        for descriptor in [
+            r#"symbols: zero "one" url("two.svg");"#,
+            r#"prefix: url("start.svg");"#,
+            "suffix: linear-gradient(yellow, blue);",
+            r#"negative: url("minus.svg") ")";"#,
+            r#"pad: 3 url("space.svg");"#,
+        ] {
+            assert!(view.css_text.contains(descriptor), "{}", view.css_text);
+        }
+
+        let view = parse_counter_style_rule_view(
+            r#"@counter-style ranks {
+                system: additive;
+                additive-symbols: 2 url(pair.svg), 1 "I";
+                prefix: url(bad.svg) extra;
+                suffix: linear-gradient(red, );
+            }"#,
+        )
+        .expect("additive symbols can use images");
+        assert!(
+            view.css_text
+                .contains(r#"additive-symbols: 2 url("pair.svg"), 1 "I";"#)
+        );
+        assert!(!view.css_text.contains("prefix:"));
+        assert!(!view.css_text.contains("suffix:"));
+        assert!(
+            parse_counter_style_rule_view(
+                "@counter-style bad { system: numeric; symbols: linear-gradient(red, blue); }"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn stylesheet_rule_views_include_counter_style_rules() {
         let rules = parse_stylesheet_rule_views(
             r#"@counter-style thumbs { system: cyclic; symbols: "*"; suffix: " "; }"#,
