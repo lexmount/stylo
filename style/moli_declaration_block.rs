@@ -985,6 +985,28 @@ mod tests {
 
     #[cfg(feature = "moli")]
     #[test]
+    fn text_indent_requires_a_length_or_percentage_and_unique_flags() {
+        let mut block = parse_declaration_block("text-indent: each-line -15% HANGING");
+        let expected = Some("-15% hanging each-line");
+        assert_eq!(block.property_value("text-indent").as_deref(), expected);
+
+        for invalid in [
+            "hanging each-line",
+            "hanging 1em hanging",
+            "2px each-line each-line",
+            "1em hanging 2em",
+        ] {
+            assert_eq!(
+                block.set_property("text-indent", invalid, false),
+                CssSetResult::ParseError,
+                "{invalid}"
+            );
+            assert_eq!(block.property_value("text-indent").as_deref(), expected);
+        }
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
     fn break_longhands_keep_modern_values_out_of_legacy_shorthands() {
         let mut block = parse_declaration_block(
             "break-before: recto; break-after: column; break-inside: avoid-region",
