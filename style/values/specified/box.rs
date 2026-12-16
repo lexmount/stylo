@@ -2046,6 +2046,20 @@ pub enum BreakBetween {
     Avoid,
     Left,
     Right,
+    #[cfg(feature = "moli")]
+    AvoidPage,
+    #[cfg(feature = "moli")]
+    AvoidColumn,
+    #[cfg(feature = "moli")]
+    AvoidRegion,
+    #[cfg(feature = "moli")]
+    Column,
+    #[cfg(feature = "moli")]
+    Region,
+    #[cfg(feature = "moli")]
+    Recto,
+    #[cfg(feature = "moli")]
+    Verso,
 }
 
 impl BreakBetween {
@@ -2061,7 +2075,7 @@ impl BreakBetween {
             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                 Ok(break_value)
             },
-            BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -2078,7 +2092,7 @@ impl BreakBetween {
                 self.to_css(dest)
             },
             BreakBetween::Page => dest.write_str("always"),
-            BreakBetween::Always => Ok(()),
+            _ => Ok(()),
         }
     }
 }
@@ -2109,6 +2123,8 @@ pub enum BreakWithin {
     Avoid,
     AvoidPage,
     AvoidColumn,
+    #[cfg(feature = "moli")]
+    AvoidRegion,
 }
 
 impl BreakWithin {
@@ -2121,9 +2137,7 @@ impl BreakWithin {
         let break_value = BreakWithin::parse(input)?;
         match break_value {
             BreakWithin::Auto | BreakWithin::Avoid => Ok(break_value),
-            BreakWithin::AvoidPage | BreakWithin::AvoidColumn => {
-                Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
-            },
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -2137,7 +2151,7 @@ impl BreakWithin {
     {
         match *self {
             BreakWithin::Auto | BreakWithin::Avoid => self.to_css(dest),
-            BreakWithin::AvoidPage | BreakWithin::AvoidColumn => Ok(()),
+            _ => Ok(()),
         }
     }
 }
