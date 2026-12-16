@@ -1430,6 +1430,47 @@ mod tests {
     }
 
     #[test]
+    fn serialize_unresolved_math_functions_at_the_calculation_root() {
+        static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
+        for (property, value) in [
+            ("orphans", "pow(2, sign(1em - 18px))"),
+            ("opacity", "pow(2, sqrt(sibling-index()))"),
+            ("opacity", "sqrt(sibling-index())"),
+            ("opacity", "log(sibling-index(), 2)"),
+            ("opacity", "exp(sibling-index())"),
+            ("opacity", "sin(sibling-index())"),
+            ("opacity", "cos(sibling-index())"),
+            ("opacity", "tan(sibling-index())"),
+            ("rotate", "asin(sibling-index())"),
+            ("rotate", "acos(sibling-index())"),
+            ("rotate", "atan(sibling-index())"),
+            ("rotate", "atan2(1em, 2px)"),
+        ] {
+            let wrapped = format!("calc({value})");
+            for input in [value, &wrapped] {
+                let block = parse_declaration_block(&format!("{property}: {input};"));
+                assert_eq!(
+                    block.property_value(property).as_deref(),
+                    Some(wrapped.as_str()),
+                    "{property}: {input}"
+                );
+            }
+        }
+
+        for (value, expected) in [
+            ("pow(2, 3)", "calc(8)"),
+            (
+                "min(1, pow(2, sibling-index()))",
+                "min(1, pow(2, sibling-index()))",
+            ),
+            ("hypot(1, sibling-index())", "hypot(1, sibling-index())"),
+        ] {
+            let block = parse_declaration_block(&format!("opacity: {value};"));
+            assert_eq!(block.property_value("opacity").as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn trig_math_preserves_percentage_type_instead_of_accepting_number_arguments() {
         for value in [
             "calc(1px * pow(tan(atan2(50%, 1px)), 1))",
