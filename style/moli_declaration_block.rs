@@ -1086,6 +1086,34 @@ mod tests {
 
     #[cfg(feature = "moli")]
     #[test]
+    fn break_longhands_keep_modern_values_out_of_legacy_shorthands() {
+        let mut block = parse_declaration_block(
+            "break-before: recto; break-after: column; break-inside: avoid-region",
+        );
+        for (suffix, value) in [
+            ("before", "recto"),
+            ("after", "column"),
+            ("inside", "avoid-region"),
+        ] {
+            let property = format!("break-{suffix}");
+            let legacy = format!("page-{property}");
+            assert_eq!(block.property_value(&property).as_deref(), Some(value));
+            assert_eq!(block.property_value(&legacy).as_deref(), Some(""));
+            assert_eq!(
+                block.set_property(&legacy, value, false),
+                CssSetResult::ParseError
+            );
+        }
+        assert_eq!(
+            block.set_property("break-inside", "region", false),
+            CssSetResult::ParseError
+        );
+        block.set_property("page-break-after", "always", false);
+        assert_eq!(block.property_value("break-after").as_deref(), Some("page"));
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
     fn filter_lists_preserve_url_references_and_reject_invalid_items() {
         let mut block =
             parse_declaration_block("filter: url(#first) blur(4px) url(filters.svg#last)");
