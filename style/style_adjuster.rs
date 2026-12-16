@@ -269,7 +269,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
 
     /// Compute a few common flags for both text and element's style.
     fn set_bits(&mut self) {
-        #[cfg(feature = "moli")]
         if self
             .style
             .device

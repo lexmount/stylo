@@ -462,11 +462,7 @@ impl Device {
                 | SystemColor::Infobackground
                 | SystemColor::Menu
                 | SystemColor::Scrollbar
-                | SystemColor::Window => {
-                    // Moli uses Chromium's dark Canvas for CSS and native controls.
-                    let gray = if cfg!(feature = "moli") { 18 } else { 30 };
-                    srgb(gray, gray, gray)
-                },
+                | SystemColor::Window => srgb(18, 18, 18),
                 SystemColor::Canvastext
                 // Deprecated system colors (CSS Color 4) mapped to Canvastext.
                 | SystemColor::Captiontext
@@ -596,7 +592,6 @@ mod tests {
 
     #[test]
     fn canvas_and_its_window_alias_follow_the_used_scheme() {
-        let gray = if cfg!(feature = "moli") { 18 } else { 30 };
         for keyword in [SystemColor::Canvas, SystemColor::Window] {
             assert_eq!(
                 Device::system_color_for_scheme(keyword, false),
@@ -604,7 +599,7 @@ mod tests {
             );
             assert_eq!(
                 Device::system_color_for_scheme(keyword, true),
-                AbsoluteColor::srgb_legacy(gray, gray, gray, 1.0),
+                AbsoluteColor::srgb_legacy(18, 18, 18, 1.0),
             );
         }
     }

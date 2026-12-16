@@ -148,7 +148,6 @@ bitflags! {
         const HAS_OWN_VISIBILITY = 1 << 28;
 
         /// The used color scheme for native painting, resolved like light-dark().
-        #[cfg(feature = "moli")]
         const USES_DARK_COLOR_SCHEME = 1 << 29;
     }
 }
