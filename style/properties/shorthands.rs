@@ -4134,8 +4134,8 @@ pub mod grid {
     use crate::parser::Parse;
     use crate::properties::longhands::{grid_auto_columns, grid_auto_flow, grid_auto_rows};
     use crate::values::generics::grid::GridTemplateComponent;
+    use crate::values::specified::ImplicitGridTracks;
     use crate::values::specified::position::{GridAutoFlow, GridTemplateAreas};
-    use crate::values::specified::{GenericGridTemplateComponent, ImplicitGridTracks};
 
     pub fn parse_value(
         context: &ParserContext,
@@ -4237,16 +4237,11 @@ pub mod grid {
                 return Ok(());
             }
 
+            // Both auto-flow forms accept a full track list on the opposite
+            // axis. Only the template-areas syntax excludes repeat().
             if self.grid_auto_flow.contains(GridAutoFlow::COLUMN) {
                 if !self.grid_auto_rows.is_initial() || !self.grid_template_columns.is_initial() {
                     return Ok(());
-                }
-
-                if let GenericGridTemplateComponent::TrackList(ref list) = *self.grid_template_rows
-                {
-                    if !list.is_explicit() {
-                        return Ok(());
-                    }
                 }
 
                 self.grid_template_rows.to_css(dest)?;
@@ -4265,12 +4260,6 @@ pub mod grid {
 
             if !self.grid_auto_columns.is_initial() || !self.grid_template_rows.is_initial() {
                 return Ok(());
-            }
-
-            if let GenericGridTemplateComponent::TrackList(ref list) = *self.grid_template_columns {
-                if !list.is_explicit() {
-                    return Ok(());
-                }
             }
 
             dest.write_str("auto-flow")?;
