@@ -1430,6 +1430,37 @@ impl TouchAction {
     }
 }
 
+#[cfg(all(test, feature = "moli"))]
+#[test]
+fn touch_action_accepts_one_direction_per_axis() {
+    crate::moli_declaration_block::with_detached_style_context(|context| {
+        let parse = |css: &str| {
+            Parser::new(css)
+                .parse_entirely(|input| TouchAction::parse(context, input))
+                .ok()
+        };
+        for axis in [
+            ["pan-x", "pan-left", "pan-right"],
+            ["pan-y", "pan-up", "pan-down"],
+        ] {
+            for keyword in axis {
+                let action = parse(keyword).unwrap();
+                assert_eq!(action.to_css_string(), keyword);
+                let typed = action.to_typed_value_list().unwrap();
+                assert!(
+                    matches!(typed.values.as_slice(), [TypedValue::Keyword(k)] if k.0 == keyword)
+                );
+                for other in axis {
+                    assert!(parse(&format!("{keyword} {other}")).is_none());
+                }
+            }
+        }
+        let mixed = parse("pinch-zoom pan-down PAN-LEFT").unwrap();
+        assert_eq!(mixed.to_css_string(), "pan-left pan-down pinch-zoom");
+        assert!(mixed.to_typed_value_list().is_none());
+    });
+}
+
 #[derive(
     Clone,
     Copy,
