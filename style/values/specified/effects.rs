@@ -284,7 +284,7 @@ impl Filter {
 impl Parse for Filter {
     #[inline]
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        if (cfg!(feature = "gecko")
+        if (cfg!(any(feature = "gecko", feature = "moli"))
             || context
                 .parsing_mode
                 .contains(ParsingMode::SVG_PRESENTATION_ATTRIBUTE))
