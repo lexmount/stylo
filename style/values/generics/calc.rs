@@ -2472,6 +2472,30 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
     where
         W: Write,
     {
+        // Unresolved trigonometric and exponential operations serialize as
+        // calculations at the root. Their operands already use calculation
+        // syntax, so nested functions need no additional wrapper.
+        if matches!(level, ArgumentLevel::CalculationRoot)
+            && matches!(
+                self,
+                Self::Sin(_)
+                    | Self::Cos(_)
+                    | Self::Tan(_)
+                    | Self::Asin(_)
+                    | Self::Acos(_)
+                    | Self::Atan(_)
+                    | Self::Atan2(..)
+                    | Self::Pow(..)
+                    | Self::Sqrt(_)
+                    | Self::Log(..)
+                    | Self::Exp(_)
+            )
+        {
+            dest.write_str("calc(")?;
+            self.to_css_impl(dest, ArgumentLevel::ArgumentRoot)?;
+            return dest.write_char(')');
+        }
+
         let write_closing_paren = match self {
             Self::MinMax(_, op) => {
                 dest.write_str(match op {
