@@ -1316,11 +1316,15 @@ impl Parse for WillChange {
     ToShmem,
     ToTyped,
 )]
-#[css(bitflags(single = "none,auto,manipulation", mixed = "pan-x,pan-y,pinch-zoom"))]
+#[css(bitflags(
+    single = "none,auto,manipulation",
+    mixed = "pan-left,pan-right,pan-x,pan-up,pan-down,pan-y,pinch-zoom",
+    overlapping_bits
+))]
 #[repr(C)]
-pub struct TouchAction(u8);
+pub struct TouchAction(u16);
 bitflags! {
-    impl TouchAction: u8 {
+    impl TouchAction: u16 {
         /// `none` variant
         const NONE = 1 << 0;
         /// `auto` variant
@@ -1333,6 +1337,17 @@ bitflags! {
         const MANIPULATION = 1 << 4;
         /// `pinch-zoom` variant
         const PINCH_ZOOM = 1 << 5;
+        // Sharing the axis bit rejects any second keyword on that axis.
+        // List directions first above so ToCss and ToTyped consume the
+        // shared bit before considering the unrestricted axis keyword.
+        /// `pan-left` variant
+        const PAN_LEFT = TouchAction::PAN_X.bits() | (1 << 6);
+        /// `pan-right` variant
+        const PAN_RIGHT = TouchAction::PAN_X.bits() | (1 << 7);
+        /// `pan-up` variant
+        const PAN_UP = TouchAction::PAN_Y.bits() | (1 << 8);
+        /// `pan-down` variant
+        const PAN_DOWN = TouchAction::PAN_Y.bits() | (1 << 9);
     }
 }
 
@@ -1342,6 +1357,37 @@ impl TouchAction {
     pub fn auto() -> TouchAction {
         TouchAction::AUTO
     }
+}
+
+#[cfg(all(test, feature = "servo"))]
+#[test]
+fn touch_action_accepts_one_direction_per_axis() {
+    crate::moli_declaration_block::with_detached_style_context(|context| {
+        let parse = |css: &str| {
+            Parser::new(css)
+                .parse_entirely(|input| TouchAction::parse(context, input))
+                .ok()
+        };
+        for axis in [
+            ["pan-x", "pan-left", "pan-right"],
+            ["pan-y", "pan-up", "pan-down"],
+        ] {
+            for keyword in axis {
+                let action = parse(keyword).unwrap();
+                assert_eq!(action.to_css_string(), keyword);
+                let typed = action.to_typed_value_list().unwrap();
+                assert!(
+                    matches!(typed.values.as_slice(), [TypedValue::Keyword(k)] if k.0 == keyword)
+                );
+                for other in axis {
+                    assert!(parse(&format!("{keyword} {other}")).is_none());
+                }
+            }
+        }
+        let mixed = parse("pinch-zoom pan-down PAN-LEFT").unwrap();
+        assert_eq!(mixed.to_css_string(), "pan-left pan-down pinch-zoom");
+        assert!(mixed.to_typed_value_list().is_none());
+    });
 }
 
 #[derive(
