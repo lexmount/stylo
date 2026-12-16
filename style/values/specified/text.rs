@@ -1117,8 +1117,8 @@ impl Parse for TextIndent {
                 }
             }
 
-            // Servo doesn't support the keywords, so just break and let the caller deal with it.
-            if cfg!(feature = "servo") {
+            // Moli consumes both flags, but standalone Servo only supports the length.
+            if cfg!(all(feature = "servo", not(feature = "moli"))) {
                 break;
             }
 
