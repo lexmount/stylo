@@ -420,13 +420,18 @@ impl Device {
         system_color: SystemColor,
         color_scheme_flags: ColorSchemeFlags,
     ) -> AbsoluteColor {
+        Self::system_color_for_scheme(system_color, self.is_dark_color_scheme(color_scheme_flags))
+    }
+
+    /// Resolve a system color when the element's used color scheme is already known.
+    pub fn system_color_for_scheme(system_color: SystemColor, dark: bool) -> AbsoluteColor {
         fn srgb(r: u8, g: u8, b: u8) -> AbsoluteColor {
             AbsoluteColor::srgb_legacy(r, g, b, 1f32)
         }
 
         // Refer to spec
         // <https://www.w3.org/TR/css-color-4/#css-system-colors>
-        if self.is_dark_color_scheme(color_scheme_flags) {
+        if dark {
             match system_color {
                 SystemColor::Accentcolor => srgb(10, 132, 255),
                 SystemColor::Accentcolortext => srgb(255, 255, 255),
@@ -457,7 +462,11 @@ impl Device {
                 | SystemColor::Infobackground
                 | SystemColor::Menu
                 | SystemColor::Scrollbar
-                | SystemColor::Window => srgb(30, 30, 30),
+                | SystemColor::Window => {
+                    // Moli uses Chromium's dark Canvas for CSS and native controls.
+                    let gray = if cfg!(feature = "moli") { 18 } else { 30 };
+                    srgb(gray, gray, gray)
+                },
                 SystemColor::Canvastext
                 // Deprecated system colors (CSS Color 4) mapped to Canvastext.
                 | SystemColor::Captiontext
@@ -584,6 +593,21 @@ fn used_color_scheme_is_dark(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_and_its_window_alias_follow_the_used_scheme() {
+        let gray = if cfg!(feature = "moli") { 18 } else { 30 };
+        for keyword in [SystemColor::Canvas, SystemColor::Window] {
+            assert_eq!(
+                Device::system_color_for_scheme(keyword, false),
+                AbsoluteColor::WHITE
+            );
+            assert_eq!(
+                Device::system_color_for_scheme(keyword, true),
+                AbsoluteColor::srgb_legacy(gray, gray, gray, 1.0),
+            );
+        }
+    }
 
     #[test]
     fn used_color_scheme_honors_supported_schemes_and_user_preference() {
