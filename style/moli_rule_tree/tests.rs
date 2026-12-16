@@ -760,3 +760,55 @@ fn page_descriptor_fragments_expand_only_valid_page_declarations() {
         assert!(parse("margin-top", invalid).is_none());
     }
 }
+
+#[cfg(feature = "moli")]
+fn first_rule_text(css: &str) -> Option<String> {
+    let sheet = parse_sheet(css);
+    let guard = sheet.shared_lock.read();
+    let rule = sheet.contents(&guard).rules(&guard).first()?;
+    Some(rule.to_css_string(&guard))
+}
+
+#[cfg(feature = "moli")]
+#[test]
+fn counter_style_descriptors_accept_images_as_single_symbols() {
+    let view = first_rule_text(
+        r#"@counter-style steps {
+            system: numeric;
+            symbols: zero "one" url(two.svg);
+            prefix: url(start.svg);
+            suffix: linear-gradient(yellow, blue);
+            negative: url(minus.svg) ")";
+            pad: 3 url(space.svg);
+        }"#,
+    )
+    .expect("an image can be one of the symbols of a numeric counter");
+    for descriptor in [
+        r#"symbols: zero "one" url("two.svg");"#,
+        r#"prefix: url("start.svg");"#,
+        "suffix: linear-gradient(yellow, blue);",
+        r#"negative: url("minus.svg") ")";"#,
+        r#"pad: 3 url("space.svg");"#,
+    ] {
+        assert!(view.contains(descriptor), "{}", view);
+    }
+
+    let view = first_rule_text(
+        r#"@counter-style ranks {
+            system: additive;
+            additive-symbols: 2 url(pair.svg), 1 "I";
+            prefix: url(bad.svg) extra;
+            suffix: linear-gradient(red, );
+        }"#,
+    )
+    .expect("additive symbols can use images");
+    assert!(view.contains(r#"additive-symbols: 2 url("pair.svg"), 1 "I";"#));
+    assert!(!view.contains("prefix:"));
+    assert!(!view.contains("suffix:"));
+    assert!(
+        first_rule_text(
+            "@counter-style bad { system: numeric; symbols: linear-gradient(red, blue); }"
+        )
+        .is_none()
+    );
+}
