@@ -912,13 +912,17 @@ pub enum ScrollSnapStrictness {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+#[cfg_attr(not(feature = "moli"), derive(ToTyped), typed(todo_derive_fields))]
 pub struct ScrollSnapType {
     axis: ScrollSnapAxis,
     strictness: ScrollSnapStrictness,
+    // CSSOM omits the default strictness. Typed OM needs the original
+    // component count even when the two spellings have the same effect.
+    #[cfg(feature = "moli")]
+    #[serde(default)]
+    explicit_proximity: bool,
 }
 
 impl ScrollSnapType {
@@ -928,7 +932,30 @@ impl ScrollSnapType {
         Self {
             axis: ScrollSnapAxis::Both,
             strictness: ScrollSnapStrictness::None,
+            #[cfg(feature = "moli")]
+            explicit_proximity: false,
         }
+    }
+
+    /// Preserve explicit strictness when copying a property-bound Typed OM value.
+    #[cfg(feature = "moli")]
+    pub fn specified_components_to_css_string(&self) -> String {
+        let mut css = self.to_css_string();
+        if self.explicit_proximity {
+            css.push_str(" proximity");
+        }
+        css
+    }
+}
+
+#[cfg(feature = "moli")]
+impl ToTyped for ScrollSnapType {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        if self.explicit_proximity || self.strictness == ScrollSnapStrictness::Mandatory {
+            return Err(());
+        }
+        dest.push(TypedValue::Keyword(KeywordValue(self.to_css_string())));
+        Ok(())
     }
 }
 
@@ -943,10 +970,13 @@ impl Parse for ScrollSnapType {
         }
 
         let axis = ScrollSnapAxis::parse(input)?;
-        let strictness = input
-            .try_parse(ScrollSnapStrictness::parse)
-            .unwrap_or(ScrollSnapStrictness::Proximity);
-        Ok(Self { axis, strictness })
+        let strictness = input.try_parse(ScrollSnapStrictness::parse).ok();
+        Ok(Self {
+            axis,
+            strictness: strictness.unwrap_or(ScrollSnapStrictness::Proximity),
+            #[cfg(feature = "moli")]
+            explicit_proximity: strictness == Some(ScrollSnapStrictness::Proximity),
+        })
     }
 }
 
@@ -965,6 +995,43 @@ impl ToCss for ScrollSnapType {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "moli"))]
+#[test]
+fn scroll_snap_type_reifies_only_standalone_keywords() {
+    crate::moli_declaration_block::with_detached_style_context(|context| {
+        let parse = |css: &str| {
+            Parser::new(css)
+                .parse_entirely(|input| ScrollSnapType::parse(context, input))
+                .ok()
+        };
+        for keyword in ["none", "x", "y", "block", "inline", "both"] {
+            let value = parse(keyword).unwrap();
+            assert!(matches!(
+                value.to_typed_value_list().unwrap().values.as_slice(),
+                [TypedValue::Keyword(k)] if k.0 == keyword
+            ));
+        }
+        let pair = parse("INLINE /* separator */ Proximity").unwrap();
+        assert_eq!(pair.to_css_string(), "inline");
+        assert_eq!(
+            pair.specified_components_to_css_string(),
+            "inline proximity"
+        );
+        assert!(pair.to_typed_value_list().is_none());
+        let mandatory = parse("x mandatory").unwrap();
+        assert_eq!(mandatory.to_css_string(), "x mandatory");
+        assert!(mandatory.to_typed_value_list().is_none());
+        for invalid in [
+            "mandatory",
+            "none proximity",
+            "y x",
+            "both proximity mandatory",
+        ] {
+            assert!(parse(invalid).is_none());
+        }
+    });
 }
 
 /// Specified value of scroll-snap-align keyword value.
