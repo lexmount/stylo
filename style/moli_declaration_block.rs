@@ -1105,6 +1105,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn grid_auto_flow_serializes_repeated_template_tracks() {
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        for value in [
+            "repeat(3, 80px) / auto-flow",
+            "repeat(auto-fit, 40px) / auto-flow dense 2em",
+            "auto-flow dense / repeat(2, 1fr)",
+            "auto-flow 10px / repeat(auto-fill, 2em)",
+        ] {
+            let block = parse_declaration_block(&format!("grid: {value}"));
+            assert_eq!(block.property_value("grid").as_deref(), Some(value));
+            assert_eq!(block.css_text(), format!("grid: {value};"));
+        }
+
+        for css in [
+            "grid: repeat(2, 1fr) / auto-flow; grid-template-columns: 2em",
+            "grid: auto-flow dense / repeat(2, 1fr); grid-auto-columns: 2em",
+            "grid: repeat(2, 1fr) / auto-flow; grid-template-areas: \"a\" \"b\"",
+        ] {
+            let block = parse_declaration_block(css);
+            assert_eq!(block.property_value("grid").as_deref(), Some(""), "{css}");
+        }
+    }
+
     #[cfg(feature = "moli")]
     #[test]
     fn pending_shorthand_serializes_only_its_own_substitutions() {
