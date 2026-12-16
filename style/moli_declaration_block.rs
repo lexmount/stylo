@@ -993,6 +993,22 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "moli")]
+    #[test]
+    fn filter_lists_preserve_url_references_and_reject_invalid_items() {
+        let mut block =
+            parse_declaration_block("filter: url(#first) blur(4px) url(filters.svg#last)");
+        let expected = r##"url("#first") blur(4px) url("filters.svg#last")"##;
+        assert_eq!(block.property_value("filter").as_deref(), Some(expected));
+        for invalid in ["url(bad url)", "url(#first) none", "blur(4px), url(#last)"] {
+            assert_eq!(
+                block.set_property("filter", invalid, false),
+                CssSetResult::ParseError
+            );
+            assert_eq!(block.property_value("filter").as_deref(), Some(expected));
+        }
+    }
+
     #[test]
     fn declared_values_preserve_cssom_spelling() {
         let block = parse_declaration_block(
