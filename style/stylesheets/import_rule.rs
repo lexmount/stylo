@@ -146,6 +146,7 @@ impl ImportModifiers {
     pub(crate) fn parse(
         input: &mut Parser,
         context: &mut ParserContext,
+        prior_rules: &[super::CssRule],
     ) -> Result<Self, ParseError> {
         let mut modifiers = Self::default();
         loop {
@@ -187,8 +188,21 @@ impl ImportModifiers {
                     .is_ok()
             {
                 let condition = input.parse_nested_block(parse_condition_or_declaration)?;
-                let enabled =
-                    context.nest_for_rule(CssRuleType::Style, |context| condition.eval(context));
+                let result = context.nest_for_rule(CssRuleType::Style, |cx| condition.resolve(cx));
+                let enabled = result.matches(&|name| {
+                    prior_rules
+                        .iter()
+                        .rev()
+                        .find_map(|rule| match rule {
+                            super::CssRule::SupportsCondition(definition)
+                                if definition.name == *name =>
+                            {
+                                Some(definition.supported)
+                            },
+                            _ => None,
+                        })
+                        .unwrap_or(false)
+                });
                 modifiers.supports = Some(ImportSupportsCondition { condition, enabled });
                 continue;
             }
