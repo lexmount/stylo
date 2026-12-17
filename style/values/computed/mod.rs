@@ -79,6 +79,8 @@ pub use self::corner_shape::{CornerShape, CornerShapeRect};
 pub use self::counters::{
     BookmarkLevel, BookmarkState, Content, ContentItem, CounterIncrement, CounterReset, CounterSet,
 };
+#[cfg(feature = "servo")]
+pub use self::dynamic_range_limit::DynamicRangeLimit;
 pub use self::easing::TimingFunction;
 pub use self::effects::{BoxShadow, Filter, SimpleShadow};
 pub use self::flex::FlexBasis;
@@ -159,6 +161,8 @@ pub mod color;
 pub mod column;
 pub mod corner_shape;
 pub mod counters;
+#[cfg(feature = "servo")]
+pub mod dynamic_range_limit;
 pub mod easing;
 pub mod effects;
 pub mod flex;
