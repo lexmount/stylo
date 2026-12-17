@@ -8,6 +8,7 @@
 //! https://drafts.csswg.org/css-contain-3/#typedef-container-condition
 
 use super::feature_expression::QueryExpressionValue;
+use super::scroll_state::ScrollStateFeature;
 use super::{FeatureFlags, FeatureType, QueryFeatureExpression, QueryStyleRange};
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::QuirksMode;
@@ -58,7 +59,7 @@ enum StyleFeatureValue {
 /// Trait for query elements that parse a series of conditions separated by
 /// AND or OR operators, or prefixed with NOT.
 ///
-/// This is used by both QueryCondition and StyleQuery as they support similar
+/// This is used by both QueryCondition and FeatureQuery as they support similar
 /// syntax for combining multiple conditions with a boolean operator.
 trait OperationParser: Sized {
     /// https://drafts.csswg.org/mediaqueries-5/#typedef-media-condition or
@@ -248,32 +249,37 @@ where
         .ok()
 }
 
+/// A boolean query over container style features.
+pub type StyleQuery = FeatureQuery<StyleFeature>;
+
+/// A boolean query inside a style() or scroll-state() function.
 /// https://drafts.csswg.org/css-conditional-5/#typedef-style-query
+/// https://drafts.csswg.org/css-conditional-5/#typedef-scroll-state-query
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
-pub enum StyleQuery {
+pub enum FeatureQuery<F> {
     /// A negation of a condition.
-    Not(Box<StyleQuery>),
+    Not(Box<Self>),
     /// A set of joint operations.
-    Operation(Box<[StyleQuery]>, Operator),
+    Operation(Box<[Self]>, Operator),
     /// A condition wrapped in parenthesis.
-    InParens(Box<StyleQuery>),
-    /// A feature query (`--foo: bar` or just `--foo`).
-    Feature(StyleFeature),
+    InParens(Box<Self>),
+    /// A feature with an optional value.
+    Feature(F),
     /// An unknown "general-enclosed" term.
     GeneralEnclosed(String),
 }
 
-impl ToCss for StyleQuery {
+impl<F: ToCss> ToCss for FeatureQuery<F> {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
     where
         W: fmt::Write,
     {
         match *self {
-            StyleQuery::Not(ref c) => {
+            Self::Not(ref c) => {
                 dest.write_str("not ")?;
                 c.maybe_parenthesized(dest)
             },
-            StyleQuery::Operation(ref list, op) => {
+            Self::Operation(ref list, op) => {
                 let mut iter = list.iter();
                 let item = iter.next().unwrap();
                 item.maybe_parenthesized(dest)?;
@@ -285,21 +291,21 @@ impl ToCss for StyleQuery {
                 }
                 Ok(())
             },
-            StyleQuery::InParens(ref c) => match &**c {
-                StyleQuery::Feature(_) | StyleQuery::InParens(_) => {
+            Self::InParens(ref c) => match &**c {
+                Self::Feature(_) | Self::InParens(_) => {
                     dest.write_char('(')?;
                     c.to_css(dest)?;
                     dest.write_char(')')
                 },
                 _ => c.to_css(dest),
             },
-            StyleQuery::Feature(ref f) => f.to_css(dest),
-            StyleQuery::GeneralEnclosed(ref s) => dest.write_str(s),
+            Self::Feature(ref f) => f.to_css(dest),
+            Self::GeneralEnclosed(ref s) => dest.write_str(s),
         }
     }
 }
 
-impl StyleQuery {
+impl<F: ToCss> FeatureQuery<F> {
     // Helper for to_css when handling values within boolean operators:
     // GeneralEnclosed includes its parens in the string, so we don't need to
     // wrap the value with an additional set here.
@@ -307,7 +313,7 @@ impl StyleQuery {
     where
         W: fmt::Write,
     {
-        if let StyleQuery::GeneralEnclosed(s) = self {
+        if let Self::GeneralEnclosed(s) = self {
             dest.write_str(s)
         } else {
             dest.write_char('(')?;
@@ -315,7 +321,9 @@ impl StyleQuery {
             dest.write_char(')')
         }
     }
+}
 
+impl StyleQuery {
     fn parse(
         context: &ParserContext,
         input: &mut Parser,
@@ -327,30 +335,7 @@ impl StyleQuery {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
 
-        if let Ok(feature) = input.try_parse(|input| StyleFeature::parse(context, input)) {
-            return Ok(Self::Feature(feature));
-        }
-
-        let inner = Self::parse_internal(context, input, feature_type, AllowOr::Yes)?;
-        Ok(Self::InParens(Box::new(inner)))
-    }
-
-    fn parse_in_parenthesis_block(
-        context: &ParserContext,
-        input: &mut Parser,
-    ) -> Result<Self, ParseError> {
-        // Base case. Make sure to preserve this error as it's more generally
-        // relevant.
-        let feature_error = match input.try_parse(|input| StyleFeature::parse(context, input)) {
-            Ok(feature) => return Ok(Self::Feature(feature)),
-            Err(e) => e,
-        };
-
-        if let Ok(inner) = Self::parse(context, input, FeatureType::Container) {
-            return Ok(inner);
-        }
-
-        Err(feature_error)
+        Self::parse_query(context, input)
     }
 
     fn matches(
@@ -361,29 +346,6 @@ impl StyleQuery {
         ctx.builder
             .add_flags(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY);
         self.matches_features(&mut |feature| feature.matches(ctx, attribute_tracker))
-    }
-
-    pub(crate) fn matches_features(
-        &self,
-        evaluate: &mut impl FnMut(&StyleFeature) -> KleeneValue,
-    ) -> KleeneValue {
-        match *self {
-            StyleQuery::Feature(ref f) => evaluate(f),
-            StyleQuery::Not(ref c) => !c.matches_features(evaluate),
-            StyleQuery::InParens(ref c) => c.matches_features(evaluate),
-            StyleQuery::Operation(ref conditions, op) => {
-                debug_assert!(!conditions.is_empty(), "We never create an empty op");
-                match op {
-                    Operator::And => {
-                        KleeneValue::any_false(conditions.iter(), |c| c.matches_features(evaluate))
-                    },
-                    Operator::Or => {
-                        KleeneValue::any(conditions.iter(), |c| c.matches_features(evaluate))
-                    },
-                }
-            },
-            StyleQuery::GeneralEnclosed(_) => KleeneValue::Unknown,
-        }
     }
 
     fn collect_attribute_references(&self, references: &mut AttrReferenceSet) -> bool {
@@ -399,7 +361,81 @@ impl StyleQuery {
     }
 }
 
-impl OperationParser for StyleQuery {
+impl<F> FeatureQuery<F> {
+    pub(crate) fn matches_features(
+        &self,
+        evaluate: &mut impl FnMut(&F) -> KleeneValue,
+    ) -> KleeneValue {
+        match *self {
+            Self::Feature(ref f) => evaluate(f),
+            Self::Not(ref c) => !c.matches_features(evaluate),
+            Self::InParens(ref c) => c.matches_features(evaluate),
+            Self::Operation(ref conditions, op) => {
+                debug_assert!(!conditions.is_empty(), "We never create an empty op");
+                match op {
+                    Operator::And => {
+                        KleeneValue::any_false(conditions.iter(), |c| c.matches_features(evaluate))
+                    },
+                    Operator::Or => {
+                        KleeneValue::any(conditions.iter(), |c| c.matches_features(evaluate))
+                    },
+                }
+            },
+            Self::GeneralEnclosed(_) => KleeneValue::Unknown,
+        }
+    }
+}
+
+/// The fallback grammar for an unrecognized operand depends on the query function.
+pub(super) trait QueryFeature: Parse {
+    fn parse_unknown(input: &mut Parser) -> Result<(), ParseError>;
+}
+
+impl QueryFeature for StyleFeature {
+    fn parse_unknown(input: &mut Parser) -> Result<(), ParseError> {
+        // Preserve the existing style() fallback for unknown declarations.
+        // A bare non-custom identifier must not become an operand of "or".
+        input.expect_parenthesis_block()?;
+        input.parse_nested_block(|i| {
+            i.expect_ident()?;
+            i.expect_colon()?;
+            consume_any_value(i)
+        })
+    }
+}
+
+impl QueryFeature for ScrollStateFeature {
+    fn parse_unknown(input: &mut Parser) -> Result<(), ParseError> {
+        match input.next()? {
+            Token::ParenthesisBlock | Token::Function(_) => {
+                input.parse_nested_block(consume_any_value)
+            },
+            _ => Err(ParseError::unexpected_token()),
+        }
+    }
+}
+
+impl<F> FeatureQuery<F> {
+    pub(super) fn parse_query(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Self, ParseError>
+    where
+        F: QueryFeature,
+    {
+        let feature_error = match input.try_parse(|input| F::parse(context, input)) {
+            Ok(feature) => return Ok(Self::Feature(feature)),
+            Err(e) => e,
+        };
+
+        // Preserve the more specific feature diagnostic if both alternatives fail.
+        let inner = Self::parse_internal(context, input, FeatureType::Container, AllowOr::Yes)
+            .map_err(|_| feature_error)?;
+        Ok(Self::InParens(Box::new(inner)))
+    }
+}
+
+impl<F: QueryFeature> OperationParser for FeatureQuery<F> {
     fn parse_in_parens(
         context: &ParserContext,
         input: &mut Parser,
@@ -407,26 +443,19 @@ impl OperationParser for StyleQuery {
     ) -> Result<Self, ParseError> {
         assert!(feature_type == FeatureType::Container);
         input.skip_whitespace();
+        let state = input.state();
         let start = input.position();
         let start_location = input.current_source_location();
-        match *input.next()? {
-            Token::ParenthesisBlock => {
-                if let Some(nested) = try_parse_block(context, input, start, start_location, |i| {
-                    Self::parse_in_parenthesis_block(context, i)
-                }) {
-                    return Ok(nested);
-                }
-                // Accept <ident>: <any-value> as a GeneralEnclosed (which evaluates
-                // to false, but does not invalidate the query as a whole).
-                input.parse_nested_block(|i| {
-                    i.expect_ident()?;
-                    i.expect_colon()?;
-                    consume_any_value(i)
-                })?;
-                Ok(Self::GeneralEnclosed(input.slice_from(start).to_owned()))
-            },
-            _ => Err(ParseError::unexpected_token()),
+        if input.expect_parenthesis_block().is_ok()
+            && let Some(nested) = try_parse_block(context, input, start, start_location, |i| {
+                Self::parse_query(context, i)
+            })
+        {
+            return Ok(nested);
         }
+        input.reset(&state);
+        F::parse_unknown(input)?;
+        Ok(Self::GeneralEnclosed(input.slice_from(start).to_owned()))
     }
 
     fn new_not(inner: Box<Self>) -> Self {
@@ -448,7 +477,7 @@ pub enum StyleFeature {
     Range(QueryStyleRange),
 }
 
-impl StyleFeature {
+impl Parse for StyleFeature {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(range) = input.try_parse(|i| QueryStyleRange::parse(context, i)) {
             return Ok(Self::Range(range));
@@ -456,7 +485,9 @@ impl StyleFeature {
 
         Ok(Self::Plain(StyleFeaturePlain::parse(context, input)?))
     }
+}
 
+impl StyleFeature {
     fn matches(
         &self,
         ctx: &computed::Context,
@@ -914,6 +945,8 @@ pub enum QueryCondition {
     InParens(Box<QueryCondition>),
     /// A <style> query.
     Style(StyleQuery),
+    /// A scroll-state() container query.
+    ScrollState(FeatureQuery<ScrollStateFeature>),
     /// A -moz-pref() query.
     MozPref(MozPrefFeature),
     /// [ <function-token> <any-value>? ) ] | [ ( <any-value>? ) ]
@@ -945,6 +978,11 @@ impl ToCss for QueryCondition {
             },
             QueryCondition::Style(ref c) => {
                 dest.write_str("style(")?;
+                c.to_css(dest)?;
+                dest.write_char(')')
+            },
+            QueryCondition::ScrollState(ref c) => {
+                dest.write_str("scroll-state(")?;
                 c.to_css(dest)?;
                 dest.write_char(')')
             },
@@ -994,6 +1032,7 @@ impl QueryCondition {
             | Self::Feature(..)
             | Self::GeneralEnclosed(..)
             | Self::Style(..)
+            | Self::ScrollState(..)
             | Self::MozPref(..) => {},
             Self::Not(ref cond) => cond.visit(visitor),
             Self::Operation(ref conds, _op) => {
@@ -1075,6 +1114,9 @@ impl QueryCondition {
             Self::InParens(ref c) => c.matches(context, custom, attribute_tracker),
             Self::Not(ref c) => !c.matches(context, custom, attribute_tracker),
             Self::Style(ref c) => c.matches(context, attribute_tracker),
+            // Without a post-layout scroll-state snapshot, neither a feature
+            // nor its negation can be resolved.
+            Self::ScrollState(_) => KleeneValue::Unknown,
             Self::MozPref(ref c) => c.matches(context),
             Self::Operation(ref conditions, op) => {
                 debug_assert!(!conditions.is_empty(), "We never create an empty op");
@@ -1212,6 +1254,15 @@ impl OperationParser for QueryCondition {
                         });
                         if let Some(query) = query {
                             return Ok(Self::Style(query));
+                        }
+                    },
+                    "scroll-state" if feature_type == FeatureType::Container
+                        && crate::pref!("layout.css.scroll-state.enabled") => {
+                        let query = try_parse_block(context, input, start, start_location, |input| {
+                            FeatureQuery::parse_query(context, input)
+                        });
+                        if let Some(query) = query {
+                            return Ok(Self::ScrollState(query));
                         }
                     },
                     "-moz-pref" => {
