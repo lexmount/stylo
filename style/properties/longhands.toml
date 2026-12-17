@@ -3767,6 +3767,15 @@ enabled_in = "ua"
 affects = "layout"
 keyword = { values = ["none", "top"] }
 
+[overlay]
+struct = "box"
+engine = "servo"
+spec = "https://drafts.csswg.org/css-position-4/#propdef-overlay"
+animation_type = "none"
+affects = "paint"
+servo_restyle_damage = "repaint"
+keyword = { values = ["none", "auto"] }
+
 [scroll-behavior]
 struct = "box"
 servo_pref = "layout.unimplemented"
