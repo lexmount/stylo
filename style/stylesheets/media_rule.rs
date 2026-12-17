@@ -147,8 +147,25 @@ impl ToCssWithGuard for CustomMediaRule {
     }
 }
 
-/// The currently effective @custom-media conditions.
-pub type CustomMediaMap = PrecomputedHashMap<Atom, CustomMediaCondition>;
+/// Named queries available to conditional rules in one cascade. Queries
+/// from the two at-rules may have the same name without shadowing each other.
+#[derive(Clone, Debug, Default, MallocSizeOf)]
+pub struct CustomMediaMap {
+    pub(crate) media: PrecomputedHashMap<Atom, CustomMediaCondition>,
+    pub(crate) supports: PrecomputedHashMap<Atom, bool>,
+}
+
+impl CustomMediaMap {
+    /// Whether a named supports condition is present and supported.
+    pub fn supports(&self, name: &DashedIdent) -> bool {
+        self.supports.get(&name.0).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.media.clear();
+        self.supports.clear();
+    }
+}
 
 /// A struct that can evaluate custom media conditions.
 pub struct CustomMediaEvaluator<'a> {
@@ -179,7 +196,7 @@ impl<'a> CustomMediaEvaluator<'a> {
         let Some((map, guard)) = self.map else {
             return KleeneValue::Unknown;
         };
-        let Some(condition) = map.get(&ident.0) else {
+        let Some(condition) = map.media.get(&ident.0) else {
             return KleeneValue::Unknown;
         };
         let media = match condition {
