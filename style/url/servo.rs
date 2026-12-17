@@ -45,6 +45,13 @@ pub struct CssUrlData {
     /// The resolved value for the url, if valid.
     #[ignore_malloc_size_of = "Arc"]
     resolved: Option<Arc<Url>>,
+
+    /// The parser's base is needed to attribute CSS subresource requests.
+    /// It does not participate in URL equality or CSS serialization.
+    #[cfg(feature = "moli")]
+    #[serde(skip)]
+    #[value_info(skip)]
+    base_url: Option<crate::stylesheets::UrlExtraData>,
 }
 
 impl ToShmem for CssUrl {
@@ -81,7 +88,9 @@ impl CssUrl {
             .map(Arc::new);
         CssUrl(Arc::new(CssUrlData {
             original: Some(serialization),
-            resolved: resolved,
+            resolved,
+            #[cfg(feature = "moli")]
+            base_url: Some(context.url_data.clone()),
         }))
     }
 
@@ -129,6 +138,8 @@ impl CssUrl {
         CssUrl(Arc::new(CssUrlData {
             original: None,
             resolved: Some(url),
+            #[cfg(feature = "moli")]
+            base_url: None,
         }))
     }
 
@@ -136,6 +147,8 @@ impl CssUrl {
     pub fn new_for_testing(url: &str) -> Self {
         CssUrl(Arc::new(CssUrlData {
             original: Some(Arc::new(url.into())),
+            #[cfg(feature = "moli")]
+            base_url: None,
             resolved: (!url.is_empty())
                 .then(|| ::url::Url::parse(url))
                 .and_then(Result::ok)
@@ -169,6 +182,35 @@ mod tests {
     use crate::context::QuirksMode;
     use crate::moli_declaration_block::style_context;
     use crate::stylesheets::UrlExtraData;
+
+    #[test]
+    fn computed_urls_keep_their_own_base_without_changing_resource_identity() {
+        use style_traits::ToCss;
+
+        let parse = |sheet: &str| {
+            let base = UrlExtraData::from(Url::parse(sheet).unwrap());
+            let context = style_context(&base, QuirksMode::NoQuirks);
+            CssUrl::new_from_string("../image.png".into(), &context, CorsMode::None)
+        };
+        let a = ComputedUrl::Valid(parse("https://example.test/a/style.css"));
+        let b = ComputedUrl::Valid(parse("https://example.test/b/style.css"));
+        assert_eq!(a, b);
+        assert_eq!(
+            a.base_url().unwrap().as_str(),
+            "https://example.test/a/style.css"
+        );
+        assert_eq!(
+            b.base_url().unwrap().as_str(),
+            "https://example.test/b/style.css"
+        );
+        assert_eq!(
+            a.to_css_string(),
+            r#"url("https://example.test/image.png")"#
+        );
+        let specified = CssUrl::from_computed_value(&a);
+        assert_eq!(specified.to_css_string(), a.to_css_string());
+        assert_eq!(specified.base_url.as_ref(), a.base_url());
+    }
 
     #[test]
     fn url_equality_keeps_unresolved_spellings_and_local_fragments_distinct() {
@@ -209,6 +251,9 @@ impl ToComputedValue for SpecifiedUrl {
             return ComputedUrl::Local(self.clone());
         }
         match self.resolved {
+            #[cfg(feature = "moli")]
+            Some(_) => ComputedUrl::Valid(self.clone()),
+            #[cfg(not(feature = "moli"))]
             Some(ref url) => ComputedUrl::Valid(url.clone()),
             None => match self.original {
                 Some(ref url) => ComputedUrl::Invalid(url.clone()),
@@ -223,10 +268,17 @@ impl ToComputedValue for SpecifiedUrl {
         let data = match *computed {
             ComputedUrl::Valid(ref url) => CssUrlData {
                 original: None,
+                #[cfg(feature = "moli")]
+                resolved: url.resolved.clone(),
+                #[cfg(feature = "moli")]
+                base_url: url.base_url.clone(),
+                #[cfg(not(feature = "moli"))]
                 resolved: Some(url.clone()),
             },
             ComputedUrl::Invalid(ref url) => CssUrlData {
                 original: Some(url.clone()),
+                #[cfg(feature = "moli")]
+                base_url: None,
                 resolved: None,
             },
             ComputedUrl::Local(ref url) => return url.clone(),
@@ -241,15 +293,31 @@ pub enum ComputedUrl {
     /// The `url()` was invalid or it wasn't specified by the user.
     Invalid(#[ignore_malloc_size_of = "Arc"] Arc<String>),
     /// The resolved `url()` relative to the stylesheet URL.
+    #[cfg(not(feature = "moli"))]
     Valid(#[ignore_malloc_size_of = "Arc"] Arc<Url>),
+    /// Share the parsed URL and its base without enlarging computed values.
+    #[cfg(feature = "moli")]
+    Valid(CssUrl),
     /// A fragment-only `url()` which retains its specified serialization.
     Local(CssUrl),
 }
 
 impl ComputedUrl {
+    /// The base used to resolve this URL, if it came from a CSS parser.
+    #[cfg(feature = "moli")]
+    pub fn base_url(&self) -> Option<&crate::stylesheets::UrlExtraData> {
+        match self {
+            Self::Valid(url) | Self::Local(url) => url.base_url.as_ref(),
+            Self::Invalid(_) => None,
+        }
+    }
+
     /// Returns the resolved url if it was valid.
     pub fn url(&self) -> Option<&Arc<Url>> {
         match *self {
+            #[cfg(feature = "moli")]
+            ComputedUrl::Valid(ref url) => url.url(),
+            #[cfg(not(feature = "moli"))]
             ComputedUrl::Valid(ref url) => Some(url),
             ComputedUrl::Local(ref url) => url.url(),
             ComputedUrl::Invalid(_) => None,
