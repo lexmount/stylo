@@ -1441,6 +1441,7 @@ pub mod style_structs {
         impl ${style_struct.name} {
             % for longhand in style_struct.longhands:
                 % if not longhand.logical:
+                    <% clone_suffix = "" if longhand.keyword and not longhand.vector else ".clone()" %>
                     % if longhand.ident == "display":
                         /// Set `display`.
                         ///
@@ -1476,7 +1477,7 @@ pub mod style_structs {
                         #[allow(non_snake_case)]
                         #[inline]
                         pub fn copy_${longhand.ident}_from(&mut self, other: &Self) {
-                            self.${longhand.ident} = other.${longhand.ident}.clone();
+                            self.${longhand.ident} = other.${longhand.ident}${clone_suffix};
                         }
                     % endif
                     /// Reset ${longhand.name} from the initial struct.
@@ -1490,7 +1491,7 @@ pub mod style_structs {
                     #[allow(non_snake_case)]
                     #[inline]
                     pub fn clone_${longhand.ident}(&self) -> longhands::${longhand.ident}::computed_value::T {
-                        self.${longhand.ident}.clone()
+                        self.${longhand.ident}${clone_suffix}
                     }
 
                     /// Whether `self` and `other` have the same computed value for ${longhand.name}.
