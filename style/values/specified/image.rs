@@ -1351,8 +1351,9 @@ impl PaintWorklet {
 #[repr(u8)]
 pub enum ImageRendering {
     Auto,
-    #[cfg(feature = "gecko")]
     Smooth,
+    #[cfg(feature = "servo")]
+    HighQuality,
     #[parse(aliases = "-moz-crisp-edges")]
     CrispEdges,
     Pixelated,
@@ -1395,4 +1396,31 @@ pub enum ImageDecoding {
     Auto,
     /// Force sync-decoding.
     Sync,
+}
+
+#[cfg(all(test, feature = "servo"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_rendering_accepts_one_scaling_keyword() {
+        for (value, expected) in [
+            ("auto", Some("auto")),
+            ("SMOOTH", Some("smooth")),
+            ("High-Quality", Some("high-quality")),
+            ("crisp-edges", Some("crisp-edges")),
+            ("pixelated", Some("pixelated")),
+            ("none", None),
+            ("high-quality crisp-edges", None),
+        ] {
+            let parsed = Parser::new(value)
+                .parse_entirely(ImageRendering::parse)
+                .ok();
+            assert_eq!(
+                parsed.map(|v| v.to_css_string()).as_deref(),
+                expected,
+                "{value}"
+            );
+        }
+    }
 }
