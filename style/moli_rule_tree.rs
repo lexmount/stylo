@@ -902,10 +902,14 @@ fn parse_stylesheet_rule_for_insert_rule(
             let error = CssRuleInsertError::from(error);
             if error == CssRuleInsertError::HierarchyRequest
                 && rule_text_is_namespace_rule(rule_text)
-                && rules
-                    .0
-                    .iter()
-                    .any(|rule| !matches!(rule, CssRule::Import(..) | CssRule::Namespace(..)))
+                && rules.0.iter().any(|rule| {
+                    !matches!(
+                        rule,
+                        CssRule::Import(..)
+                            | CssRule::Namespace(..)
+                            | CssRule::SupportsCondition(..)
+                    )
+                })
             {
                 return Err(CssRuleInsertError::InvalidState);
             }
@@ -1108,6 +1112,7 @@ fn existing_child_rules_for_rule(
         CssRule::Media(rule) => Some(rule.rules.clone()),
         CssRule::Container(rule) => Some(rule.rules.clone()),
         CssRule::Supports(rule) => Some(rule.rules.clone()),
+        CssRule::SupportsCondition(rule) => Some(rule.rules.clone()),
         CssRule::Page(rule) => Some(rule.read_with(guard).rules.clone()),
         CssRule::Document(rule) => Some(rule.rules.clone()),
         CssRule::LayerBlock(rule) => Some(rule.rules.clone()),
@@ -1370,6 +1375,7 @@ fn stylesheet_rule_prelude_text(
     match rule {
         CssRule::Media(rule) => Some(rule.media_queries.read_with(guard).to_css_string()),
         CssRule::Supports(rule) => Some(rule.condition.to_css_string()),
+        CssRule::SupportsCondition(rule) => Some(rule.name.to_css_string()),
         CssRule::Container(rule) => Some(rule.conditions.to_css_string()),
         CssRule::Function(rule) => Some(rule.signature.to_css_string()),
         CssRule::FunctionDeclarations(rule) => {
@@ -1916,6 +1922,72 @@ mod tests {
             rules[2].css_text,
             "@media screen {\n  .two { margin: 0px; }\n}"
         );
+    }
+
+    #[test]
+    fn named_supports_condition_preserves_declarations_and_tests_invalid_content() {
+        let sheet = parse_stylesheet_rule_tree(
+            "@supports-condition invalid-name {} \
+             @supports-condition --Good { color: red; & { width: 10px } display: block } \
+             @supports-condition --unknown { color: red; not-a-real-property: nope } \
+             @supports-condition --nested { & { display: unknown-value } } \
+             @supports-condition --Bad extra {} \
+             @supports-condition --empty {}",
+        );
+        let guard = sheet.shared_lock.read();
+        let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
+        let definitions: Vec<_> = rules
+            .0
+            .iter()
+            .map(|rule| match rule {
+                CssRule::SupportsCondition(test) => (test.name.0.to_string(), test.supported),
+                _ => panic!("unexpected rule"),
+            })
+            .collect();
+        assert_eq!(
+            definitions,
+            [
+                ("--Good".into(), true),
+                ("--unknown".into(), false),
+                ("--nested".into(), false),
+                ("--empty".into(), true),
+            ]
+        );
+        let children = rules.0[0].children(&guard);
+        assert!(matches!(
+            children,
+            [
+                CssRule::NestedDeclarations(_),
+                CssRule::Style(_),
+                CssRule::NestedDeclarations(_)
+            ]
+        ));
+    }
+
+    #[test]
+    fn named_supports_conditions_gate_imports_in_source_order() {
+        let sheet = parse_stylesheet_rule_tree(
+            r#"@supports-condition --Feature { display: block }
+               @import "one.css" supports(--Feature);
+               @import "two.css" supports(--feature);
+               @supports-condition --Feature { color: unknown-color }
+               @import "three.css" supports(--Feature);
+               @namespace svg "http://www.w3.org/2000/svg";"#,
+        );
+        let guard = sheet.shared_lock.read();
+        let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
+        let imports: Vec<_> = rules
+            .0
+            .iter()
+            .filter_map(|rule| match rule {
+                CssRule::Import(rule) => {
+                    Some(rule.read_with(&guard).supports.as_ref().unwrap().enabled)
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(imports, [true, false, false]);
+        assert!(matches!(rules.0.last(), Some(CssRule::Namespace(_))));
     }
 
     #[test]
