@@ -771,6 +771,16 @@ spec = "https://drafts.csswg.org/css-display/#propdef-display"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+[dynamic-range-limit]
+engine = "servo"
+type = "DynamicRangeLimit"
+initial = "computed::DynamicRangeLimit::NO_LIMIT"
+struct = "inherited_ui"
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-color-hdr/#the-dynamic-range-limit-property"
+servo_restyle_damage = "repaint"
+affects = "paint"
+
 [fill]
 type = "SVGPaint"
 initial = "crate::values::computed::SVGPaint::BLACK"
