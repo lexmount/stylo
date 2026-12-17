@@ -697,9 +697,8 @@ impl StylesheetInvalidationSet {
             ViewTransition(..) => {
                 // @view-transition doesn't affect element styles.
             },
-            CustomMedia(..) => {
-                // @custom-media might be referenced by other rules which we can't get a hand on in
-                // here, so we don't know which elements are affected.
+            SupportsCondition(..) | CustomMedia(..) => {
+                // A definition can be referenced by other rules in this scope.
                 //
                 // TODO: Maybe track referenced custom-media rules like we do for @keyframe?
                 self.invalidate_fully();
