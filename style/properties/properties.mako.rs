@@ -496,12 +496,10 @@ impl NonCustomPropertyId {
 
         static MAP: [u32; property_counts::NON_CUSTOM] = [
             % for property in data.longhands + data.shorthands + data.all_aliases():
-            % for name in RULE_VALUES:
-            % if property.rule_types_allowed & RULE_VALUES[name] != 0:
-            CssRuleType::${to_camel_case(name)}.bit() |
-            % endif
-            % endfor
-            0,
+            ${" |\n            ".join(
+                "CssRuleType::{}.bit()".format(to_camel_case(name))
+                for name, flag in RULE_VALUES.items() if property.rule_types_allowed & flag
+            ) or "0"},
             % endfor
         ];
         MAP[self.0 as usize] & rule_types.bits() != 0
