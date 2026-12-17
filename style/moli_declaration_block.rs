@@ -1672,6 +1672,25 @@ mod tests {
     }
 
     #[test]
+    fn overlay_keywords_are_distinct_from_internal_top_layer_values() {
+        with_detached_style_context(|context| {
+            for (value, expected) in [
+                ("AUTO", Some("auto")),
+                ("none", Some("none")),
+                ("top", None),
+                ("auto none", None),
+            ] {
+                let parsed = ParsedCssomProperty::parse("overlay", value, false, context);
+                assert_eq!(
+                    parsed.and_then(|v| v.value()).as_deref(),
+                    expected,
+                    "{value}"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn declaration_block_accepts_pointer_events_keywords() {
         for keyword in [
             "auto",
