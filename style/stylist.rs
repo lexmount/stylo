@@ -3944,7 +3944,13 @@ impl CascadeData {
             match *rule {
                 CssRule::CustomMedia(ref custom_media) => {
                     iter.custom_media()
+                        .media
                         .insert(custom_media.name.0.clone(), custom_media.condition.clone());
+                },
+                CssRule::SupportsCondition(ref definition) => {
+                    iter.custom_media()
+                        .supports
+                        .insert(definition.name.0.clone(), definition.supported);
                 },
                 CssRule::Import(ref lock) => {
                     let import_rule = lock.read_with(guard);
@@ -4442,7 +4448,13 @@ impl CascadeData {
                 },
                 CssRule::CustomMedia(ref custom_media) => {
                     self.custom_media
+                        .media
                         .insert(custom_media.name.0.clone(), custom_media.condition.clone());
+                },
+                CssRule::SupportsCondition(ref definition) => {
+                    self.custom_media
+                        .supports
+                        .insert(definition.name.0.clone(), definition.supported);
                 },
                 CssRule::LayerStatement(ref rule) => {
                     for name in &*rule.names {
@@ -4739,6 +4751,7 @@ impl CascadeData {
                 | CssRule::StartingStyle(..)
                 | CssRule::AppearanceBase(..)
                 | CssRule::CustomMedia(..)
+                | CssRule::SupportsCondition(..)
                 | CssRule::PositionTry(..)
                 | CssRule::Function(..)
                 | CssRule::FunctionDeclarations(..)
