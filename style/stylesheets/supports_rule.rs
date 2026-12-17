@@ -13,6 +13,7 @@ use crate::shared_lock::{DeepCloneWithLock, Locked};
 use crate::shared_lock::{SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard};
 use crate::stylesheets::rule_parser::AtRuleType;
 use crate::stylesheets::{CssRuleType, CssRules};
+use crate::values::DashedIdent;
 use cssparser::{Delimiter, Parser, SourceLocation, Token};
 use cssparser::{ParseError as CssParseError, match_ignore_ascii_case};
 use cssparser::{parse_important, serialize_identifier};
@@ -24,6 +25,45 @@ use std::fmt::{self, Write};
 use std::str;
 use style_traits::{CssStringWriter, CssWriter, ParseError, StyleParseErrorKind, ToCss};
 
+/// A named feature test. The body is visible through CSSOM, but never
+/// contributes rules or declarations to the cascade.
+#[derive(Debug, ToShmem)]
+pub struct SupportsConditionRule {
+    /// The case-sensitive name including the leading dashes.
+    pub name: DashedIdent,
+    /// Parsed test declarations and nested rules.
+    pub rules: Arc<Locked<CssRules>>,
+    /// Unsupported contents are dropped from CSSOM during error recovery.
+    pub supported: bool,
+    /// Position of the definition in the stylesheet.
+    pub source_location: SourceLocation,
+}
+
+impl ToCssWithGuard for SupportsConditionRule {
+    fn to_css(&self, guard: &SharedRwLockReadGuard, dest: &mut CssStringWriter) -> fmt::Result {
+        dest.write_str("@supports-condition ")?;
+        self.name.to_css(&mut CssWriter::new(dest))?;
+        self.rules.read_with(guard).to_css_block(guard, dest)
+    }
+}
+
+impl DeepCloneWithLock for SupportsConditionRule {
+    fn deep_clone_with_lock(&self, lock: &SharedRwLock, guard: &SharedRwLockReadGuard) -> Self {
+        Self {
+            name: self.name.clone(),
+            rules: Arc::new(
+                lock.wrap(
+                    self.rules
+                        .read_with(guard)
+                        .deep_clone_with_lock(lock, guard),
+                ),
+            ),
+            supported: self.supported,
+            source_location: self.source_location,
+        }
+    }
+}
+
 /// An [`@supports`][supports] rule.
 ///
 /// [supports]: https://drafts.csswg.org/css-conditional-3/#at-supports
@@ -33,13 +73,18 @@ pub struct SupportsRule {
     pub condition: SupportsCondition,
     /// Child rules
     pub rules: Arc<Locked<CssRules>>,
-    /// The result of evaluating the condition
-    pub enabled: bool,
+    /// Only references to named conditions depend on the surrounding sheets.
+    pub(crate) result: SupportsResult,
     /// The line and column of the rule's source code.
     pub source_location: SourceLocation,
 }
 
 impl SupportsRule {
+    /// Test the precomputed condition, resolving only names against the current cascade.
+    pub fn matches(&self, lookup: &impl Fn(&DashedIdent) -> bool) -> bool {
+        self.result.matches(lookup)
+    }
+
     /// Measure heap usage.
     #[cfg(feature = "gecko")]
     pub fn size_of(&self, guard: &SharedRwLockReadGuard, ops: &mut MallocSizeOfOps) -> usize {
@@ -63,8 +108,32 @@ impl DeepCloneWithLock for SupportsRule {
         SupportsRule {
             condition: self.condition.clone(),
             rules: Arc::new(lock.wrap(rules.deep_clone_with_lock(lock, guard))),
-            enabled: self.enabled,
+            result: self.result.clone(),
             source_location: self.source_location,
+        }
+    }
+}
+
+/// Static leaves (including property and selector tests) are evaluated in
+/// the original parsing context. Only the boolean operations depending on
+/// named definitions are retained for evaluation in a particular cascade.
+#[derive(Clone, Debug, ToShmem)]
+pub(crate) enum SupportsResult {
+    Static(bool),
+    Named(DashedIdent),
+    Not(Box<Self>),
+    And(Vec<Self>),
+    Or(Vec<Self>),
+}
+
+impl SupportsResult {
+    pub(crate) fn matches(&self, lookup: &impl Fn(&DashedIdent) -> bool) -> bool {
+        match self {
+            Self::Static(value) => *value,
+            Self::Named(name) => lookup(name),
+            Self::Not(condition) => !condition.matches(lookup),
+            Self::And(items) => items.iter().all(|item| item.matches(lookup)),
+            Self::Or(items) => items.iter().any(|item| item.matches(lookup)),
         }
     }
 }
@@ -84,6 +153,8 @@ pub enum SupportsCondition {
     Or(Vec<SupportsCondition>),
     /// `property-ident: value` (value can be any tokens)
     Declaration(Declaration),
+    /// A named condition inside parentheses, such as `(--grid)`.
+    Named(DashedIdent),
     /// `at-rule(<at-keyword-token>)`
     AtRule(AtRuleKeyword),
     /// A `selector()` function.
@@ -211,6 +282,47 @@ impl SupportsCondition {
         ))
     }
 
+    /// Whether evaluation needs a named definition from the stylesheet cascade.
+    pub fn references_name(&self) -> bool {
+        match self {
+            Self::Named(_) => true,
+            Self::Parenthesized(inner) | Self::Not(inner) => inner.references_name(),
+            Self::And(items) | Self::Or(items) => items.iter().any(Self::references_name),
+            _ => false,
+        }
+    }
+
+    /// Evaluate a CSS.supports() query with the document's named conditions.
+    pub fn eval_with_names(
+        &self,
+        cx: &ParserContext,
+        lookup: &impl Fn(&DashedIdent) -> bool,
+    ) -> bool {
+        self.resolve(cx).matches(lookup)
+    }
+
+    pub(crate) fn resolve(&self, cx: &ParserContext) -> SupportsResult {
+        if !self.references_name() {
+            return SupportsResult::Static(self.eval(cx));
+        }
+        self.resolve_with_names(cx)
+    }
+
+    fn resolve_with_names(&self, cx: &ParserContext) -> SupportsResult {
+        match self {
+            Self::Named(name) => SupportsResult::Named(name.clone()),
+            Self::Parenthesized(inner) => inner.resolve_with_names(cx),
+            Self::Not(inner) => SupportsResult::Not(Box::new(inner.resolve_with_names(cx))),
+            Self::And(items) => {
+                SupportsResult::And(items.iter().map(|c| c.resolve_with_names(cx)).collect())
+            },
+            Self::Or(items) => {
+                SupportsResult::Or(items.iter().map(|c| c.resolve_with_names(cx)).collect())
+            },
+            _ => SupportsResult::Static(self.eval(cx)),
+        }
+    }
+
     /// Evaluate a supports condition
     pub fn eval(&self, cx: &ParserContext) -> bool {
         match *self {
@@ -224,7 +336,7 @@ impl SupportsCondition {
             SupportsCondition::FontFormat(ref format) => eval_font_format(format),
             SupportsCondition::FontTech(ref tech) => eval_font_tech(tech),
             SupportsCondition::NamedFeature(ref feature) => feature.eval(),
-            SupportsCondition::FutureSyntax(_) => false,
+            SupportsCondition::FutureSyntax(_) | SupportsCondition::Named(_) => false,
         }
     }
 }
@@ -256,6 +368,12 @@ fn eval_font_tech(flag: &FontFaceSourceTechFlags) -> bool {
 pub fn parse_condition_or_declaration(input: &mut Parser) -> Result<SupportsCondition, ParseError> {
     if let Ok(condition) = input.try_parse(SupportsCondition::parse) {
         Ok(condition)
+    } else if let Ok(name) = input.try_parse(|input| {
+        let name = DashedIdent::from_ident(input.expect_ident()?)?;
+        input.expect_exhausted()?;
+        Ok::<_, ParseError>(name)
+    }) {
+        Ok(SupportsCondition::Named(name))
     } else {
         Declaration::parse(input).map(SupportsCondition::Declaration)
     }
@@ -304,6 +422,7 @@ impl ToCss for SupportsCondition {
                 dest.write_char(')')
             },
             SupportsCondition::Declaration(ref decl) => decl.to_css(dest),
+            SupportsCondition::Named(ref name) => name.to_css(dest),
             SupportsCondition::Selector(ref selector) => {
                 dest.write_str("selector(")?;
                 selector.to_css(dest)?;

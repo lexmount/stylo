@@ -812,3 +812,71 @@ fn counter_style_descriptors_accept_images_as_single_symbols() {
         .is_none()
     );
 }
+
+#[cfg(feature = "moli")]
+#[test]
+fn named_supports_condition_preserves_declarations_and_tests_invalid_content() {
+    let sheet = parse_sheet(
+        "@supports-condition invalid-name {} \
+         @supports-condition --Good { color: red; & { width: 10px } display: block } \
+         @supports-condition --unknown { color: red; not-a-real-property: nope } \
+         @supports-condition --nested { & { display: unknown-value } } \
+         @supports-condition --Bad extra {} \
+         @supports-condition --empty {}",
+    );
+    let guard = sheet.shared_lock.read();
+    let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
+    let definitions: Vec<_> = rules
+        .0
+        .iter()
+        .map(|rule| match rule {
+            CssRule::SupportsCondition(test) => (test.name.0.to_string(), test.supported),
+            _ => panic!("unexpected rule"),
+        })
+        .collect();
+    assert_eq!(
+        definitions,
+        [
+            ("--Good".into(), true),
+            ("--unknown".into(), false),
+            ("--nested".into(), false),
+            ("--empty".into(), true),
+        ]
+    );
+    let children = rules.0[0].children(&guard);
+    assert!(matches!(
+        children,
+        [
+            CssRule::NestedDeclarations(_),
+            CssRule::Style(_),
+            CssRule::NestedDeclarations(_)
+        ]
+    ));
+}
+
+#[cfg(feature = "moli")]
+#[test]
+fn named_supports_conditions_gate_imports_in_source_order() {
+    let sheet = parse_sheet(
+        r#"@supports-condition --Feature { display: block }
+           @import "one.css" supports(--Feature);
+           @import "two.css" supports(--feature);
+           @supports-condition --Feature { color: unknown-color }
+           @import "three.css" supports(--Feature);
+           @namespace svg "http://www.w3.org/2000/svg";"#,
+    );
+    let guard = sheet.shared_lock.read();
+    let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
+    let imports: Vec<_> = rules
+        .0
+        .iter()
+        .filter_map(|rule| match rule {
+            CssRule::Import(rule) => {
+                Some(rule.read_with(&guard).supports.as_ref().unwrap().enabled)
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(imports, [true, false, false]);
+    assert!(matches!(rules.0.last(), Some(CssRule::Namespace(_))));
+}
