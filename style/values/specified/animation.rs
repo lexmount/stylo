@@ -195,8 +195,6 @@ impl AnimationIterationCount {
 #[derive(
     Clone,
     Debug,
-    Eq,
-    Hash,
     MallocSizeOf,
     PartialEq,
     SpecifiedValueInfo,
@@ -208,7 +206,13 @@ impl AnimationIterationCount {
 )]
 #[value_info(other_values = "none")]
 #[repr(C)]
-pub struct AnimationName(pub KeyframesName);
+pub struct AnimationName(pub TreeScoped<KeyframesName>);
+
+impl IsTreeScoped for KeyframesName {
+    fn is_tree_scoped(&self) -> bool {
+        !self.is_none()
+    }
+}
 
 impl AnimationName {
     /// Get the name of the animation as an `Atom`.
@@ -216,28 +220,28 @@ impl AnimationName {
         if self.is_none() {
             return None;
         }
-        Some(self.0.as_atom())
+        Some(self.0.value.as_atom())
     }
 
     /// Returns the `none` value.
     pub fn none() -> Self {
-        AnimationName(KeyframesName::none())
+        AnimationName(TreeScoped::with_default_level(KeyframesName::none()))
     }
 
     /// Returns whether this is the none value.
     pub fn is_none(&self) -> bool {
-        self.0.is_none()
+        self.0.value.is_none()
     }
 }
 
 impl Parse for AnimationName {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(name) = input.try_parse(|input| KeyframesName::parse(context, input)) {
-            return Ok(AnimationName(name));
+            return Ok(AnimationName(TreeScoped::with_default_level(name)));
         }
 
         input.expect_ident_matching("none")?;
-        Ok(AnimationName(KeyframesName::none()))
+        Ok(Self::none())
     }
 }
 
