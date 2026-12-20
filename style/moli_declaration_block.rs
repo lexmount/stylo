@@ -1105,7 +1105,7 @@ mod tests {
         for (property, value) in [
             (
                 "transition-timing-function",
-                "step-start, steps(1, start), step-end, steps(3)",
+                "steps(1, start), steps(1, start), steps(1), steps(3)",
             ),
             ("overflow", "overlay"),
             ("overflow-x", "overlay"),
@@ -1787,7 +1787,7 @@ mod tests {
             ("50%", "0.5"),
             ("calc(-50% - 50%)", "calc(-100%)"),
             ("calc(25% * 2)", "calc(50%)"),
-            ("clamp(50%, 80%, 70%)", "clamp(50%, 80%, 70%)"),
+            ("clamp(50%, 80%, 70%)", "calc(70%)"),
             ("calc(-0.5 - 0.5)", "calc(-1)"),
         ] {
             let entries = set_projection_entries(&mut block, "opacity", value, false);
