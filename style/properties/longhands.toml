@@ -203,6 +203,8 @@ animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-scope"
 affects = ""
 
+# Moli compares the sampled properties with the last frame separately.
+# Changes to animation and transition declarations request a fresh sample.
 [animation-delay]
 type = "Time"
 initial = "computed::Time::zero()"
@@ -212,6 +214,7 @@ animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 spec = "https://drafts.csswg.org/css-animations/#propdef-animation-delay"
 rule_types_allowed = ["style", "scope"]
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-direction]
@@ -223,6 +226,7 @@ animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 spec = "https://drafts.csswg.org/css-animations/#propdef-animation-direction"
 rule_types_allowed = ["style", "scope"]
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-duration]
@@ -234,6 +238,7 @@ animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 spec = "https://drafts.csswg.org/css-animations-2/#animation-duration"
 rule_types_allowed = ["style", "scope"]
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-fill-mode]
@@ -245,6 +250,7 @@ animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 spec = "https://drafts.csswg.org/css-animations/#propdef-animation-fill-mode"
 rule_types_allowed = ["style", "scope"]
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-iteration-count]
@@ -256,6 +262,7 @@ animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 rule_types_allowed = ["style", "scope"]
 spec = "https://drafts.csswg.org/css-animations/#propdef-animation-iteration-count"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-name]
@@ -267,6 +274,7 @@ animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 rule_types_allowed = ["style", "scope"]
 spec = "https://drafts.csswg.org/css-animations/#propdef-animation-name"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-play-state]
@@ -278,6 +286,7 @@ animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 spec = "https://drafts.csswg.org/css-animations/#propdef-animation-play-state"
 rule_types_allowed = ["style", "scope"]
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-range-end]
@@ -290,6 +299,7 @@ animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#animation-range-end"
 rule_types_allowed = ["style", "scope"]
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-range-start]
@@ -302,6 +312,7 @@ animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#animation-range-start"
 rule_types_allowed = ["style", "scope"]
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-timeline]
@@ -314,6 +325,7 @@ animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/css-animations-2/#propdef-animation-timeline"
 rule_types_allowed = ["style", "scope"]
+moli_restyle_damage = "repaint"
 affects = ""
 
 [animation-timing-function]
@@ -324,6 +336,7 @@ vector = { need_index = true }
 animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.animations", "webkit"]
 spec = "https://drafts.csswg.org/css-transitions/#propdef-animation-timing-function"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [appearance]
@@ -492,6 +505,7 @@ vector = { simple_bindings = true, animation_type = "with_zero" }
 extra_prefixes = ["webkit"]
 ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-backgrounds/#box-shadow"
+moli_restyle_damage = "repaint"
 affects = "overflow"
 
 [break-after]
@@ -2153,6 +2167,7 @@ struct = "ui"
 vector = { need_index = true }
 animation_type = "none"
 spec = "https://drafts.csswg.org/css-transitions-2/#transition-behavior-property"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [transition-delay]
@@ -2163,6 +2178,7 @@ vector = { need_index = true }
 animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.transitions", "webkit"]
 spec = "https://drafts.csswg.org/css-transitions/#propdef-transition-delay"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [transition-duration]
@@ -2174,6 +2190,7 @@ vector = { need_index = true }
 animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.transitions", "webkit"]
 spec = "https://drafts.csswg.org/css-transitions/#propdef-transition-duration"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [transition-property]
@@ -2184,6 +2201,7 @@ vector = { none_value = "computed::TransitionProperty::none()", need_index = tru
 animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.transitions", "webkit"]
 spec = "https://drafts.csswg.org/css-transitions/#propdef-transition-property"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [transition-timing-function]
@@ -2194,6 +2212,7 @@ vector = { need_index = true }
 animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.transitions", "webkit"]
 spec = "https://drafts.csswg.org/css-transitions/#propdef-transition-timing-function"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [translate]
@@ -2270,6 +2289,7 @@ struct = "ui"
 vector = { need_index = true }
 animation_type = "none"
 spec = "https://drafts.csswg.org/css-animations-2/#animation-composition"
+moli_restyle_damage = "repaint"
 affects = ""
 
 [scroll-timeline-axis]
@@ -2528,6 +2548,7 @@ initial = "computed_value::T::currentcolor()"
 struct = "inherited_text"
 ignored_when_colors_disabled = true
 spec = "https://compat.spec.whatwg.org/#the-webkit-text-stroke-color"
+moli_restyle_damage = "repaint"
 affects = "paint"
 
 [-webkit-text-stroke-width]
@@ -2536,6 +2557,7 @@ initial = "app_units::Au(0)"
 struct = "inherited_text"
 spec = "https://compat.spec.whatwg.org/#the-webkit-text-stroke-width"
 animation_type = "discrete"
+moli_restyle_damage = "repaint"
 affects = "overflow"
 
 [forced-color-adjust]
@@ -2655,6 +2677,7 @@ initial = "computed::LengthPercentageOrAuto::auto()"
 struct = "inherited_text"
 spec = "https://drafts.csswg.org/css-text-decor-4/#underline-offset"
 servo_restyle_damage = "rebuild_stacking_context"
+moli_restyle_damage = "repaint"
 affects = "overflow"
 
 [text-underline-position]
@@ -2750,6 +2773,7 @@ spec = "https://drafts.csswg.org/css-ui/#propdef-text-overflow"
 servo_restyle_damage = "rebuild_box"
 affects = "paint"
 
+# Moli updates the ink bounds of retained lines when decorations change.
 [text-decoration-line]
 type = "TextDecorationLine"
 initial = "specified::TextDecorationLine::none()"
@@ -2757,6 +2781,7 @@ struct = "text"
 animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-text-decor/#propdef-text-decoration-line"
 servo_restyle_damage = "recalculate_overflow"
+moli_restyle_damage = "repaint"
 affects = "overflow"
 
 [text-decoration-color]
@@ -2766,6 +2791,7 @@ struct = "text"
 ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-text-decor/#propdef-text-decoration-color"
 servo_restyle_damage = "recalculate_overflow"
+moli_restyle_damage = "repaint"
 affects = "paint"
 
 [text-decoration-inset]
@@ -2819,6 +2845,7 @@ initial = "generics::text::GenericTextDecorationLength::Auto"
 struct = "text"
 spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-width-property"
 servo_restyle_damage = "rebuild_stacking_context"
+moli_restyle_damage = "repaint"
 affects = "overflow"
 
 [-x-span]
@@ -3102,6 +3129,7 @@ spec = "https://drafts.csswg.org/css-backgrounds/#border-top-left-radius"
 gecko_ffi_name = "mBorderRadius.top_left"
 boxed = true
 logical_group = "border-radius"
+moli_restyle_damage = "repaint"
 affects = "paint"
 
 [border-top-right-radius]
@@ -3113,6 +3141,7 @@ spec = "https://drafts.csswg.org/css-backgrounds/#border-top-right-radius"
 gecko_ffi_name = "mBorderRadius.top_right"
 boxed = true
 logical_group = "border-radius"
+moli_restyle_damage = "repaint"
 affects = "paint"
 
 [border-bottom-right-radius]
@@ -3124,6 +3153,7 @@ spec = "https://drafts.csswg.org/css-backgrounds/#border-bottom-right-radius"
 gecko_ffi_name = "mBorderRadius.bottom_right"
 boxed = true
 logical_group = "border-radius"
+moli_restyle_damage = "repaint"
 affects = "paint"
 
 [border-bottom-left-radius]
@@ -3135,6 +3165,7 @@ spec = "https://drafts.csswg.org/css-backgrounds/#border-bottom-left-radius"
 gecko_ffi_name = "mBorderRadius.bottom_left"
 boxed = true
 logical_group = "border-radius"
+moli_restyle_damage = "repaint"
 affects = "paint"
 
 [border-start-start-radius]
@@ -4164,6 +4195,7 @@ keyword = { values = ["normal", "embed", "isolate", "bidi-override", "isolate-ov
 struct = "text"
 spec = "https://drafts.csswg.org/css-text-decor/#propdef-text-decoration-style"
 animation_type = "discrete"
+moli_restyle_damage = "repaint"
 affects = "overflow"
 servo_restyle_damage = "recalculate_overflow"
 keyword = { values = ["solid", "double", "dotted", "dashed", "wavy", "-moz-none"] }

@@ -121,7 +121,7 @@ mod tests {
     use crate::computed_values::visibility::T as Visibility;
     use crate::invalidation::element::restyle_hints::RestyleHint;
     use crate::properties::longhands::transition_duration;
-    use crate::values::computed::Time;
+    use crate::values::computed::{TextDecorationLine, Time};
     use servo_arc::Arc;
 
     fn initial_style() -> Arc<ComputedValues> {
@@ -142,7 +142,12 @@ mod tests {
             damage: compute_damage(&old, &new),
             change: compute_style_change(&old, &new),
         };
-        assert!(difference.damage.contains(ServoRestyleDamage::RELAYOUT));
+        let expected = if cfg!(feature = "moli") {
+            ServoRestyleDamage::REPAINT
+        } else {
+            ServoRestyleDamage::RELAYOUT
+        };
+        assert_eq!(difference.damage, expected);
         assert!(matches!(
             difference.change,
             StyleChange::Changed {
@@ -153,6 +158,31 @@ mod tests {
         let hint = difference.child_restyle_hint(&old, &new, false);
         assert!(hint.contains(RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE));
         assert!(!hint.contains(RestyleHint::RECASCADE_SELF));
+    }
+
+    #[test]
+    fn text_decoration_preserves_stronger_damage() {
+        let old = initial_style();
+        let mut new = old.clone();
+        let new = Arc::make_mut(&mut new);
+        new.mutate_text()
+            .set_text_decoration_line(TextDecorationLine::UNDERLINE);
+        let expected = if cfg!(feature = "moli") {
+            ServoRestyleDamage::REPAINT
+        } else {
+            ServoRestyleDamage::RECALCULATE_OVERFLOW
+        };
+        assert_eq!(compute_damage(&old, new), expected);
+
+        new.mutate_effects().set_opacity(0.5);
+        assert_eq!(
+            compute_damage(&old, new),
+            expected | ServoRestyleDamage::REBUILD_STACKING_CONTEXT
+        );
+
+        new.mutate_border()
+            .set_border_top_style(crate::computed_values::border_top_style::T::Solid);
+        assert_eq!(compute_damage(&old, new), ServoRestyleDamage::RELAYOUT);
     }
 
     #[test]
