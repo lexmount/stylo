@@ -1058,6 +1058,7 @@ impl PropertyDeclaration {
             },
             PropertyId::NonCustom(id) => id,
         };
+        context.random_index.set((non_custom_id.0, 0));
         match non_custom_id.longhand_or_shorthand() {
             Ok(longhand_id) => {
                 parse_non_custom_property_declaration_value_into(

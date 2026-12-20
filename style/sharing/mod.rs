@@ -642,6 +642,14 @@ impl<E: TElement> StyleSharingCache<E> {
             return;
         }
 
+        if style
+            .style()
+            .flags
+            .contains(ComputedValueFlags::USES_ELEMENT_RANDOM)
+        {
+            return;
+        }
+
         // If the element has running animations, we can't share style.
         //
         // This is distinct from the specifies_{animations,transitions} check below,
