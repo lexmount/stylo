@@ -65,9 +65,9 @@ use crate::stylesheets::scope_rule::{
 };
 use crate::stylesheets::{
     CounterStyleRule, CssRule, CssRuleRef, EffectiveRules, FontFaceRule, FontFeatureValuesRule,
-    FontPaletteValuesRule, NestedRuleIterationCondition, Origin, OriginSet, PagePseudoClassFlags,
-    PageRule, PerOrigin, PerOriginIter, PositionTryRule, RulesIterator, StylesheetContents,
-    StylesheetInDocument, ViewTransitionRule,
+    FontPaletteValuesRule, FunctionRule, NestedRuleIterationCondition, Origin, OriginSet,
+    PagePseudoClassFlags, PageRule, PerOrigin, PerOriginIter, PositionTryRule, RulesIterator,
+    StylesheetContents, StylesheetInDocument, ViewTransitionRule,
 };
 use crate::stylesheets::{CustomMediaEvaluator, CustomMediaMap};
 #[cfg(feature = "gecko")]
@@ -2460,6 +2460,9 @@ pub struct ExtraStyleData {
     /// A map of effective @position-try rules.
     pub position_try_rules: PositionTryMap,
 
+    /// Effective custom function definitions, ordered by cascade layer.
+    function_rules: LayerOrderedMap<Arc<FunctionRule>>,
+
     /// A map of effective page rules.
     pub pages: PageRuleMap,
 
@@ -2539,6 +2542,7 @@ impl ExtraStyleData {
         self.font_palette_values.sort(layers);
         self.counter_styles.sort(layers);
         self.position_try_rules.sort(layers);
+        self.function_rules.sort(layers);
         self.view_transitions.sort(layers);
     }
 
@@ -2548,6 +2552,7 @@ impl ExtraStyleData {
         self.font_palette_values.clear();
         self.counter_styles.clear();
         self.position_try_rules.clear();
+        self.function_rules.clear();
         self.pages.clear();
     }
 }
@@ -2584,6 +2589,7 @@ impl MallocSizeOf for ExtraStyleData {
         n += self.font_palette_values.shallow_size_of(ops);
         n += self.counter_styles.shallow_size_of(ops);
         n += self.position_try_rules.shallow_size_of(ops);
+        n += self.function_rules.shallow_size_of(ops);
         n += self.pages.shallow_size_of(ops);
         n
     }
@@ -3445,6 +3451,9 @@ pub struct CascadeData {
     /// The enum value tells us whether or not the container query condition is named.
     attr_function_dependencies: PrecomputedHashMap<LocalName, ContainerAttributeDependencyKind>,
 
+    /// Container queries whose attribute names are resolved at computed-value time.
+    dynamic_attr_function_dependency: ContainerAttributeDependencyKind,
+
     /// The list of scope conditions, indexed by their id.
     scope_conditions: SmallVec<[ScopeConditionReference; 1]>,
 
@@ -3523,6 +3532,7 @@ impl CascadeData {
             layers: smallvec::smallvec![CascadeLayer::root()],
             container_conditions: smallvec::smallvec![ContainerConditionReference::none()],
             attr_function_dependencies: PrecomputedHashMap::default(),
+            dynamic_attr_function_dependency: ContainerAttributeDependencyKind::None,
             scope_conditions: smallvec::smallvec![ScopeConditionReference::none()],
             scope_subject_map: Default::default(),
             extra_data: ExtraStyleData::default(),
@@ -3596,6 +3606,11 @@ impl CascadeData {
         &self.custom_media
     }
 
+    /// Returns the winning custom function definition for this cascade origin and tree.
+    pub fn function_rule(&self, name: &Atom) -> Option<&FunctionRule> {
+        self.extra_data.function_rules.get(name).map(Arc::as_ref)
+    }
+
     /// Returns the invalidation map.
     pub fn invalidation_map(&self) -> &InvalidationMap {
         &self.invalidation_map
@@ -3644,11 +3659,11 @@ impl CascadeData {
         self.nth_of_state_dependencies.intersects(state)
     }
 
-    /// Returns whether the given attribute might appear in an attribute
-    /// selector of some rule.
+    /// Returns whether the attribute can affect a selector or an attr() container query.
     #[inline]
     pub fn might_have_attribute_dependency(&self, local_name: &LocalName) -> bool {
         self.attribute_dependencies.contains(local_name)
+            || self.dynamic_attr_function_dependency != ContainerAttributeDependencyKind::None
     }
 
     /// Whether matching an element that isn't itself a link can depend on
@@ -3668,10 +3683,13 @@ impl CascadeData {
         &self,
         local_name: &LocalName,
     ) -> ContainerAttributeDependencyKind {
-        self.attr_function_dependencies
-            .get(local_name)
-            .copied()
-            .unwrap_or(ContainerAttributeDependencyKind::None)
+        std::cmp::max(
+            self.attr_function_dependencies
+                .get(local_name)
+                .copied()
+                .unwrap_or(ContainerAttributeDependencyKind::None),
+            self.dynamic_attr_function_dependency,
+        )
     }
 
     /// Returns whether the given ID might appear in an ID selector in the
@@ -3926,7 +3944,13 @@ impl CascadeData {
             match *rule {
                 CssRule::CustomMedia(ref custom_media) => {
                     iter.custom_media()
+                        .media
                         .insert(custom_media.name.0.clone(), custom_media.condition.clone());
+                },
+                CssRule::SupportsCondition(ref definition) => {
+                    iter.custom_media()
+                        .supports
+                        .insert(definition.name.0.clone(), definition.supported);
                 },
                 CssRule::Import(ref lock) => {
                     let import_rule = lock.read_with(guard);
@@ -4244,6 +4268,13 @@ impl CascadeData {
                         containing_rule_state.layer_id,
                     )?;
                 },
+                CssRule::Function(ref rule) => {
+                    self.extra_data.function_rules.try_insert(
+                        rule.signature.name.0.clone(),
+                        Arc::clone(rule),
+                        containing_rule_state.layer_id,
+                    )?;
+                },
                 CssRule::FontFace(ref rule) => {
                     // NOTE(emilio): We don't care about container_condition_id
                     // because:
@@ -4387,6 +4418,7 @@ impl CascadeData {
             }
 
             let saved_containing_rule_state = containing_rule_state.save();
+            let mut scope_bounds = None;
             match *rule {
                 CssRule::Import(ref lock) => {
                     let import_rule = lock.read_with(guard);
@@ -4403,6 +4435,7 @@ impl CascadeData {
                         },
                         ImportLayer::None => {},
                     }
+                    scope_bounds = import_rule.scope.as_ref();
                 },
                 CssRule::Media(ref media_rule) => {
                     if rebuild_kind.should_rebuild_invalidation() {
@@ -4415,7 +4448,13 @@ impl CascadeData {
                 },
                 CssRule::CustomMedia(ref custom_media) => {
                     self.custom_media
+                        .media
                         .insert(custom_media.name.0.clone(), custom_media.condition.clone());
+                },
+                CssRule::SupportsCondition(ref definition) => {
+                    self.custom_media
+                        .supports
+                        .insert(definition.name.0.clone(), definition.supported);
                 },
                 CssRule::LayerStatement(ref rule) => {
                     for name in &*rule.names {
@@ -4445,6 +4484,7 @@ impl CascadeData {
                             condition.insert_attribute_references_in_dependency_map(
                                 &mut self.attr_function_dependencies,
                                 &mut self.attribute_dependencies,
+                                &mut self.dynamic_attr_function_dependency,
                             );
                         }
                     }
@@ -4462,83 +4502,88 @@ impl CascadeData {
                 CssRule::Scope(ref rule) => {
                     containing_rule_state.nested_declarations_context =
                         NestedDeclarationsContext::Scope;
-                    let id = ScopeConditionId(self.scope_conditions.len() as u16);
-                    let mut matches_shadow_host = false;
-                    let implicit_scope_root = if let Some(start) = rule.bounds.start.as_ref() {
-                        matches_shadow_host = scope_start_matches_shadow_host(start);
-                        // Would be unused, but use the default as fallback.
-                        StylistImplicitScopeRoot::default()
-                    } else {
-                        // (Re)Moving stylesheets trigger a complete flush, so saving the implicit
-                        // root here should be safe.
-                        if let Some(root) = stylesheet.implicit_scope_root() {
-                            matches_shadow_host = root.matches_shadow_host();
-                            match root {
-                                ImplicitScopeRoot::InLightTree(_)
-                                | ImplicitScopeRoot::Constructed
-                                | ImplicitScopeRoot::DocumentElement => {
-                                    StylistImplicitScopeRoot::Normal(root)
-                                },
-                                ImplicitScopeRoot::ShadowHost(_)
-                                | ImplicitScopeRoot::InShadowTree(_) => {
-                                    // Style data can be shared between shadow trees, so we must
-                                    // query the implicit root for that specific tree.
-                                    // Shared stylesheet means shared sheet indices, so we can
-                                    // use that to locate the implicit root.
-                                    // Technically, this can also be applied to the light tree,
-                                    // but that requires also knowing about what cascade level we're at.
-                                    StylistImplicitScopeRoot::Cached(sheet_index)
-                                },
-                            }
-                        } else {
-                            // Could not find implicit scope root, but use the default as fallback.
-                            StylistImplicitScopeRoot::default()
-                        }
-                    };
-
-                    let replaced =
-                        {
-                            let start = rule.bounds.start.as_ref().map(|selector| {
-                                match containing_rule_state.ancestor_selector_lists.last() {
-                                    Some(s) => selector.replace_parent_selector(s),
-                                    None => selector.clone(),
-                                }
-                            });
-                            let implicit_scope_selector = &*IMPLICIT_SCOPE;
-                            let end = rule.bounds.end.as_ref().map(|selector| {
-                                selector.replace_parent_selector(implicit_scope_selector)
-                            });
-                            containing_rule_state
-                                .ancestor_selector_lists
-                                .push(implicit_scope_selector.clone());
-                            ScopeBoundsWithHashes::new(quirks_mode, start, end)
-                        };
-
-                    if let Some(selectors) = replaced.start.as_ref() {
-                        self.scope_subject_map
-                            .add_bound_start(&selectors.selectors, quirks_mode);
-                    }
-
-                    let is_trivial = replaced.is_trivial();
-                    self.scope_conditions.push(ScopeConditionReference {
-                        parent: containing_rule_state.containing_scope_rule_state.id,
-                        condition: Some(replaced),
-                        implicit_scope_root,
-                        is_trivial,
-                    });
-
-                    containing_rule_state
-                        .containing_scope_rule_state
-                        .matches_shadow_host
-                        .nest_for_scope(matches_shadow_host);
-                    containing_rule_state.containing_scope_rule_state.id = id;
-                    containing_rule_state
-                        .containing_scope_rule_state
-                        .inner_dependencies
-                        .reserve(children.iter().len());
+                    scope_bounds = Some(&rule.bounds);
                 },
                 // We don't care about any other rule.
                 _ => {},
+            }
+
+            if let Some(bounds) = scope_bounds {
+                let id = ScopeConditionId(self.scope_conditions.len() as u16);
+                let mut matches_shadow_host = false;
+                let implicit_scope_root = if let Some(start) = bounds.start.as_ref() {
+                    matches_shadow_host = scope_start_matches_shadow_host(start);
+                    // Would be unused, but use the default as fallback.
+                    StylistImplicitScopeRoot::default()
+                } else {
+                    // (Re)Moving stylesheets trigger a complete flush, so saving the implicit
+                    // root here should be safe.
+                    if let Some(root) = stylesheet.implicit_scope_root() {
+                        matches_shadow_host = root.matches_shadow_host();
+                        match root {
+                            ImplicitScopeRoot::InLightTree(_)
+                            | ImplicitScopeRoot::Constructed
+                            | ImplicitScopeRoot::DocumentElement => {
+                                StylistImplicitScopeRoot::Normal(root)
+                            },
+                            ImplicitScopeRoot::ShadowHost(_)
+                            | ImplicitScopeRoot::InShadowTree(_) => {
+                                // Style data can be shared between shadow trees, so we must
+                                // query the implicit root for that specific tree.
+                                // Shared stylesheet means shared sheet indices, so we can
+                                // use that to locate the implicit root.
+                                // Technically, this can also be applied to the light tree,
+                                // but that requires also knowing about what cascade level we're at.
+                                StylistImplicitScopeRoot::Cached(sheet_index)
+                            },
+                        }
+                    } else {
+                        // Could not find implicit scope root, but use the default as fallback.
+                        StylistImplicitScopeRoot::default()
+                    }
+                };
+
+                let replaced = {
+                    let start = bounds.start.as_ref().map(|selector| {
+                        match containing_rule_state.ancestor_selector_lists.last() {
+                            Some(s) => selector.replace_parent_selector(s),
+                            None => selector.clone(),
+                        }
+                    });
+                    let implicit_scope_selector = &*IMPLICIT_SCOPE;
+                    let end = bounds
+                        .end
+                        .as_ref()
+                        .map(|selector| selector.replace_parent_selector(implicit_scope_selector));
+                    // This substitutes explicit `&` without making imported selectors relative.
+                    containing_rule_state
+                        .ancestor_selector_lists
+                        .push(implicit_scope_selector.clone());
+                    ScopeBoundsWithHashes::new(quirks_mode, start, end)
+                };
+
+                if let Some(selectors) = replaced.start.as_ref() {
+                    self.scope_subject_map
+                        .add_bound_start(&selectors.selectors, quirks_mode);
+                }
+
+                let is_trivial = replaced.is_trivial();
+                self.scope_conditions.push(ScopeConditionReference {
+                    parent: containing_rule_state.containing_scope_rule_state.id,
+                    condition: Some(replaced),
+                    implicit_scope_root,
+                    is_trivial,
+                });
+
+                containing_rule_state
+                    .containing_scope_rule_state
+                    .matches_shadow_host
+                    .nest_for_scope(matches_shadow_host);
+                containing_rule_state.containing_scope_rule_state.id = id;
+                containing_rule_state
+                    .containing_scope_rule_state
+                    .inner_dependencies
+                    .reserve(children.iter().len());
             }
 
             if !children.is_empty() {
@@ -4585,6 +4630,7 @@ impl CascadeData {
                         cur_scope_inner_dependencies,
                         visitor,
                         cond,
+                        matches!(rule, CssRule::Import(_)),
                         &mut self.invalidation_map,
                         &mut self.relative_selector_invalidation_map,
                         &mut self.additional_relative_selector_invalidation_map,
@@ -4705,7 +4751,10 @@ impl CascadeData {
                 | CssRule::StartingStyle(..)
                 | CssRule::AppearanceBase(..)
                 | CssRule::CustomMedia(..)
+                | CssRule::SupportsCondition(..)
                 | CssRule::PositionTry(..)
+                | CssRule::Function(..)
+                | CssRule::FunctionDeclarations(..)
                 | CssRule::ViewTransition(..) => {
                     // Not affected by device changes. @custom-media is handled by the potential
                     // @media rules referencing it being handled.
@@ -4841,6 +4890,7 @@ impl CascadeData {
         self.additional_relative_selector_invalidation_map.clear();
         self.attribute_dependencies.clear();
         self.attr_function_dependencies.clear();
+        self.dynamic_attr_function_dependency = ContainerAttributeDependencyKind::None;
         self.nth_of_attribute_dependencies.clear();
         self.nth_of_custom_state_dependencies.clear();
         self.nth_of_class_dependencies.clear();
@@ -4888,6 +4938,7 @@ fn build_scope_dependencies(
     mut cur_scope_inner_dependencies: Vec<Dependency>,
     mut visitor: StylistSelectorVisitor<'_>,
     cond: &ScopeBoundsWithHashes,
+    is_scoped_import: bool,
     invalidation_map: &mut InvalidationMap,
     relative_selector_invalidation_map: &mut InvalidationMap,
     additional_relative_selector_invalidation_map: &mut AdditionalRelativeSelectorInvalidationMap,
@@ -4905,7 +4956,11 @@ fn build_scope_dependencies(
                 relative_selector_invalidation_map,
                 additional_relative_selector_invalidation_map,
                 &mut visitor,
-                ScopeDependencyInvalidationKind::ScopeEnd,
+                if is_scoped_import {
+                    ScopeDependencyInvalidationKind::ImportBoundary
+                } else {
+                    ScopeDependencyInvalidationKind::ScopeEnd
+                },
                 s,
             )?;
         }
@@ -4925,7 +4980,11 @@ fn build_scope_dependencies(
                 relative_selector_invalidation_map,
                 additional_relative_selector_invalidation_map,
                 &mut visitor,
-                ScopeDependencyInvalidationKind::ExplicitScope,
+                if is_scoped_import {
+                    ScopeDependencyInvalidationKind::ImportBoundary
+                } else {
+                    ScopeDependencyInvalidationKind::ExplicitScope
+                },
                 s,
             )?;
         }
@@ -5231,6 +5290,13 @@ mod tests {
         ] {
             assert_registration_invalid("*", Some(invalid));
         }
+    }
+
+    #[test]
+    fn script_registered_property_validation_uses_typed_arithmetic_result() {
+        assert_registration_valid("<length>", Some("calc(5px * 3px / 6px)"));
+        assert_registration_invalid("<length>", Some("calc(5px / 1px)"));
+        assert_registration_invalid("<length>", Some("calc(2px * 1em / 1px)"));
     }
 
     #[test]

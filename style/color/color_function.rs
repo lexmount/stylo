@@ -7,17 +7,21 @@
 use std::fmt::Write;
 
 use super::{
+    AbsoluteColor, ColorFlags, ColorSpace,
     component::ColorComponent,
     convert::normalize_hue,
     parsing::{NumberOrAngleComponent, NumberOrPercentageComponent},
-    AbsoluteColor, ColorFlags, ColorSpace,
 };
 use crate::derives::*;
 use crate::values::{
-    computed, computed::color::Color as ComputedColor, generics::Optional, normalize,
-    specified::color::Color as SpecifiedColor,
+    computed,
+    computed::color::Color as ComputedColor,
+    generics::Optional,
+    normalize,
+    specified::{calc::CalcNode, color::Color as SpecifiedColor},
 };
-use cssparser::color::{clamp_floor_256_f32, OPAQUE};
+use cssparser::color::{OPAQUE, clamp_floor_256_f32};
+use style_traits::{CssWriter, ToCss};
 
 /// Represents a specified color function.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToAnimatedValue, ToShmem)]
@@ -131,6 +135,67 @@ impl ColorFunction<SpecifiedColor> {
 }
 
 impl<Color> ColorFunction<Color> {
+    /// Return whether an absolute modern color keeps its specified calculations.
+    pub(crate) fn preserves_specified_calculations(&self) -> bool {
+        self.specified_calculations().is_some()
+    }
+
+    /// Separate calculations from literal components so the literals can use
+    /// the same unit conversion, clamping, and serialization as absolute colors.
+    fn specified_calculations(
+        &self,
+    ) -> Option<(ColorFunction<ComputedColor>, [Option<&CalcNode>; 4])> {
+        if self.origin_color().is_some() {
+            return None;
+        }
+
+        fn calculation<T>(component: &ColorComponent<T>) -> Option<&CalcNode> {
+            match component {
+                ColorComponent::Calc(node) => Some(node),
+                _ => None,
+            }
+        }
+
+        fn literal<T: Clone>(component: &ColorComponent<T>) -> ColorComponent<T> {
+            match component {
+                ColorComponent::Calc(_) => ColorComponent::None,
+                _ => component.clone(),
+            }
+        }
+
+        macro_rules! split {
+            ($variant:ident, $first:expr, $second:expr, $third:expr, $alpha:expr $(, $space:expr)?) => {{
+                let calculations = [
+                    calculation($first),
+                    calculation($second),
+                    calculation($third),
+                    calculation($alpha),
+                ];
+                if calculations.iter().all(Option::is_none) {
+                    return None;
+                }
+                let literals = ColorFunction::$variant(
+                    None.into(),
+                    literal($first),
+                    literal($second),
+                    literal($third),
+                    literal($alpha),
+                    $($space,)?
+                );
+                Some((literals, calculations))
+            }};
+        }
+
+        match self {
+            Self::Lab(_, l, a, b, alpha) => split!(Lab, l, a, b, alpha),
+            Self::Lch(_, l, c, h, alpha) => split!(Lch, l, c, h, alpha),
+            Self::Oklab(_, l, a, b, alpha) => split!(Oklab, l, a, b, alpha),
+            Self::Oklch(_, l, c, h, alpha) => split!(Oklch, l, c, h, alpha),
+            Self::Color(_, r, g, b, alpha, space) => split!(Color, r, g, b, alpha, *space),
+            _ => None,
+        }
+    }
+
     /// Map the origin color to another type.
     pub fn map_origin_color<U>(
         &self,
@@ -202,7 +267,8 @@ impl<Color> ColorFunction<Color> {
         // function's color space) before its channels are read.
         macro_rules! convert {
             ($variant:ident, $space:expr, $c0:expr, $c1:expr, $c2:expr, $alpha:expr) => {{
-                let converted = abs_origin.map(|o| o.to_color_space($space));
+                let converted =
+                    abs_origin.map(|o| o.to_color_space_with_missing_components($space));
                 ColorFunction::$variant(
                     Optional::from(origin),
                     $c0.to_computed_value(context, converted.as_ref()),
@@ -218,7 +284,7 @@ impl<Color> ColorFunction<Color> {
                 // rgb(..) channels are in the [0..255] range, so map the origin's
                 // components accordingly.
                 let converted = abs_origin.map(|o| {
-                    let o = o.to_color_space(ColorSpace::Srgb);
+                    let o = o.to_color_space_with_missing_components(ColorSpace::Srgb);
                     AbsoluteColor::new(
                         ColorSpace::Srgb,
                         o.c0().map(|v| v * 255.0),
@@ -255,7 +321,7 @@ impl<Color> ColorFunction<Color> {
             },
             ColorFunction::Color(_, c0, c1, c2, alpha, color_space) => {
                 let converted = abs_origin.map(|o| {
-                    let mut result = o.to_color_space(*color_space);
+                    let mut result = o.to_color_space_with_missing_components(*color_space);
                     // Drop the legacy flag so the origin is read as a `color()`.
                     result.flags.set(ColorFlags::IS_LEGACY_SRGB, false);
                     result
@@ -330,70 +396,43 @@ impl ColorFunction<ComputedColor> {
                 }
             },
             ColorFunction::Hsl(origin_color, h, s, l, alpha) => {
-                // Percent reference range for S and L: 0% = 0.0, 100% = 100.0
-                const LIGHTNESS_RANGE: f32 = 100.0;
-                const SATURATION_RANGE: f32 = 100.0;
-
-                // If the origin color was *NOT* specified, then we stick with the
-                // old way of serializing the value to rgb(..). Otherwise we don't
-                // use the rgb(..) syntax, because we should allow the color to be
-                // out of gamut and not clamp.
-                let use_rgb_sytax = origin_color.is_none();
+                const PERCENTAGE_BASIS: f32 = 100.0;
+                let is_absolute = origin_color.is_none();
 
                 let mut result = AbsoluteColor::new(
                     ColorSpace::Hsl,
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
-                    s.resolve()?.map(|s| {
-                        if use_rgb_sytax {
-                            s.to_number(SATURATION_RANGE).clamp(0.0, SATURATION_RANGE)
+                    s.resolve()?.map(|saturation| {
+                        let saturation = saturation.to_number(PERCENTAGE_BASIS);
+                        // CSS Color 4 clamps negative saturation in absolute HSL.
+                        if is_absolute {
+                            saturation.clamp(0.0, f32::INFINITY)
                         } else {
-                            s.to_number(SATURATION_RANGE)
+                            saturation
                         }
                     }),
-                    l.resolve()?.map(|l| {
-                        if use_rgb_sytax {
-                            l.to_number(LIGHTNESS_RANGE).clamp(0.0, LIGHTNESS_RANGE)
-                        } else {
-                            l.to_number(LIGHTNESS_RANGE)
-                        }
-                    }),
+                    l.resolve()?.map(|l| l.to_number(PERCENTAGE_BASIS)),
                     alpha!(alpha),
                 );
 
-                if use_rgb_sytax {
+                if is_absolute {
                     result.flags.insert(ColorFlags::IS_LEGACY_SRGB);
                 }
 
                 result
             },
             ColorFunction::Hwb(origin_color, h, w, b, alpha) => {
-                let use_rgb_sytax = origin_color.is_none();
-
-                // Percent reference range for W and B: 0% = 0.0, 100% = 100.0
-                const WHITENESS_RANGE: f32 = 100.0;
-                const BLACKNESS_RANGE: f32 = 100.0;
+                const PERCENTAGE_BASIS: f32 = 100.0;
 
                 let mut result = AbsoluteColor::new(
                     ColorSpace::Hwb,
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
-                    w.resolve()?.map(|w| {
-                        if use_rgb_sytax {
-                            w.to_number(WHITENESS_RANGE).clamp(0.0, WHITENESS_RANGE)
-                        } else {
-                            w.to_number(WHITENESS_RANGE)
-                        }
-                    }),
-                    b.resolve()?.map(|b| {
-                        if use_rgb_sytax {
-                            b.to_number(BLACKNESS_RANGE).clamp(0.0, BLACKNESS_RANGE)
-                        } else {
-                            b.to_number(BLACKNESS_RANGE)
-                        }
-                    }),
+                    w.resolve()?.map(|w| w.to_number(PERCENTAGE_BASIS)),
+                    b.resolve()?.map(|b| b.to_number(PERCENTAGE_BASIS)),
                     alpha!(alpha),
                 );
 
-                if use_rgb_sytax {
+                if origin_color.is_none() {
                     result.flags.insert(ColorFlags::IS_LEGACY_SRGB);
                 }
 
@@ -412,6 +451,7 @@ impl ColorFunction<ComputedColor> {
                     b.resolve()?.map(|b| b.to_number(A_B_RANGE)),
                     alpha!(alpha),
                 )
+                .with_lab_component_bounds()
             },
             ColorFunction::Lch(_, l, c, h, alpha) => {
                 // for L: 0% = 0.0, 100% = 100.0
@@ -426,6 +466,7 @@ impl ColorFunction<ComputedColor> {
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     alpha!(alpha),
                 )
+                .with_lab_component_bounds()
             },
             ColorFunction::Oklab(_, l, a, b, alpha) => {
                 // for L: 0% = 0.0, 100% = 1.0
@@ -440,6 +481,7 @@ impl ColorFunction<ComputedColor> {
                     b.resolve()?.map(|b| b.to_number(A_B_RANGE)),
                     alpha!(alpha),
                 )
+                .with_lab_component_bounds()
             },
             ColorFunction::Oklch(_, l, c, h, alpha) => {
                 // for L: 0% = 0.0, 100% = 1.0
@@ -454,6 +496,7 @@ impl ColorFunction<ComputedColor> {
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     alpha!(alpha),
                 )
+                .with_lab_component_bounds()
             },
             ColorFunction::Color(_, r, g, b, alpha, color_space) => AbsoluteColor::new(
                 *color_space,
@@ -477,21 +520,46 @@ impl ColorFunction<ComputedColor> {
             .origin_color()
             .map(|o| ComputedColor::Absolute(o.resolve_to_absolute(current_color)));
         let resolved = self.to_computed_value(None, origin);
-        resolved.to_absolute_color().unwrap_or_else(|_| {
-            debug_assert!(
-                false,
-                "the color could not be resolved even with a currentcolor specified?"
-            );
-            AbsoluteColor::TRANSPARENT_BLACK
-        })
+        resolved
+            .to_absolute_color()
+            .map(AbsoluteColor::with_normalized_lch_hue)
+            .unwrap_or_else(|_| {
+                debug_assert!(
+                    false,
+                    "the color could not be resolved even with a currentcolor specified?"
+                );
+                AbsoluteColor::TRANSPARENT_BLACK
+            })
     }
 }
 
-impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
-    fn to_css<W>(&self, dest: &mut style_traits::CssWriter<W>) -> std::fmt::Result
+fn write_legacy_number<W: Write>(
+    component: &ColorComponent<NumberOrPercentageComponent>,
+    percentage_basis: f32,
+    maximum: f32,
+    dest: &mut CssWriter<W>,
+) -> std::fmt::Result {
+    match component {
+        ColorComponent::Value(value) => value
+            .to_number(percentage_basis)
+            .clamp(0.0, maximum)
+            .to_css(dest),
+        component => component.to_css(dest),
+    }
+}
+
+impl<C: ToCss> ToCss for ColorFunction<C> {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> std::fmt::Result
     where
         W: std::fmt::Write,
     {
+        if let Some((literals, calculations)) = self.specified_calculations() {
+            return literals
+                .to_absolute_color()
+                .map_err(|_| std::fmt::Error)?
+                .to_css_with_calculations(dest, calculations);
+        }
+
         let (origin_color, alpha, trailing_space) = match self {
             Self::Rgb(origin_color, _, _, _, alpha) => {
                 dest.write_str("rgb(")?;
@@ -553,7 +621,28 @@ impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
             }};
         }
 
+        let legacy =
+            origin_color.is_none() && matches!(self, Self::Rgb(..) | Self::Hsl(..) | Self::Hwb(..));
         match self {
+            Self::Rgb(_, c0, c1, c2, _) if legacy => {
+                write_legacy_number(c0, 255.0, 255.0, dest)?;
+                dest.write_char(' ')?;
+                write_legacy_number(c1, 255.0, 255.0, dest)?;
+                dest.write_char(' ')?;
+                write_legacy_number(c2, 255.0, 255.0, dest)?;
+            },
+            Self::Hsl(_, c0, c1, c2, _) | Self::Hwb(_, c0, c1, c2, _) if legacy => {
+                match c0 {
+                    ColorComponent::Value(NumberOrAngleComponent::Angle(degrees)) => {
+                        degrees.to_css(dest)?;
+                    },
+                    component => component.to_css(dest)?,
+                }
+                dest.write_char(' ')?;
+                write_legacy_number(c1, 100.0, f32::INFINITY, dest)?;
+                dest.write_char(' ')?;
+                write_legacy_number(c2, 100.0, f32::INFINITY, dest)?;
+            },
             Self::Rgb(_, c0, c1, c2, _) => {
                 serialize_components!(c0, c1, c2);
             },
@@ -587,13 +676,18 @@ impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
         // (since otherwise it's different from the omitted alpha).
         let omit_alpha = match *alpha {
             ColorComponent::AlphaOmitted => true,
+            ColorComponent::Value(ref v) if legacy => v.to_number(OPAQUE) >= OPAQUE,
             ColorComponent::Value(ref v) => origin_color.is_none() && v.to_number(OPAQUE) == OPAQUE,
             _ => false,
         };
 
         if !omit_alpha {
             dest.write_str(" / ")?;
-            alpha.to_css(dest)?;
+            if legacy {
+                write_legacy_number(alpha, OPAQUE, OPAQUE, dest)?;
+            } else {
+                alpha.to_css(dest)?;
+            }
         }
 
         dest.write_str(")")

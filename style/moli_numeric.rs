@@ -15,11 +15,13 @@ use crate::{
     custom_properties::AttrTaint,
     parser::ParserContext,
     stylesheets::{CssRuleType, Namespaces, Origin, UrlExtraData},
+    typed_om::NumericBaseType,
     values::{
-        generics::calc::{CalcUnits, MinMaxOp, ModRemOp, RoundingStrategy},
+        computed::CSSPixelLength,
+        generics::{Optional, calc::CalcUnits},
         specified::{
-            NoCalcLength, TreeCountingFunction as StyloTreeCountingFunction,
-            calc::{CalcNode, CalcParseFlags, Leaf as CalcLeaf},
+            NoCalcLength, NoCalcNumber, TreeCountingFunction as StyloTreeCountingFunction,
+            calc::{CalcNode, CalcParseFlags, CalcPercentageLeaf, Leaf as CalcLeaf},
             length::LengthUnit,
         },
     },
@@ -142,72 +144,6 @@ impl CssNumericValue {
     }
 }
 
-#[derive(Clone, Copy)]
-struct MathOperand {
-    value: f64,
-    dimension_exponent: i8,
-}
-
-#[derive(Clone, Copy)]
-enum StyloNumericKind {
-    Number,
-    Percentage,
-    PxLength,
-    LengthPercentage { basis: f64 },
-    Angle,
-    Time,
-}
-
-impl MathOperand {
-    fn number(value: f64) -> Self {
-        Self {
-            value,
-            dimension_exponent: 0,
-        }
-    }
-
-    fn dimension(value: f64) -> Self {
-        Self {
-            value,
-            dimension_exponent: 1,
-        }
-    }
-
-    fn add(self, other: Self) -> Option<Self> {
-        if self.dimension_exponent != other.dimension_exponent {
-            return None;
-        }
-        Some(Self {
-            value: self.value + other.value,
-            dimension_exponent: self.dimension_exponent,
-        })
-    }
-
-    fn negate(self) -> Self {
-        Self {
-            value: -self.value,
-            dimension_exponent: self.dimension_exponent,
-        }
-    }
-
-    fn multiply(self, other: Self) -> Option<Self> {
-        Some(Self {
-            value: self.value * other.value,
-            dimension_exponent: self
-                .dimension_exponent
-                .checked_add(other.dimension_exponent)?,
-        })
-    }
-
-    fn into_number(self) -> Option<f64> {
-        (self.dimension_exponent == 0 && self.value.is_finite()).then_some(self.value)
-    }
-
-    fn into_dimension(self) -> Option<f64> {
-        (self.dimension_exponent == 1 && self.value.is_finite()).then_some(self.value)
-    }
-}
-
 pub fn parse_number(raw: &str) -> Option<f64> {
     let trimmed = raw.trim();
     let value = trimmed.parse::<f64>().ok()?;
@@ -276,25 +212,64 @@ pub fn resolve_css_numeric(
     kind: CssNumericKind,
     context: CssNumericContext,
 ) -> Option<CssNumericValue> {
-    match kind {
-        CssNumericKind::Number => resolve_stylo_number(raw, context).map(CssNumericValue::Number),
-        CssNumericKind::Percentage => {
-            resolve_stylo_percentage(raw, context).map(CssNumericValue::Percentage)
+    let units = match kind {
+        CssNumericKind::Number => CalcUnits::ALL,
+        CssNumericKind::Percentage => CalcUnits::PERCENTAGE,
+        CssNumericKind::Time => CalcUnits::TIME,
+        CssNumericKind::PxLength(_) => CalcUnits::LENGTH,
+        CssNumericKind::LengthPercentage { .. } => CalcUnits::LENGTH_PERCENTAGE,
+        CssNumericKind::Angle(_) => CalcUnits::ANGLE,
+    };
+    let value = parse_stylo_numeric_node(raw, units).and_then(|node| {
+        node.resolve_map(|leaf| resolve_calc_leaf(leaf, kind, context))
+            .ok()
+    });
+    let value = match (kind, value) {
+        (CssNumericKind::Number, Some(CalcLeaf::Number(value))) => {
+            Some(CssNumericValue::Number(f64::from(value.get())))
         },
-        CssNumericKind::Time => {
-            resolve_stylo_time_seconds(raw, context).map(CssNumericValue::TimeSeconds)
+        (CssNumericKind::Percentage, Some(CalcLeaf::Percentage(value))) => {
+            Some(CssNumericValue::Percentage(f64::from(value.get()) * 100.0))
         },
-        CssNumericKind::PxLength(unitless) => {
-            resolve_stylo_px_length(raw, unitless, context).map(CssNumericValue::PxLength)
+        (CssNumericKind::Time, Some(CalcLeaf::Time(value))) => {
+            Some(CssNumericValue::TimeSeconds(f64::from(value.seconds())))
         },
-        CssNumericKind::LengthPercentage { basis, unitless } => {
-            resolve_stylo_length_percentage(raw, basis, unitless, context)
-                .map(CssNumericValue::PxLength)
+        (CssNumericKind::PxLength(_), Some(CalcLeaf::Length(value))) => Some(
+            CssNumericValue::PxLength(f64::from(value.to_px_if_absolute()?)),
+        ),
+        (CssNumericKind::LengthPercentage { .. }, Some(CalcLeaf::Length(value))) => {
+            // Contextual lengths are used CSS pixels. A large percentage
+            // basis can overflow Stylo's float range during evaluation.
+            let length = CSSPixelLength::new(value.to_px_if_absolute()?).finite();
+            Some(CssNumericValue::PxLength(f64::from(length.px())))
         },
-        CssNumericKind::Angle(unitless) => {
-            resolve_stylo_angle_degrees(raw, unitless, context).map(CssNumericValue::AngleDegrees)
+        (
+            CssNumericKind::PxLength(unitless) | CssNumericKind::LengthPercentage { unitless, .. },
+            _,
+        ) => resolve_unitless_length(raw, unitless).map(CssNumericValue::PxLength),
+        (CssNumericKind::Angle(_), Some(CalcLeaf::Angle(value))) => {
+            Some(CssNumericValue::AngleDegrees(f64::from(value.degrees())))
         },
-    }
+        (CssNumericKind::Angle(unitless), _) => {
+            let value = parse_number(raw)?;
+            match unitless {
+                UnitlessAngle::Degrees => Some(CssNumericValue::AngleDegrees(value)),
+                UnitlessAngle::ZeroOnly if value == 0.0 => {
+                    Some(CssNumericValue::AngleDegrees(value))
+                },
+                UnitlessAngle::ZeroOnly => None,
+            }
+        },
+        _ => None,
+    }?;
+    let finite = match value {
+        CssNumericValue::Number(value)
+        | CssNumericValue::Percentage(value)
+        | CssNumericValue::TimeSeconds(value)
+        | CssNumericValue::PxLength(value)
+        | CssNumericValue::AngleDegrees(value) => value.is_finite(),
+    };
+    finite.then_some(value)
 }
 
 pub fn css_time_value_is_supported(raw: &str) -> bool {
@@ -307,60 +282,6 @@ pub fn css_number_value_is_supported(raw: &str) -> bool {
 
 pub fn css_numeric_value_is_supported(raw: &str, kind: CssNumericKind) -> bool {
     resolve_css_numeric(raw, kind, CssNumericContext::supports_probe()).is_some()
-}
-
-fn resolve_stylo_number(raw: &str, context: CssNumericContext) -> Option<f64> {
-    let node = parse_stylo_numeric_node(raw, CalcUnits::ALL)?;
-    eval_calc_node(&node, StyloNumericKind::Number, context)?.into_number()
-}
-
-fn resolve_stylo_percentage(raw: &str, context: CssNumericContext) -> Option<f64> {
-    let node = parse_stylo_numeric_node(raw, CalcUnits::PERCENTAGE)?;
-    eval_calc_node(&node, StyloNumericKind::Percentage, context)?.into_dimension()
-}
-
-fn resolve_stylo_time_seconds(raw: &str, context: CssNumericContext) -> Option<f64> {
-    let node = parse_stylo_numeric_node(raw, CalcUnits::TIME)?;
-    eval_calc_node(&node, StyloNumericKind::Time, context)?.into_dimension()
-}
-
-fn resolve_stylo_px_length(
-    raw: &str,
-    unitless: UnitlessLength,
-    context: CssNumericContext,
-) -> Option<f64> {
-    parse_stylo_numeric_node(raw, CalcUnits::LENGTH)
-        .and_then(|node| eval_calc_node(&node, StyloNumericKind::PxLength, context))
-        .and_then(MathOperand::into_dimension)
-        .or_else(|| resolve_unitless_length(raw, unitless))
-}
-
-fn resolve_stylo_length_percentage(
-    raw: &str,
-    basis: f64,
-    unitless: UnitlessLength,
-    context: CssNumericContext,
-) -> Option<f64> {
-    parse_stylo_numeric_node(raw, CalcUnits::LENGTH_PERCENTAGE)
-        .and_then(|node| {
-            eval_calc_node(&node, StyloNumericKind::LengthPercentage { basis }, context)
-        })
-        .and_then(MathOperand::into_dimension)
-        .or_else(|| resolve_unitless_length(raw, unitless))
-}
-
-fn resolve_stylo_angle_degrees(
-    raw: &str,
-    unitless: UnitlessAngle,
-    context: CssNumericContext,
-) -> Option<f64> {
-    parse_stylo_numeric_node(raw, CalcUnits::ANGLE)
-        .and_then(|node| eval_calc_node(&node, StyloNumericKind::Angle, context))
-        .and_then(MathOperand::into_dimension)
-        .or_else(|| match unitless {
-            UnitlessAngle::Degrees => parse_number(raw),
-            UnitlessAngle::ZeroOnly => parse_number(raw).filter(|value| *value == 0.0),
-        })
 }
 
 fn resolve_unitless_length(raw: &str, unitless: UnitlessLength) -> Option<f64> {
@@ -423,207 +344,39 @@ fn with_stylo_numeric_context<R>(
     Some(f(&context))
 }
 
-fn eval_calc_node(
-    node: &CalcNode,
-    kind: StyloNumericKind,
-    context: CssNumericContext,
-) -> Option<MathOperand> {
-    match node {
-        CalcNode::Leaf(leaf) => eval_calc_leaf(leaf, kind, context),
-        CalcNode::Negate(child) => Some(eval_calc_node(child, kind, context)?.negate()),
-        CalcNode::Invert(child) => {
-            let value = eval_calc_node(child, kind, context)?.into_number()?;
-            (value != 0.0).then(|| MathOperand::number(1.0 / value))
-        },
-        CalcNode::Sum(children) => {
-            let mut total: Option<MathOperand> = None;
-            for child in children.iter() {
-                let value = eval_calc_node(child, kind, context)?;
-                total = Some(if let Some(total) = total {
-                    total.add(value)?
-                } else {
-                    value
-                });
-            }
-            total
-        },
-        CalcNode::Product(children) => {
-            let mut product = MathOperand::number(1.0);
-            for child in children.iter() {
-                product = product.multiply(eval_calc_node(child, kind, context)?)?;
-            }
-            Some(product)
-        },
-        CalcNode::MinMax(children, op) => eval_calc_min_max(children.iter(), *op, kind, context),
-        CalcNode::Clamp { min, center, max } => {
-            let min = eval_calc_node(min, kind, context)?;
-            let center = eval_calc_node(center, kind, context)?;
-            let max = eval_calc_node(max, kind, context)?;
-            if min.dimension_exponent != center.dimension_exponent
-                || center.dimension_exponent != max.dimension_exponent
-            {
-                return None;
-            }
-            Some(MathOperand {
-                value: min.value.max(center.value.min(max.value)),
-                dimension_exponent: center.dimension_exponent,
-            })
-        },
-        CalcNode::Round {
-            strategy,
-            value,
-            step,
-        } => eval_calc_round(*strategy, value, step, kind, context),
-        CalcNode::ModRem {
-            dividend,
-            divisor,
-            op,
-        } => eval_calc_mod_rem(*op, dividend, divisor, kind, context),
-        CalcNode::Hypot(children) => eval_calc_hypot(children.iter(), kind, context),
-        CalcNode::Abs(child) => {
-            let value = eval_calc_node(child, kind, context)?;
-            Some(MathOperand {
-                value: value.value.abs(),
-                dimension_exponent: value.dimension_exponent,
-            })
-        },
-        CalcNode::Sign(child) => {
-            let value = eval_calc_node(child, kind, context)?;
-            Some(MathOperand::number(value.value.signum()))
-        },
-        // These 0.20 nodes need unit-specific result contracts beyond the
-        // length/angle/number used-value surface exposed by this adapter.
-        CalcNode::Sin(_)
-        | CalcNode::Cos(_)
-        | CalcNode::Tan(_)
-        | CalcNode::Asin(_)
-        | CalcNode::Acos(_)
-        | CalcNode::Atan(_)
-        | CalcNode::Atan2(_, _)
-        | CalcNode::Pow(_, _)
-        | CalcNode::Sqrt(_)
-        | CalcNode::Log(_, _)
-        | CalcNode::Exp(_)
-        | CalcNode::Progress { .. } => None,
-        CalcNode::Anchor(_) | CalcNode::AnchorSize(_) => None,
-    }
-}
-
-fn eval_calc_min_max<'a>(
-    mut children: impl Iterator<Item = &'a CalcNode>,
-    op: MinMaxOp,
-    kind: StyloNumericKind,
-    context: CssNumericContext,
-) -> Option<MathOperand> {
-    let mut result = eval_calc_node(children.next()?, kind, context)?;
-    for child in children {
-        let value = eval_calc_node(child, kind, context)?;
-        if value.dimension_exponent != result.dimension_exponent {
-            return None;
-        }
-        result.value = match op {
-            MinMaxOp::Min => result.value.min(value.value),
-            MinMaxOp::Max => result.value.max(value.value),
-        };
-    }
-    Some(result)
-}
-
-fn eval_calc_round(
-    strategy: RoundingStrategy,
-    value: &CalcNode,
-    step: &CalcNode,
-    kind: StyloNumericKind,
-    context: CssNumericContext,
-) -> Option<MathOperand> {
-    let value = eval_calc_node(value, kind, context)?;
-    let step = eval_calc_node(step, kind, context)?;
-    if value.dimension_exponent != step.dimension_exponent || step.value == 0.0 {
-        return None;
-    }
-    let quotient = value.value / step.value;
-    let rounded = match strategy {
-        RoundingStrategy::Nearest => quotient.round(),
-        RoundingStrategy::Up => quotient.ceil(),
-        RoundingStrategy::Down => quotient.floor(),
-        RoundingStrategy::ToZero => quotient.trunc(),
-    };
-    Some(MathOperand {
-        value: rounded * step.value,
-        dimension_exponent: value.dimension_exponent,
-    })
-}
-
-fn eval_calc_mod_rem(
-    op: ModRemOp,
-    dividend: &CalcNode,
-    divisor: &CalcNode,
-    kind: StyloNumericKind,
-    context: CssNumericContext,
-) -> Option<MathOperand> {
-    let dividend = eval_calc_node(dividend, kind, context)?;
-    let divisor = eval_calc_node(divisor, kind, context)?;
-    if dividend.dimension_exponent != divisor.dimension_exponent || divisor.value == 0.0 {
-        return None;
-    }
-    let value = match op {
-        ModRemOp::Mod => dividend.value - divisor.value * (dividend.value / divisor.value).floor(),
-        ModRemOp::Rem => dividend.value - divisor.value * (dividend.value / divisor.value).trunc(),
-    };
-    Some(MathOperand {
-        value,
-        dimension_exponent: dividend.dimension_exponent,
-    })
-}
-
-fn eval_calc_hypot<'a>(
-    mut children: impl Iterator<Item = &'a CalcNode>,
-    kind: StyloNumericKind,
-    context: CssNumericContext,
-) -> Option<MathOperand> {
-    let first = eval_calc_node(children.next()?, kind, context)?;
-    let mut sum = first.value * first.value;
-    for child in children {
-        let value = eval_calc_node(child, kind, context)?;
-        if value.dimension_exponent != first.dimension_exponent {
-            return None;
-        }
-        sum += value.value * value.value;
-    }
-    Some(MathOperand {
-        value: sum.sqrt(),
-        dimension_exponent: first.dimension_exponent,
-    })
-}
-
-fn eval_calc_leaf(
+// Only resolve the leaves that need facts from the embedder. Stylo's
+// calculation tree handles arithmetic and checks the resulting numeric type.
+fn resolve_calc_leaf(
     leaf: &CalcLeaf,
-    kind: StyloNumericKind,
+    kind: CssNumericKind,
     context: CssNumericContext,
-) -> Option<MathOperand> {
-    match leaf {
-        CalcLeaf::Number(value) => Some(MathOperand::number(f64::from(value.get()))),
-        CalcLeaf::TreeCountingFunction(function) => match function {
-            StyloTreeCountingFunction::SiblingIndex => context.sibling_index,
-            StyloTreeCountingFunction::SiblingCount => context.sibling_count,
-        }
-        .map(MathOperand::number),
-        CalcLeaf::Percentage(value) => match kind {
-            StyloNumericKind::Percentage => {
-                Some(MathOperand::dimension(f64::from(value.get()) * 100.0))
-            },
-            StyloNumericKind::LengthPercentage { basis } => {
-                Some(MathOperand::dimension(basis * f64::from(value.get())))
-            },
-            _ => None,
-        },
+) -> Result<CalcLeaf, ()> {
+    Ok(match leaf {
         CalcLeaf::Length(length) => {
-            resolve_no_calc_length(length, context).map(MathOperand::dimension)
+            let px = resolve_no_calc_length(length, context).ok_or(())?;
+            CalcLeaf::Length(NoCalcLength::from_px(px as f32))
         },
-        CalcLeaf::Angle(angle) => Some(MathOperand::dimension(f64::from(angle.degrees()))),
-        CalcLeaf::Time(time) => Some(MathOperand::dimension(f64::from(time.seconds()))),
-        CalcLeaf::Resolution(_) | CalcLeaf::ColorComponent(_) => None,
-    }
+        CalcLeaf::Percentage(value) => match kind {
+            CssNumericKind::Percentage => CalcLeaf::Percentage(CalcPercentageLeaf::new(
+                value.get(),
+                Optional::Some(NumericBaseType::Percent),
+            )),
+            CssNumericKind::LengthPercentage { basis, .. } => {
+                let px = basis * f64::from(value.get());
+                CalcLeaf::Length(NoCalcLength::from_px(px as f32))
+            },
+            _ => return Err(()),
+        },
+        CalcLeaf::TreeCountingFunction(function) => {
+            let value = match function {
+                StyloTreeCountingFunction::SiblingIndex => context.sibling_index,
+                StyloTreeCountingFunction::SiblingCount => context.sibling_count,
+            }
+            .ok_or(())?;
+            CalcLeaf::Number(NoCalcNumber::new(value as f32))
+        },
+        _ => leaf.clone(),
+    })
 }
 
 fn resolve_no_calc_length(length: &NoCalcLength, context: CssNumericContext) -> Option<f64> {
@@ -743,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn web_exposed_calc_division_requires_number_denominator() {
+    fn web_exposed_calc_division_checks_the_result_type() {
         use crate::parser::Parse;
         use crate::values::specified::LengthPercentage;
         use cssparser::Parser;
@@ -754,8 +507,9 @@ mod tests {
                 ("calc(5px / 2)", true),
                 ("calc((10% + 1em) * 0.5)", true),
                 ("calc(5px / 1px)", false),
-                ("calc(5px * 10lh / 1px)", false),
-                ("calc(1em / 1rem * 1px)", false),
+                ("calc(5px * 10lh / 1px)", true),
+                ("calc(1em / 1rem * 1px)", true),
+                ("calc(5px * 1px / 1s)", false),
             ] {
                 let mut input = Parser::new(css);
                 let parsed = LengthPercentage::parse(context, &mut input)
@@ -807,7 +561,7 @@ mod tests {
             parse_px_length("round(up, 2.2px, 1px)", UnitlessLength::ZeroOnly).unwrap(),
             3.0,
         );
-        assert_eq!(resolve_css_number("calc(5px / 1px)", None), None);
+        assert_eq!(resolve_css_number("calc(5px / 1px)", None), Some(5.0));
         assert_eq!(
             parse_px_length("calc(5px / 1px)", UnitlessLength::ZeroOnly),
             None
@@ -836,6 +590,18 @@ mod tests {
             )
             .unwrap(),
             85.0,
+        );
+    }
+
+    #[test]
+    fn css_math_contextual_lengths_clamp_after_arithmetic() {
+        assert_eq!(
+            resolve_length_percentage("min(1px, -3.40282e38%)", 520.0, UnitlessLength::ZeroOnly,),
+            Some(f64::from(f32::MIN)),
+        );
+        assert_eq!(
+            resolve_length_percentage("min(1px, 3.40282e38%)", 520.0, UnitlessLength::ZeroOnly,),
+            Some(1.0),
         );
     }
 
@@ -991,12 +757,12 @@ mod tests {
         assert_close(resolve_width("calc(400px / 4)").unwrap(), 100.0);
         assert_close(resolve_width("calc((20% + 1em) * 0.5)").unwrap(), 60.0);
         assert_close(resolve_width("calc(100px / 1 / 1)").unwrap(), 100.0);
-        assert_eq!(resolve_width("calc(5px * 10lh / 1px)"), None);
-        assert_eq!(resolve_width("calc(20% * 0.5em / 1px)"), None);
-        assert_eq!(resolve_width("calc(400px / 4lh * 1px)"), None);
-        assert_eq!(resolve_width("calc(20% / 0.5em * 1px)"), None);
-        assert_eq!(resolve_width("calc(52px * 1px / 10%)"), None);
-        assert_eq!(resolve_width("calc(100px * 1px / 1px / 1)"), None);
+        assert_close(resolve_width("calc(5px * 10lh / 1px)").unwrap(), 1000.0);
+        assert_close(resolve_width("calc(20% * 0.5em / 1px)").unwrap(), 832.0);
+        assert_close(resolve_width("calc(400px / 4lh * 1px)").unwrap(), 5.0);
+        assert_close(resolve_width("calc(20% / 0.5em * 1px)").unwrap(), 13.0);
+        assert_close(resolve_width("calc(52px * 1px / 10%)").unwrap(), 1.0);
+        assert_close(resolve_width("calc(100px * 1px / 1px / 1)").unwrap(), 100.0);
         assert_close(
             resolve_css_numeric(
                 "calc(10 + sign(1em - 1000px))",

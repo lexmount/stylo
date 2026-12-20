@@ -241,9 +241,19 @@ pub mod ${property.ident} {
         SpecifiedValue::${to_camel_case(property.keyword.values[0])}
     }
     #[inline]
-    pub fn parse(_context: &ParserContext, input: &mut Parser)
+    pub fn parse(${'context' if engine == 'servo' and property.keyword.extra_servo_values_condition else '_context'}: &ParserContext, input: &mut Parser)
                          -> Result<SpecifiedValue, ParseError> {
+        % if engine == "servo" and property.keyword.extra_servo_values_condition:
+        let value = SpecifiedValue::parse(input)?;
+        if !(${property.keyword.extra_servo_values_condition}) && matches!(value,
+            ${" | ".join("SpecifiedValue::" + to_camel_case(v) for v in property.keyword.extra_servo_values)}
+        ) {
+            return Err(ParseError::custom(style_traits::StyleParseErrorKind::UnspecifiedError));
+        }
+        Ok(value)
+        % else:
         SpecifiedValue::parse(input)
+        % endif
     }
 
     #[cfg(feature = "gecko")]
@@ -679,6 +689,37 @@ pub mod ${property.ident} {
 
         /// Try to serialize a given shorthand to a string.
         pub fn to_css(declarations: &[&PropertyDeclaration], dest: &mut style_traits::CssStringWriter) -> fmt::Result {
+            % if shorthand.ident == "font_variant":
+            #[cfg(feature = "moli")]
+            if declarations.iter().any(|d| matches!(d, PropertyDeclaration::SystemFont(_))) {
+                use crate::properties::LonghandId;
+                % for sub_property in shorthand.sub_properties:
+                let initial_${sub_property.ident} = PropertyDeclaration::${sub_property.camel_case}(
+                    % if sub_property.boxed:
+                    Box::new(longhands::${sub_property.ident}::get_initial_specified_value())
+                    % else:
+                    longhands::${sub_property.ident}::get_initial_specified_value()
+                    % endif
+                );
+                % endfor
+                let declarations = declarations.iter().map(|&declaration| {
+                    if let PropertyDeclaration::SystemFont(value) = declaration {
+                        match value.id {
+                            % for sub_property in shorthand.sub_properties:
+                            LonghandId::${sub_property.camel_case} => &initial_${sub_property.ident},
+                            % endfor
+                            _ => declaration,
+                        }
+                    } else {
+                        declaration
+                    }
+                });
+                if let Ok(longhands) = LonghandsToSerialize::from_iter(declarations) {
+                    return longhands.to_css(&mut CssWriter::new(dest));
+                }
+                return Ok(());
+            }
+            % endif
             match LonghandsToSerialize::from_iter(declarations.iter().cloned()) {
                 Ok(longhands) => longhands.to_css(&mut CssWriter::new(dest)),
                 Err(_) => Ok(())

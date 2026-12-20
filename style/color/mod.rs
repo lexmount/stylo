@@ -10,6 +10,7 @@ pub mod convert;
 mod color_function;
 pub mod component;
 pub mod gamut;
+pub mod layers;
 pub mod mix;
 pub mod parsing;
 mod to_css;
@@ -19,6 +20,9 @@ use crate::derives::*;
 pub use color_function::*;
 use component::ColorComponent;
 use cssparser::color::PredefinedColorSpace;
+
+const LCH_POWERLESS_EPSILON: f32 = 0.0015;
+const OKLCH_POWERLESS_EPSILON: f32 = 0.000004;
 
 /// Number of color-mix items to reserve on the stack to avoid heap allocations.
 pub const PRE_ALLOCATED_COLOR_MIX_ITEMS: usize = 3;
@@ -156,6 +160,20 @@ pub enum ColorSpace {
     XyzD65,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AnalogousComponent {
+    Red,
+    Green,
+    Blue,
+    Lightness,
+    Colorfulness,
+    Hue,
+    OpponentA,
+    OpponentB,
+    Whiteness,
+    Blackness,
+}
+
 impl ColorSpace {
     /// Returns whether this is a `<rectangular-color-space>`.
     #[inline]
@@ -172,6 +190,14 @@ impl ColorSpace {
     /// Returns true if the color has RGB or XYZ components.
     #[inline]
     pub fn is_rgb_or_xyz_like(&self) -> bool {
+        self.analogous_components()[0] == AnalogousComponent::Red
+    }
+
+    fn analogous_components(&self) -> [AnalogousComponent; 3] {
+        use AnalogousComponent::*;
+
+        // The XYZ axes have the same analogues as the RGB channels. HWB
+        // whiteness and blackness are only analogous to themselves.
         match self {
             Self::Srgb
             | Self::SrgbLinear
@@ -181,8 +207,11 @@ impl ColorSpace {
             | Self::ProphotoRgb
             | Self::Rec2020
             | Self::XyzD50
-            | Self::XyzD65 => true,
-            _ => false,
+            | Self::XyzD65 => [Red, Green, Blue],
+            Self::Lab | Self::Oklab => [Lightness, OpponentA, OpponentB],
+            Self::Lch | Self::Oklch => [Lightness, Colorfulness, Hue],
+            Self::Hsl => [Hue, Colorfulness, Lightness],
+            Self::Hwb => [Hue, Whiteness, Blackness],
         }
     }
 
@@ -235,6 +264,9 @@ bitflags! {
         const C2_IS_NONE = 1 << 2;
         /// Whether the alpha component is `none`.
         const ALPHA_IS_NONE = 1 << 3;
+        /// All flags that identify missing components, including alpha.
+        const MISSING_COMPONENTS = Self::C0_IS_NONE.bits()
+            | Self::C1_IS_NONE.bits() | Self::C2_IS_NONE.bits() | Self::ALPHA_IS_NONE.bits();
         /// Marks that this color is in the legacy color format. This flag is
         /// only valid for the `Srgb` color space.
         const IS_LEGACY_SRGB = 1 << 4;
@@ -260,10 +292,7 @@ pub struct AbsoluteColor {
 impl PartialEq for AbsoluteColor {
     // See https://github.com/w3c/csswg-drafts/issues/13157#issuecomment-4165667681
     fn eq(&self, other: &Self) -> bool {
-        let none_flags = ColorFlags::C0_IS_NONE
-            | ColorFlags::C1_IS_NONE
-            | ColorFlags::C2_IS_NONE
-            | ColorFlags::ALPHA_IS_NONE;
+        let none_flags = ColorFlags::MISSING_COMPONENTS;
         // If both colors have the same color-space, just compare components; note that
         // any `none` components only match `none` in the other color.
         if self.color_space == other.color_space {
@@ -394,7 +423,8 @@ impl AbsoluteColor {
     };
 
     /// Create a new [`AbsoluteColor`] with the given [`ColorSpace`] and
-    /// components.
+    /// components, including out-of-range coordinates from color conversion
+    /// and interpolation. CSS color functions apply their own component bounds.
     pub fn new(
         color_space: ColorSpace,
         c1: impl Into<ComponentDetails>,
@@ -414,28 +444,13 @@ impl AbsoluteColor {
             }};
         }
 
-        let mut components = ColorComponents(
+        let components = ColorComponents(
             cd!(c1, ColorFlags::C0_IS_NONE),
             cd!(c2, ColorFlags::C1_IS_NONE),
             cd!(c3, ColorFlags::C2_IS_NONE),
         );
 
         let alpha = cd!(alpha, ColorFlags::ALPHA_IS_NONE);
-
-        // Lightness for Lab and Lch is clamped to [0..100].
-        if matches!(color_space, ColorSpace::Lab | ColorSpace::Lch) {
-            components.0 = components.0.clamp(0.0, 100.0);
-        }
-
-        // Lightness for Oklab and Oklch is clamped to [0..1].
-        if matches!(color_space, ColorSpace::Oklab | ColorSpace::Oklch) {
-            components.0 = components.0.clamp(0.0, 1.0);
-        }
-
-        // Chroma must not be less than 0.
-        if matches!(color_space, ColorSpace::Lch | ColorSpace::Oklch) {
-            components.1 = components.1.max(0.0);
-        }
 
         // Alpha is always clamped to [0..1].
         let alpha = alpha.clamp(0.0, 1.0);
@@ -446,6 +461,30 @@ impl AbsoluteColor {
             color_space,
             flags,
         }
+    }
+
+    /// Apply the CSS bounds used for Lab-family color syntax and animation.
+    pub(crate) fn with_lab_component_bounds(mut self) -> Self {
+        let max_lightness = match self.color_space {
+            ColorSpace::Lab | ColorSpace::Lch => 100.0,
+            ColorSpace::Oklab | ColorSpace::Oklch => 1.0,
+            _ => return self,
+        };
+        self.components.0 = self.components.0.clamp(0.0, max_lightness);
+        if matches!(self.color_space, ColorSpace::Lch | ColorSpace::Oklch) {
+            self.components.1 = self.components.1.max(0.0);
+        }
+        self
+    }
+
+    /// Set non-finite numeric hues to zero in computed LCH and OKLCH colors.
+    pub(crate) fn with_normalized_lch_hue(mut self) -> Self {
+        if matches!(self.color_space, ColorSpace::Lch | ColorSpace::Oklch)
+            && !self.components.2.is_finite()
+        {
+            self.components.2 = 0.0;
+        }
+        self
     }
 
     /// Returns a copy of this color with a modified alpha value.
@@ -494,6 +533,9 @@ impl AbsoluteColor {
     /// Returns true if this color is in the legacy color syntax.
     #[inline]
     pub fn is_legacy_syntax(&self) -> bool {
+        if self.flags.intersects(ColorFlags::MISSING_COMPONENTS) {
+            return false;
+        }
         // rgb(), rgba(), hsl(), hsla(), hwb(), hwba()
         match self.color_space {
             ColorSpace::Srgb => self.flags.contains(ColorFlags::IS_LEGACY_SRGB),
@@ -619,6 +661,55 @@ impl AbsoluteColor {
         })
     }
 
+    /// Mark a powerless hue as missing and zero any remaining colorfulness within its threshold.
+    /// <https://drafts.csswg.org/css-color-4/#powerless>
+    fn with_powerless_hue_as_missing(mut self) -> Self {
+        let (hue, flag) = match self.color_space {
+            ColorSpace::Hwb => {
+                let white = self.c1();
+                let black = self.c2();
+                let sum = white.unwrap_or(0.0) + black.unwrap_or(0.0);
+                if sum >= 99.999 {
+                    if sum < 100.0 {
+                        match (white, black) {
+                            (Some(white), Some(_)) => self.components.2 = 100.0 - white,
+                            (Some(_), None) => self.components.1 = 100.0,
+                            (None, Some(_)) => self.components.2 = 100.0,
+                            (None, None) => {},
+                        }
+                    }
+                    (&mut self.components.0, ColorFlags::C0_IS_NONE)
+                } else {
+                    return self;
+                }
+            },
+            space => {
+                let epsilon = match space {
+                    ColorSpace::Hsl => 0.001,
+                    ColorSpace::Lch => LCH_POWERLESS_EPSILON,
+                    ColorSpace::Oklch => OKLCH_POWERLESS_EPSILON,
+                    _ => return self,
+                };
+                let colorfulness = self.c1().map(crate::values::normalize).unwrap_or(0.0);
+                if colorfulness > epsilon {
+                    return self;
+                }
+
+                // Zero only the small positive saturation or chroma. Keep
+                // an explicitly missing component and any negative value.
+                self.components.1 = colorfulness.min(0.0);
+                if space == ColorSpace::Hsl {
+                    (&mut self.components.0, ColorFlags::C0_IS_NONE)
+                } else {
+                    (&mut self.components.2, ColorFlags::C2_IS_NONE)
+                }
+            },
+        };
+        *hue = 0.0;
+        self.flags.insert(flag);
+        self
+    }
+
     /// Convert this color to the specified color space.
     pub fn to_color_space(&self, color_space: ColorSpace) -> Self {
         use ColorSpace::*;
@@ -628,19 +719,18 @@ impl AbsoluteColor {
         }
 
         // Missing components are treated as 0 for the conversion math.
-        // Carry-forward of `none` to analogous channels is handled at call
-        // sites where needed.
         macro_rules! missing_to_zero {
             ($c:expr) => {{
                 crate::values::normalize($c.unwrap_or(0.0))
             }};
         }
 
-        let components = ColorComponents(
+        let components = [
             missing_to_zero!(self.c0()),
             missing_to_zero!(self.c1()),
             missing_to_zero!(self.c2()),
-        );
+        ]
+        .map(f64::from);
 
         let result = match (self.color_space, color_space) {
             // We have simplified conversions that do not need to convert to XYZ
@@ -650,10 +740,10 @@ impl AbsoluteColor {
             (Srgb, Hwb) => convert::rgb_to_hwb(&components),
             (Hsl, Srgb) => convert::hsl_to_rgb(&components),
             (Hwb, Srgb) => convert::hwb_to_rgb(&components),
-            (Lab, Lch) | (Oklab, Oklch) => convert::orthogonal_to_polar(
-                &components,
-                convert::epsilon_for_range(0.0, if color_space == Lch { 100.0 } else { 1.0 }),
-            ),
+            (Hsl, Hwb) => convert::rgb_to_hwb(&convert::hsl_to_rgb(&components)),
+            (Hwb, Hsl) => convert::rgb_to_hsl(&convert::hwb_to_rgb(&components)),
+            (Lab, Lch) => convert::orthogonal_to_polar(&components, LCH_POWERLESS_EPSILON),
+            (Oklab, Oklch) => convert::orthogonal_to_polar(&components, OKLCH_POWERLESS_EPSILON),
             (Lch, Lab) | (Oklch, Oklab) => convert::polar_to_orthogonal(&components),
 
             // All other conversions need to convert to XYZ first.
@@ -710,12 +800,62 @@ impl AbsoluteColor {
             }};
         }
 
+        let [c0, c1, c2] = result.map(|value| value as f32);
         Self::new(
             color_space,
-            nan_to_missing!(result.0),
-            nan_to_missing!(result.1),
-            nan_to_missing!(result.2),
+            nan_to_missing!(c0),
+            nan_to_missing!(c1),
+            nan_to_missing!(c2),
             self.alpha(),
+        )
+        .with_powerless_hue_as_missing()
+    }
+
+    /// Convert for interpolation or relative color resolution, carrying
+    /// missing analogous components and sets forward.
+    /// <https://drafts.csswg.org/css-color-4/#interpolation-missing>
+    fn to_color_space_with_missing_components(&self, color_space: ColorSpace) -> Self {
+        if self.color_space == color_space {
+            return *self;
+        }
+
+        let converted = self
+            .with_powerless_hue_as_missing()
+            .to_color_space(color_space);
+        let channel_flags = [
+            ColorFlags::C0_IS_NONE,
+            ColorFlags::C1_IS_NONE,
+            ColorFlags::C2_IS_NONE,
+        ];
+        let missing =
+            self.flags & ColorFlags::MISSING_COMPONENTS.difference(ColorFlags::ALPHA_IS_NONE);
+        if missing.is_empty() {
+            return converted;
+        }
+
+        let source = self.color_space.analogous_components();
+        let target = color_space.analogous_components();
+        // The channels without individual analogues form a set. Carry the
+        // whole set when every source channel in it is missing.
+        let all_unmatched_missing = source
+            .iter()
+            .zip(channel_flags)
+            .all(|(component, flag)| target.contains(component) || missing.contains(flag));
+        let [first_missing, second_missing, third_missing] = target.map(|component| {
+            source
+                .iter()
+                .position(|&source| source == component)
+                .map_or(all_unmatched_missing, |index| {
+                    missing.contains(channel_flags[index])
+                })
+        });
+
+        Self::new(
+            color_space,
+            converted.c0().filter(|_| !first_missing),
+            converted.c1().filter(|_| !second_missing),
+            converted.c2().filter(|_| !third_missing),
+            converted.alpha(),
         )
     }
 

@@ -977,6 +977,16 @@ pub trait TElement:
         display: &Display,
     ) -> euclid::default::Size2D<Option<app_units::Au>>;
 
+    /// Returns the query container size using the style already available to the caller.
+    ///
+    /// The element's primary style may still be under construction.
+    fn query_container_size_with_style(
+        &self,
+        style: &ComputedValues,
+    ) -> euclid::default::Size2D<Option<app_units::Au>> {
+        self.query_container_size(&style.get_box().clone_display())
+    }
+
     /// Returns true if the element has all of specified selector flags.
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool;
 
@@ -1092,6 +1102,22 @@ impl<'a> AttributeTracker<'a> {
     /// Extract the queried references and consume self
     pub fn finalize(self) -> AttributeReferences {
         self.references
+    }
+
+    /// Keep the attributes read by a nested value computation.
+    pub(crate) fn extend(&mut self, references: AttributeReferences) {
+        let Some(references) = references else {
+            return;
+        };
+        let current = self.references.get_or_insert_default();
+        for (name, namespaces) in *references {
+            let known_namespaces = current.entry(name).or_default();
+            for namespace in namespaces {
+                if !known_namespaces.contains(&namespace) {
+                    known_namespaces.push(namespace);
+                }
+            }
+        }
     }
 
     /// Query the value and save the name of the attribtue.

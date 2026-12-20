@@ -913,15 +913,13 @@ where
                     ) {
                         return;
                     }
-                    // A missing sibling search path at this level does not
-                    // rule out an anchor next to a higher ancestor.
-                    if let Some(e) = par.prev_sibling_element().filter(|sibling| {
-                        Self::in_search_direction(
-                            sibling,
+                    if let Some(e) = par.prev_sibling_element() {
+                        if Self::in_search_direction(
+                            &e,
                             ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING,
-                        )
-                    }) {
-                        self.handle_anchor(e, invalidation.dependency, invalidation.host);
+                        ) {
+                            self.handle_anchor(e, invalidation.dependency, invalidation.host);
+                        }
                     }
                     parent = parent_for(par);
                 }
@@ -954,6 +952,8 @@ where
                             &sib,
                             ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING,
                         ) {
+                            // This level has no earlier anchors. An ancestor
+                            // can still have an affected sibling.
                             break;
                         }
                         self.handle_anchor(sib, invalidation.dependency, invalidation.host);
@@ -1140,6 +1140,7 @@ where
         // outside and to the left of `:has` in question.
         // e.g. Element under consideration can only be the anchor to `:has` in
         // `.foo .bar ~ .baz:has()`, iff it matches `.foo .bar ~ .baz`.
+        let mut hint = RestyleHint::empty();
         let invalidated_self = {
             let mut invalidated = false;
             let mut dependencies_to_invalidate: SmallVec<[&Dependency; 1]> =
@@ -1170,7 +1171,10 @@ where
 
                 if let DependencyInvalidationKind::Scope(scope_kind) = invalidation_kind {
                     if d.selector.is_rightmost(d.selector_offset) {
-                        if scope_kind == ScopeDependencyInvalidationKind::ScopeEnd {
+                        if scope_kind == ScopeDependencyInvalidationKind::ImportBoundary {
+                            hint.insert(RestyleHint::RESTYLE_DESCENDANTS);
+                            invalidated = true;
+                        } else if scope_kind == ScopeDependencyInvalidationKind::ScopeEnd {
                             let invalidations = note_scope_dependency_force_at_subject(
                                 d,
                                 self.matching_context.current_host,
@@ -1215,9 +1219,10 @@ where
         };
 
         if invalidated_self {
-            self.data.hint.insert(RestyleHint::RESTYLE_SELF);
+            hint.insert(RestyleHint::RESTYLE_SELF);
+            self.data.hint.insert(hint);
             #[cfg(feature = "moli")]
-            element.note_style_invalidation(RestyleHint::RESTYLE_SELF);
+            element.note_style_invalidation(hint);
             self.note_affected(element);
         }
         invalidated_self
@@ -1314,6 +1319,7 @@ where
             DependencyInvalidationKind::FullSelector => unreachable!(),
             DependencyInvalidationKind::Normal(_) | DependencyInvalidationKind::Scope(_) => (),
             DependencyInvalidationKind::Relative(kind) => {
+                self.matching_context.current_host = host;
                 self.found_relative_selector_invalidation(element, kind, dependency);
                 return;
             },
@@ -1338,7 +1344,7 @@ where
             }
             return;
         }
-        let invalidation = Invalidation::new(dependency, None, None);
+        let invalidation = Invalidation::new(dependency, host, None);
         match dependency.normal_invalidation_kind() {
             NormalDependencyInvalidationKind::Descendants => {
                 // Descendant invalidations are simplified due to pseudo-elements not being available within the relative selector.

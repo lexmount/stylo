@@ -6,16 +6,16 @@
 //!
 //! [counter-style]: https://drafts.csswg.org/css-counter-styles/
 
+use crate::Atom;
 use crate::derives::*;
 use crate::error_reporting::ContextualParseError;
 use crate::parser::{Parse, ParserContext};
 use crate::shared_lock::{SharedRwLockReadGuard, ToCssWithGuard};
-use crate::values::specified::Integer;
-use crate::values::{AtomString, CustomIdent};
-use crate::Atom;
+use crate::values::specified::{Image, Integer};
+use crate::values::{AtomString, CustomIdent, Either};
 use cssparser::{
-    ascii_case_insensitive_phf_map, match_ignore_ascii_case, CowRcStr, Parser, RuleBodyParser,
-    SourceLocation, Token,
+    CowRcStr, Parser, RuleBodyParser, SourceLocation, Token, ascii_case_insensitive_phf_map,
+    match_ignore_ascii_case,
 };
 use std::fmt::{self, Write};
 use std::mem;
@@ -373,7 +373,7 @@ impl CounterStyleRule {
                 true
             },
             DescriptorId::Symbols => {
-                let symbols = input.parse_entirely(|i| Symbols::parse(context, i))?;
+                let symbols = input.parse_entirely(|i| DescriptorSymbols::parse(context, i))?;
                 if !self.check_symbols(&symbols) {
                     return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
                 }
@@ -398,7 +398,7 @@ impl CounterStyleRule {
         mem::discriminant(self.resolved_system()) == mem::discriminant(value)
     }
 
-    fn check_symbols(&self, value: &Symbols) -> bool {
+    fn check_symbols(&self, value: &DescriptorSymbols) -> bool {
         match *self.resolved_system() {
             // These two systems require at least two symbols.
             System::Numeric | System::Alphabetic => value.0.len() >= 2,
@@ -505,6 +505,16 @@ impl ToCss for System {
 }
 
 /// <https://drafts.csswg.org/css-counter-styles/#typedef-symbol>
+/// Keep images in their specified form for @counter-style declarations and CSSOM.
+pub type DescriptorSymbol = Either<Symbol, Image>;
+
+/// Symbols in an @counter-style descriptor.
+pub type DescriptorSymbols = GenericSymbols<DescriptorSymbol>;
+
+/// Text symbols in the symbols() function.
+pub type Symbols = GenericSymbols<Symbol>;
+
+/// A textual counter symbol, either a string or a custom identifier.
 #[derive(
     Clone, Debug, Eq, MallocSizeOf, PartialEq, ToComputedValue, ToResolvedValue, ToCss, ToShmem,
 )]
@@ -514,9 +524,6 @@ pub enum Symbol {
     String(crate::OwnedStr),
     /// <custom-ident>
     Ident(CustomIdent),
-    // Not implemented:
-    // /// <image>
-    // Image(Image),
 }
 
 impl Parse for Symbol {
@@ -542,13 +549,15 @@ impl Symbol {
 
 /// <https://drafts.csswg.org/css-counter-styles/#counter-style-negative>
 #[derive(Clone, Debug, MallocSizeOf, ToCss, ToShmem, PartialEq)]
-pub struct Negative(pub Symbol, pub Option<Symbol>);
+pub struct Negative(pub DescriptorSymbol, pub Option<DescriptorSymbol>);
 
 impl Parse for Negative {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Ok(Negative(
-            Symbol::parse(context, input)?,
-            input.try_parse(|input| Symbol::parse(context, input)).ok(),
+            DescriptorSymbol::parse(context, input)?,
+            input
+                .try_parse(|input| DescriptorSymbol::parse(context, input))
+                .ok(),
         ))
     }
 }
@@ -616,18 +625,18 @@ fn parse_bound(context: &ParserContext, input: &mut Parser) -> Result<CounterBou
 
 /// <https://drafts.csswg.org/css-counter-styles/#counter-style-pad>
 #[derive(Clone, Debug, MallocSizeOf, ToCss, ToShmem, PartialEq)]
-pub struct Pad(pub Integer, pub Symbol);
+pub struct Pad(pub Integer, pub DescriptorSymbol);
 
 impl Parse for Pad {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        let pad_with = input.try_parse(|input| Symbol::parse(context, input));
+        let pad_with = input.try_parse(|input| DescriptorSymbol::parse(context, input));
         let min_length = Integer::parse_non_negative(context, input)?;
         // Rejects calc expressions that cannot be resolved at parse time,
         // since @counter-style descriptors require concrete values.
         if min_length.resolve().is_none() {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
-        let pad_with = pad_with.or_else(|_| Symbol::parse(context, input))?;
+        let pad_with = pad_with.or_else(|_| DescriptorSymbol::parse(context, input))?;
         Ok(Pad(min_length, pad_with))
     }
 }
@@ -647,22 +656,24 @@ impl Parse for Fallback {
     Clone, Debug, Eq, MallocSizeOf, PartialEq, ToComputedValue, ToResolvedValue, ToCss, ToShmem,
 )]
 #[repr(C)]
-pub struct Symbols(
+pub struct GenericSymbols<T>(
     #[css(iterable)]
+    #[compute(field_bound)]
+    #[resolve(field_bound)]
     #[ignore_malloc_size_of = "Arc"]
-    pub crate::ArcSlice<Symbol>,
+    pub crate::ArcSlice<T>,
 );
 
-impl Parse for Symbols {
+impl<T: Parse> Parse for GenericSymbols<T> {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         let mut symbols = smallvec::SmallVec::<[_; 5]>::new();
-        while let Ok(s) = input.try_parse(|input| Symbol::parse(context, input)) {
+        while let Ok(s) = input.try_parse(|input| T::parse(context, input)) {
             symbols.push(s);
         }
         if symbols.is_empty() {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
-        Ok(Symbols(crate::ArcSlice::from_iter(symbols.drain(..))))
+        Ok(Self(crate::ArcSlice::from_iter(symbols.drain(..))))
     }
 }
 
@@ -694,7 +705,7 @@ pub struct AdditiveTuple {
     /// <integer>
     pub weight: Integer,
     /// <symbol>
-    pub symbol: Symbol,
+    pub symbol: DescriptorSymbol,
 }
 
 impl OneOrMoreSeparated for AdditiveTuple {
@@ -703,9 +714,9 @@ impl OneOrMoreSeparated for AdditiveTuple {
 
 impl Parse for AdditiveTuple {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        let symbol = input.try_parse(|input| Symbol::parse(context, input));
+        let symbol = input.try_parse(|input| DescriptorSymbol::parse(context, input));
         let weight = Integer::parse_non_negative(context, input)?;
-        let symbol = symbol.or_else(|_| Symbol::parse(context, input))?;
+        let symbol = symbol.or_else(|_| DescriptorSymbol::parse(context, input))?;
         Ok(Self { weight, symbol })
     }
 }
@@ -721,15 +732,14 @@ pub enum SpeakAs {
     Numbers,
     /// words
     Words,
-    // /// spell-out, not supported, see bug 1024178
-    // SpellOut,
+    /// spell-out
+    SpellOut,
     /// <counter-style-name>
     Other(CustomIdent),
 }
 
 impl Parse for SpeakAs {
     fn parse(_context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        let mut is_spell_out = false;
         let result = input.try_parse(|input| {
             let ident = input.expect_ident().map_err(|_| ())?;
             match_ignore_ascii_case! { ident,
@@ -737,18 +747,10 @@ impl Parse for SpeakAs {
                 "bullets" => Ok(SpeakAs::Bullets),
                 "numbers" => Ok(SpeakAs::Numbers),
                 "words" => Ok(SpeakAs::Words),
-                "spell-out" => {
-                    is_spell_out = true;
-                    Err(())
-                },
+                "spell-out" => Ok(SpeakAs::SpellOut),
                 _ => Err(()),
             }
         });
-        if is_spell_out {
-            // spell-out is not supported, but don’t parse it as a <counter-style-name>.
-            // See bug 1024178.
-            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-        }
         result.or_else(|_| Ok(SpeakAs::Other(parse_counter_style_name(input)?)))
     }
 }

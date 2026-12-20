@@ -9,24 +9,26 @@ use crate::color::AbsoluteColor;
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::TreeCountingCaches;
 use crate::custom_properties::{
-    get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time,
-    remove_and_insert_initial_value, substitute_references_if_needed_and_apply,
-    ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
-    PropertyDependencyLookup, ReferenceFlags, References, SingleNonCustomReference,
-    SubstitutionFunctionKind, VariableValue,
+    self, ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
+    PropertyDependencyLookup, ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
+    compute_function_argument, compute_value, get_attr_value_for_cycle_resolution,
+    handle_invalid_at_computed_value_time, inherited_custom_property_value,
+    parse_custom_function_argument, parse_name, remove_and_insert_initial_value, substitute,
+    substitute_references_if_needed_and_apply,
 };
-use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement};
+use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement, TShadowRoot};
 #[cfg(feature = "gecko")]
 use crate::font_metrics::FontMetricsOrientation;
 use crate::properties::{
-    property_counts, CSSWideKeyword, ComputedValues, DeclarationImportanceIterator, LonghandId,
+    CASCADE_PROPERTY, CSSWideKeyword, ComputedValues, DeclarationImportanceIterator, LonghandId,
     LonghandIdSet, PrioritaryPropertyId, PrioritaryPropertyIdSet, PropertyDeclaration,
     PropertyDeclarationId, PropertyFlags, ShorthandsWithPropertyReferencesCache, StyleBuilder,
-    CASCADE_PROPERTY,
+    property_counts,
 };
 use crate::properties::{CustomDeclaration, CustomDeclarationValue, UnparsedValue};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
 use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
+use crate::queries::condition::IfTest;
 use crate::rule_cache::{RuleCache, RuleCacheConditions};
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags, StrongRuleNode};
 use crate::selector_map::{PrecomputedHashMap, PrecomputedHashSet};
@@ -34,21 +36,28 @@ use crate::selector_parser::PseudoElement;
 use crate::shared_lock::StylesheetGuards;
 use crate::style_adjuster::StyleAdjuster;
 use crate::stylesheets::container_rule::ContainerSizeQuery;
+use crate::stylesheets::function_rule::{
+    FunctionDeclarations, FunctionDescriptorName, FunctionParameter,
+};
 use crate::stylesheets::layer_rule::LayerOrder;
-use crate::stylesheets::UrlExtraData;
+use crate::stylesheets::{CssRule, EffectiveRules, Origin, RulesIterator, UrlExtraData};
 use crate::stylist::Stylist;
 use crate::values::computed::ToComputedValue;
 #[cfg(feature = "gecko")]
 use crate::values::specified::length::FontBaseSize;
 use crate::values::specified::position::PositionTryFallbacksTryTactic;
-use crate::values::{computed, specified};
+use crate::values::{Parser, computed, specified};
+use crate::{Atom, Namespace, Prefix};
 use rustc_hash::FxHashMap;
+use selectors::kleene_value::KleeneValue;
 use selectors::matching::ElementSelectorFlags;
 use servo_arc::Arc;
 use smallvec::SmallVec;
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::cmp;
 use std::collections::hash_map::Entry;
+use style_traits::ToCss;
 
 /// Apply a computed animation sample for subsequent property resolution.
 /// Returns whether the final style needs a cascade from the original rules.
@@ -460,6 +469,25 @@ where
         None => &DummyElementContext {},
     };
 
+    let resolve_function = |caller: &computed::Context<'_>,
+                            name: &Atom,
+                            arguments: &VariableValue,
+                            namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+                            bindings: &ComputedCustomProperties,
+                            attributes: &mut AttributeTracker<'_>| {
+        compute_cascaded_custom_function(
+            stylist,
+            originating_element.ok_or(())?,
+            guards,
+            caller,
+            name,
+            arguments,
+            namespaces,
+            bindings,
+            attributes,
+        )
+    };
+
     let mut context = computed::Context::new(
         // We'd really like to own the rules here to avoid refcount traffic, but
         // animation's usage of `apply_declarations` make this tricky. See bug
@@ -479,6 +507,9 @@ where
         element_context,
         tree_counting_caches,
     );
+    if cfg!(feature = "moli") {
+        context.resolve_style_function = Some(&resolve_function);
+    }
 
     context.style().add_flags(cascade_input_flags);
     // Reuse flags from computing registered custom properties initial values, such as
@@ -850,12 +881,35 @@ struct RevertedSet {
     custom: PrecomputedHashMap<Name, (CascadePriority, RevertKind)>,
 }
 
+/// Lower-priority declarations for a custom property whose winning value still needs substitution.
+struct CustomPropertyCandidates<'a> {
+    base_value: Option<ComputedRegisteredValue>,
+    priority: CascadePriority,
+    lower: SmallVec<[(&'a CustomDeclarationValue, CascadePriority); 1]>,
+    next: usize,
+}
+
+impl<'a> CustomPropertyCandidates<'a> {
+    fn revert(&mut self, kind: RevertKind) -> Option<&'a CustomDeclarationValue> {
+        while let Some(&(value, priority)) = self.lower.get(self.next) {
+            self.next += 1;
+            if self.priority.allows_when_reverted(&priority, kind) {
+                self.priority = priority;
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 struct SeenSubstitutionFunctions<'a> {
     /// The boolean means whether the value may have references. If false, we don't need to bother
     /// performing lookups for cycle detection.
     var: PrecomputedHashMap<&'a Name, bool>,
     attr: PrecomputedHashSet<&'a Name>,
+    /// Declaration roots whose attribute names depend on substitution.
+    attr_values: Vec<&'a VariableValue>,
 }
 
 #[derive(Default)]
@@ -931,6 +985,18 @@ impl<'a> KeyframeCustomPropertiesBuilder<'a> {
             .cascade_custom_property(context, declaration, priority);
     }
 
+    // A value substituted after the cascade can itself reference attributes
+    // whose contents depend on the bindings in this scope.
+    fn note_attributes(
+        &mut self,
+        context: &mut computed::Context,
+        value: &'a VariableValue,
+        attributes: &mut AttributeTracker,
+    ) {
+        self.cascade
+            .update_attributes_map(context, value, attributes);
+    }
+
     /// Resolves the cascaded custom properties into `context.builder.substitution_functions`.
     pub fn build(
         mut self,
@@ -946,12 +1012,574 @@ impl<'a> KeyframeCustomPropertiesBuilder<'a> {
     }
 }
 
+/// A custom function definition selected for evaluation at a particular call site.
+#[derive(Clone)]
+pub struct CustomFunctionDefinition {
+    /// Tree scope where the definition was found.
+    pub scope: usize,
+    /// Declared parameters in positional order.
+    pub parameters: Vec<FunctionParameter>,
+    /// Applicable descriptors in source order.
+    pub body: FunctionDeclarations,
+}
+
+/// Look up a definition from an invocation or definition's tree scope.
+pub type CustomFunctionLookup<'a> =
+    dyn Fn(usize, &Atom) -> Option<&'a CustomFunctionDefinition> + 'a;
+
+type FunctionLookup<'a> = dyn Fn(usize, &Atom) -> Option<Cow<'a, CustomFunctionDefinition>> + 'a;
+
+/// A custom function call and the definitions available to it.
+pub struct CustomFunctionInvocation<'a> {
+    /// The name of the called function.
+    pub name: &'a Atom,
+    /// The CSS between the parentheses of the call.
+    pub arguments: &'a str,
+    /// The tree scope of the call site.
+    pub scope: usize,
+    /// Look up the winning definition, including for calls from a function body.
+    pub lookup: &'a CustomFunctionLookup<'a>,
+}
+
+fn parse_function_arguments(
+    css: &str,
+    url_data: &UrlExtraData,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+    limit: usize,
+) -> Result<Vec<Option<VariableValue>>, ()> {
+    let mut input = Parser::new(css);
+    let mut arguments = Vec::new();
+    while !input.is_exhausted() {
+        if arguments.len() == limit {
+            return Err(());
+        }
+        let value = parse_custom_function_argument(&mut input, |input| {
+            VariableValue::parse_function_value(input, namespaces, url_data)
+        })
+        .map_err(|_| ())?;
+        arguments.push(value);
+        if !input.is_exhausted() {
+            input.expect_comma().map_err(|_| ())?;
+        }
+    }
+    Ok(arguments)
+}
+
+/// Evaluate the function's arguments and body against the caller's computed style.
+pub fn compute_custom_function_body<E: TElement>(
+    stylist: &Stylist,
+    element: E,
+    caller_style: &ComputedValues,
+    caller_property: &Name,
+    invocation: CustomFunctionInvocation<'_>,
+) -> Result<String, ()> {
+    let caller_variables = caller_style.custom_properties();
+    let caller_value = caller_variables.get_for_cssom(caller_property);
+    let argument_url = caller_value
+        .and_then(ComputedRegisteredValue::as_universal)
+        .map(|value| &value.url_data);
+    let mut parent = function_variables(caller_variables);
+    parent.inherited.remove(caller_property);
+    let evaluator = CustomFunctionEvaluator {
+        stylist,
+        element,
+        caller_style: FunctionCallerStyle::Computed(caller_style),
+        caller_bindings: None,
+        lookup: &|scope, name| (invocation.lookup)(scope, name).map(Cow::Borrowed),
+        active: RefCell::new(Vec::new()),
+        depth: Cell::new(0),
+        attributes: RefCell::new(AttributeTracker::new_dummy()),
+        flags: Cell::new(ComputedValueFlags::empty()),
+    };
+    evaluator
+        .invoke(
+            invocation.scope,
+            invocation.name,
+            invocation.arguments,
+            argument_url,
+            None,
+            caller_value.is_some_and(|value| value.attr_tainted),
+            &parent,
+            &parent,
+        )
+        .map(|(css, _)| css)
+}
+
+fn function_variables(variables: &ComputedCustomProperties) -> ComputedCustomProperties {
+    let mut parent = ComputedCustomProperties {
+        inherited: variables.inherited.clone(),
+        non_inherited: Default::default(),
+    };
+    for index in 0..variables.non_inherited.len() {
+        if let Some((name, Some(value))) = variables.non_inherited.get_index(index) {
+            parent.inherited.insert(name, value.clone());
+        }
+    }
+    parent
+}
+
+fn compute_cascaded_custom_function<E: TElement>(
+    stylist: &Stylist,
+    element: E,
+    guards: &StylesheetGuards<'_>,
+    caller: &computed::Context<'_>,
+    name: &Atom,
+    arguments: &VariableValue,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+    bindings: &ComputedCustomProperties,
+    attributes: &mut AttributeTracker<'_>,
+) -> Result<(String, bool), ()> {
+    let origin = caller.scope.origin().origin();
+    let mut scopes = SmallVec::<[_; 4]>::new();
+    if origin == Origin::Author {
+        let mut root = caller.scope.get_shadow_root_for_scoped(element);
+        while let Some(shadow) = root {
+            if let Some(data) = shadow.style_data() {
+                scopes.push((Origin::Author, data));
+            }
+            root = shadow.host().containing_shadow();
+        }
+    }
+    scopes.extend(
+        origin
+            .following_including()
+            .map(|origin| (origin, stylist.cascade_data().borrow_for_origin(origin))),
+    );
+    let lookup = |scope: usize, name: &Atom| {
+        let (scope, origin, data, definition) =
+            scopes
+                .iter()
+                .enumerate()
+                .skip(scope)
+                .find_map(|(index, (origin, data))| {
+                    data.function_rule(name)
+                        .map(|rule| (index, *origin, *data, rule))
+                })?;
+        let guard = guards.for_origin(origin);
+        let mut body = FunctionDeclarations {
+            descriptors: Vec::new(),
+            return_type: definition.signature.return_type.clone(),
+        };
+        let rules = definition.rules.read_with(guard);
+        if rules
+            .0
+            .iter()
+            .any(|rule| !matches!(rule, CssRule::FunctionDeclarations(_)))
+        {
+            caller
+                .builder
+                .add_flags(ComputedValueFlags::USES_VIEWPORT_UNITS);
+        }
+        let mut rules = RulesIterator::<EffectiveRules, _>::new(
+            stylist.device(),
+            stylist.quirks_mode(),
+            data.custom_media_map(),
+            guard,
+            rules.0.iter(),
+        );
+        while let Some(rule) = rules.next() {
+            match rule {
+                CssRule::FunctionDeclarations(block) => {
+                    body.descriptors
+                        .extend(block.read_with(guard).descriptors.iter().cloned());
+                },
+                CssRule::Container(rule) => {
+                    let mut flags = ComputedValueFlags::empty();
+                    let originating_element_style = caller
+                        .builder
+                        .is_pseudo_element()
+                        .then_some(caller.builder.inherited_style);
+                    let matches = rule.conditions.0.iter().any(|condition| {
+                        condition.matches(stylist, element, originating_element_style, &mut flags)
+                            == KleeneValue::True
+                    });
+                    caller.builder.add_flags(flags);
+                    if !matches {
+                        rules.skip_children();
+                    }
+                },
+                _ => {},
+            }
+        }
+        Some(Cow::Owned(CustomFunctionDefinition {
+            scope,
+            parameters: definition.signature.parameters.clone(),
+            body,
+        }))
+    };
+    let parent = function_variables(bindings);
+    let evaluator = CustomFunctionEvaluator {
+        stylist,
+        element,
+        caller_style: FunctionCallerStyle::Cascading(&caller.builder),
+        caller_bindings: caller.pending_function_binding.as_ref().map(|probe| {
+            computed::FunctionCallerBindings {
+                values: bindings,
+                probe,
+            }
+        }),
+        lookup: &lookup,
+        active: RefCell::new(Vec::new()),
+        depth: Cell::new(0),
+        attributes: RefCell::new(AttributeTracker::new(&element)),
+        flags: Cell::new(ComputedValueFlags::empty()),
+    };
+    let result = evaluator.invoke(
+        0,
+        name,
+        arguments.css_text(),
+        Some(&arguments.url_data),
+        namespaces,
+        arguments.explicitly_attr_tainted,
+        &parent,
+        &parent,
+    );
+    caller.builder.add_flags(evaluator.flags.get());
+    attributes.extend(evaluator.attributes.into_inner().finalize());
+    result
+}
+
+struct ActiveCustomFunction {
+    scope: usize,
+    name: Atom,
+    cyclic: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FunctionCallerStyle<'a> {
+    Computed(&'a ComputedValues),
+    Cascading(&'a StyleBuilder<'a>),
+}
+
+struct CustomFunctionEvaluator<'style, 'definition, E> {
+    stylist: &'style Stylist,
+    element: E,
+    caller_style: FunctionCallerStyle<'style>,
+    caller_bindings: Option<computed::FunctionCallerBindings<'style>>,
+    lookup: &'definition FunctionLookup<'definition>,
+    active: RefCell<Vec<ActiveCustomFunction>>,
+    depth: Cell<usize>,
+    attributes: RefCell<AttributeTracker<'style>>,
+    flags: Cell<ComputedValueFlags>,
+}
+
+impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
+    fn invoke(
+        &self,
+        scope: usize,
+        name: &Atom,
+        arguments: &str,
+        argument_url: Option<&UrlExtraData>,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        argument_tainted: bool,
+        parent: &ComputedCustomProperties,
+        caller_parent: &ComputedCustomProperties,
+    ) -> Result<(String, bool), ()> {
+        let depth = self.depth.get();
+        if depth >= 64 {
+            return Err(());
+        }
+        let definition = (self.lookup)(scope, name).ok_or(())?;
+        {
+            let mut active = self.active.borrow_mut();
+            if let Some(start) = active
+                .iter()
+                .position(|call| call.scope == definition.scope && call.name == *name)
+            {
+                for call in &mut active[start..] {
+                    call.cyclic = true;
+                }
+                return Err(());
+            }
+        }
+        self.depth.set(depth + 1);
+        let result = self.evaluate(
+            scope,
+            name,
+            arguments,
+            argument_url,
+            namespaces,
+            argument_tainted,
+            parent,
+            caller_parent,
+            &definition,
+        );
+        self.depth.set(depth);
+        result
+    }
+
+    fn evaluate(
+        &self,
+        scope: usize,
+        name: &Atom,
+        arguments: &str,
+        argument_url: Option<&UrlExtraData>,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        argument_tainted: bool,
+        parent: &ComputedCustomProperties,
+        caller_parent: &ComputedCustomProperties,
+        definition: &CustomFunctionDefinition,
+    ) -> Result<(String, bool), ()> {
+        let Self {
+            stylist,
+            element,
+            caller_style,
+            ..
+        } = *self;
+        let CustomFunctionDefinition {
+            parameters, body, ..
+        } = definition;
+        let mut locals = PrecomputedHashMap::default();
+        let mut result = None;
+        for (name, value) in &body.descriptors {
+            match name {
+                FunctionDescriptorName::Result => result = Some(value),
+                FunctionDescriptorName::Variable(name) => {
+                    let name =
+                        Name::from(parse_name(name.0.as_ref()).expect("parsed function local"));
+                    let value = CustomDeclarationValue::Unparsed(value.clone());
+                    locals.insert(name.clone(), CustomDeclaration { name, value });
+                },
+            }
+        }
+        let result = result.ok_or(())?;
+        let return_type = &body.return_type;
+        let argument_url = argument_url.unwrap_or(&result.url_data);
+        let mut arguments =
+            parse_function_arguments(arguments, argument_url, namespaces, parameters.len())?;
+        if parameters
+            .iter()
+            .skip(arguments.len())
+            .any(|parameter| parameter.default_value.is_none())
+        {
+            return Err(());
+        }
+        if argument_tainted {
+            for argument in arguments.iter_mut().flatten() {
+                argument.explicitly_attr_tainted = true;
+            }
+        }
+        if parameters.is_empty()
+            && locals.is_empty()
+            && !result.has_references()
+            && return_type.is_universal()
+        {
+            return Ok((result.css_text().to_owned(), result.explicitly_attr_tainted));
+        }
+
+        let parameter_names = parameters
+            .iter()
+            .map(|parameter| {
+                Name::from(
+                    parse_name(parameter.name.0.as_ref()).expect("parsed function parameter"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let registrations = parameter_names
+            .iter()
+            .zip(parameters)
+            .map(|(name, parameter)| {
+                (
+                    name.clone(),
+                    PropertyDescriptors {
+                        syntax: Some(parameter.syntax.clone()),
+                        inherits: None,
+                        initial_value: None,
+                    },
+                )
+            })
+            .collect::<PrecomputedHashMap<_, _>>();
+        let mut inherited = Cow::Borrowed(parent);
+        if self.depth.get() == 1
+            && let Some(caller) = self.caller_bindings
+        {
+            // The property containing the call is guaranteed-invalid in the function body.
+            inherited.to_mut().inherited.remove(&caller.probe.property);
+        }
+        let mut parameter_values = ComputedCustomProperties::default();
+        let mut conditions = RuleCacheConditions::default();
+        let mut tree_counting = TreeCountingCaches::default();
+        let resolve_in_arguments =
+            |name: &Atom,
+             value: &VariableValue,
+             namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+             bindings: &ComputedCustomProperties| {
+                self.invoke(
+                    scope,
+                    name,
+                    value.css_text(),
+                    Some(&value.url_data),
+                    namespaces,
+                    value.explicitly_attr_tainted,
+                    bindings,
+                    caller_parent,
+                )
+            };
+        let resolve_in_body = |name: &Atom,
+                               value: &VariableValue,
+                               namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+                               bindings: &ComputedCustomProperties| {
+            self.invoke(
+                definition.scope,
+                name,
+                value.css_text(),
+                Some(&value.url_data),
+                namespaces,
+                value.explicitly_attr_tainted,
+                bindings,
+                &inherited,
+            )
+        };
+        let builder = match caller_style {
+            FunctionCallerStyle::Computed(style) => {
+                StyleBuilder::for_inheritance(stylist.device(), Some(stylist), Some(style), None)
+            },
+            FunctionCallerStyle::Cascading(builder) => builder.for_custom_function(),
+        };
+        let mut context = computed::Context::new(
+            builder,
+            stylist.quirks_mode(),
+            &mut conditions,
+            ContainerSizeQuery::for_element(element, None, false),
+            RuleCascadeFlags::empty(),
+            &element,
+            &mut tree_counting,
+        );
+        context.function_scope = Some(computed::FunctionScope {
+            caller_bindings: self.caller_bindings,
+            parent_variables: caller_parent,
+            registrations: &registrations,
+            initial_values: None,
+            resolve: &resolve_in_arguments,
+        });
+        let priority = CascadePriority::new(
+            CascadeLevel::same_tree_author_normal(),
+            LayerOrder::root(),
+            RuleCascadeFlags::empty(),
+        );
+        let mut attributes = AttributeTracker::new(&element);
+        let mut bindings = inherited.as_ref().clone();
+        let mut defaults = Vec::new();
+        if !parameters.is_empty() {
+            // Arguments are evaluated in the caller's scope. Parameter defaults are
+            // cascaded separately so they see the other parameters before any locals.
+            if arguments
+                .iter()
+                .flatten()
+                .any(|argument| argument.references.flags.intersects(ReferenceFlags::ATTR))
+            {
+                let mut inputs =
+                    KeyframeCustomPropertiesBuilder::new(stylist, &mut context, parent.clone());
+                for argument in arguments.iter().flatten() {
+                    inputs.note_attributes(&mut context, argument, &mut attributes);
+                }
+                inputs.build(&mut context, &mut attributes);
+            } else {
+                context.builder.substitution_functions =
+                    ComputedSubstitutionFunctions::new(Some(parent.clone()), None);
+            }
+            for (index, (name, parameter)) in parameter_names.iter().zip(parameters).enumerate() {
+                bindings.inherited.remove(name);
+                let argument = arguments.get(index).and_then(Option::as_ref);
+                let computed = argument.and_then(|argument| {
+                    compute_function_argument(
+                        argument,
+                        &registrations[name],
+                        stylist,
+                        &context,
+                        &mut attributes,
+                    )
+                });
+                if let Some(value) = computed {
+                    bindings.inherited.insert(name, value);
+                } else if let Some(ref default) = parameter.default_value {
+                    defaults.push(CustomDeclaration {
+                        name: name.clone(),
+                        value: CustomDeclarationValue::Unparsed(default.clone()),
+                    });
+                }
+            }
+        }
+        context.function_scope = Some(computed::FunctionScope {
+            caller_bindings: self.caller_bindings,
+            parent_variables: &inherited,
+            registrations: &registrations,
+            initial_values: None,
+            resolve: &resolve_in_body,
+        });
+        self.active.borrow_mut().push(ActiveCustomFunction {
+            scope: definition.scope,
+            name: name.clone(),
+            cyclic: false,
+        });
+        let computed = (|| {
+            if !defaults.is_empty() {
+                let mut cascade =
+                    KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
+                for default in &defaults {
+                    cascade.cascade(&mut context, default, priority);
+                }
+                cascade.build(&mut context, &mut attributes);
+                bindings = context
+                    .builder
+                    .substitution_functions
+                    .custom_properties
+                    .clone();
+            }
+            for name in &parameter_names {
+                if let Some(value) = bindings.inherited.get(name) {
+                    parameter_values.inherited.insert(name, value.clone());
+                }
+            }
+            context.function_scope.as_mut().unwrap().initial_values = Some(&parameter_values);
+            let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
+            for local in locals.values() {
+                cascade.cascade(&mut context, local, priority);
+            }
+            cascade.note_attributes(&mut context, result, &mut attributes);
+            cascade.build(&mut context, &mut attributes);
+
+            let (css, attr_taint) = if result.has_references() {
+                let substituted = substitute(
+                    result,
+                    &context.builder.substitution_functions,
+                    stylist,
+                    &context,
+                    &mut attributes,
+                )?;
+                (substituted.css, substituted.attr_taint)
+            } else {
+                (Cow::Borrowed(result.css_text()), Default::default())
+            };
+            let tainted = !attr_taint.is_empty() || result.explicitly_attr_tainted;
+            if return_type.is_universal() {
+                return Ok((css.into_owned(), tainted));
+            }
+            let registration = PropertyDescriptors {
+                syntax: Some(return_type.clone()),
+                inherits: None,
+                initial_value: None,
+            };
+            compute_value(&css, &result.url_data, &registration, &context, attr_taint)
+                .map(|value| (value.to_css_string(), tainted || value.attr_tainted))
+        })();
+        self.flags.set(self.flags.get() | context.builder.flags());
+        self.attributes.borrow_mut().extend(attributes.finalize());
+        let active = self.active.borrow_mut().pop().unwrap();
+        if active.cyclic {
+            return Err(());
+        }
+        computed
+    }
+}
+
 pub(crate) struct Cascade<'a> {
     first_line_reparenting: FirstLineReparenting<'a>,
     stylist: &'a Stylist,
     ignore_colors: bool,
     seen: SeenSet<'a>,
     reverted: RevertedSet,
+    custom_property_candidates: PrecomputedHashMap<&'a Name, CustomPropertyCandidates<'a>>,
     author_specified: LonghandIdSet,
     declarations_to_apply_unless_overridden: DeclarationsToApplyUnlessOverriden,
     may_have_custom_property_cycles: bool,
@@ -973,6 +1601,7 @@ impl<'a> Cascade<'a> {
             seen: Default::default(),
             author_specified: Default::default(),
             reverted: Default::default(),
+            custom_property_candidates: Default::default(),
             declarations_to_apply_unless_overridden: Default::default(),
             may_have_custom_property_cycles: false,
             ensured_prioritary: PrioritaryPropertyIdSet::default(),
@@ -983,18 +1612,7 @@ impl<'a> Cascade<'a> {
     /// Creates a `Cascade` for resolving custom properties outside of a full cascade (e.g. for
     /// keyframes). The visited-style and position-try paths aren't reachable in this mode.
     fn new_for_custom_properties_only(stylist: &'a Stylist) -> Self {
-        Self {
-            first_line_reparenting: FirstLineReparenting::No,
-            stylist,
-            ignore_colors: false,
-            seen: Default::default(),
-            author_specified: Default::default(),
-            reverted: Default::default(),
-            declarations_to_apply_unless_overridden: Default::default(),
-            may_have_custom_property_cycles: false,
-            ensured_prioritary: PrioritaryPropertyIdSet::default(),
-            references_from_non_custom_properties: Default::default(),
-        }
+        Self::new(FirstLineReparenting::No, stylist, false)
     }
 
     fn substitute_variables_if_needed<'cache, 'decl>(
@@ -1259,6 +1877,7 @@ impl<'a> Cascade<'a> {
             }
         }
 
+        let previous_scope = std::mem::replace(&mut context.scope, priority.cascade_level());
         let mut ready = true;
         let sampling = lookup.is_some();
         let mut lookup = |id: PropertyDeclarationId<'_>| {
@@ -1277,6 +1896,7 @@ impl<'a> Cascade<'a> {
             attribute_tracker,
             lookup,
         );
+        context.scope = previous_scope;
         if !ready {
             return false;
         }
@@ -1917,60 +2537,100 @@ impl<'a> Cascade<'a> {
         }
 
         let entry = match self.seen.custom.var.entry(name) {
-            Entry::Occupied(..) => return,
+            Entry::Occupied(entry) => {
+                if *entry.get()
+                    && let Some(candidates) = self.custom_property_candidates.get_mut(name)
+                {
+                    candidates.lower.push((value, priority));
+                }
+                return;
+            },
             Entry::Vacant(v) => v,
         };
 
-        let registration = self.stylist.get_custom_property_registration(name);
+        let registration = context.custom_property_registration(self.stylist, name);
         let initial_values = self.stylist.get_custom_property_initial_values();
         if !Self::value_may_affect_style(context, name, registration, initial_values, value) {
             entry.insert(false);
             return;
         }
 
-        let has_references = match value {
-            CustomDeclarationValue::Unparsed(unparsed_value) => {
-                // Non-custom dependency is really relevant for registered custom properties
-                // that require computed value of such dependencies.
-                unparsed_value
-                    .references
-                    .flags
-                    .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR)
-                    || !find_non_custom_references(
-                        registration,
-                        unparsed_value.references.flags,
-                        context.is_root_element(),
-                    )
-                    .is_empty()
-            },
-            // XXX This matches the previous behavior but I don't think it's fully sound. Parsed
-            // values may have non-custom references, can't they? But also how do we get a parsed
-            // value at all here?
-            CustomDeclarationValue::Parsed(..) => false,
-            // If we're a wide keyword we either get an initial value or an inherited one (no
-            // references). Revert might have references, but we remove the `seen` entry, so it
-            // doesn't matter.
-            CustomDeclarationValue::CSSWideKeyword(..) => false,
-        };
-        self.may_have_custom_property_cycles |= has_references;
-        entry.insert(has_references);
+        let deferred = Self::custom_property_has_dependencies(context, registration, value);
+        self.may_have_custom_property_cycles |= deferred;
+        entry.insert(deferred);
 
+        if deferred
+            && let CustomDeclarationValue::Unparsed(value) = value
+            && value.has_references()
+        {
+            let base_value = context
+                .builder
+                .substitution_functions
+                .get_var(registration, name)
+                .cloned();
+            self.custom_property_candidates.insert(
+                name,
+                CustomPropertyCandidates {
+                    base_value,
+                    priority,
+                    lower: SmallVec::new(),
+                    next: 0,
+                },
+            );
+        }
+
+        if let Some(kind) = Self::apply_custom_property_value(
+            self.stylist,
+            context,
+            name,
+            registration,
+            value,
+            deferred,
+        ) {
+            self.seen.custom.var.remove(name);
+            self.reverted.custom.insert(name.clone(), (priority, kind));
+        }
+    }
+
+    fn custom_property_has_dependencies(
+        context: &computed::Context,
+        registration: &PropertyDescriptors,
+        declaration: &CustomDeclarationValue,
+    ) -> bool {
+        let CustomDeclarationValue::Unparsed(value) = declaration else {
+            return false;
+        };
+        value
+            .references
+            .flags
+            .intersects(ReferenceFlags::CASCADE_DEPENDENCIES)
+            || !find_non_custom_references(registration, value.references.flags, context.is_root_element())
+                .is_empty()
+    }
+
+    fn apply_custom_property_value(
+        stylist: &Stylist,
+        context: &mut computed::Context,
+        name: &Name,
+        registration: &PropertyDescriptors,
+        value: &CustomDeclarationValue,
+        deferred: bool,
+    ) -> Option<RevertKind> {
         match value {
             CustomDeclarationValue::Unparsed(unparsed_value) => {
-                if !has_references {
+                if !deferred {
                     // If the variable value has no references to other properties, perform
                     // substitution here instead of forcing a full traversal in `substitute_all`
                     // afterwards.
-                    substitute_references_if_needed_and_apply(
+                    return substitute_references_if_needed_and_apply(
                         name,
                         SubstitutionFunctionKind::Var,
                         unparsed_value,
-                        self.stylist,
+                        stylist,
                         context,
                         // We just checked there are no attr dependencies.
                         &mut AttributeTracker::new_dummy(),
                     );
-                    return;
                 }
                 let value = ComputedRegisteredValue::universal(Arc::clone(unparsed_value));
                 context
@@ -1986,12 +2646,7 @@ impl<'a> Cascade<'a> {
                     .insert_var(registration, name, value);
             },
             CustomDeclarationValue::CSSWideKeyword(keyword) => match keyword.revert_kind() {
-                Some(revert_kind) => {
-                    self.seen.custom.var.remove(name);
-                    self.reverted
-                        .custom
-                        .insert(name.clone(), (priority, revert_kind));
-                },
+                Some(revert_kind) => return Some(revert_kind),
                 None => match keyword {
                     CSSWideKeyword::Initial => {
                         // For non-inherited custom properties, 'initial' was handled in value_may_affect_style.
@@ -2028,6 +2683,52 @@ impl<'a> Cascade<'a> {
                     | CSSWideKeyword::Unset => unreachable!(),
                 },
             },
+        }
+        None
+    }
+
+    /// Apply the next declaration allowed by the rollback, starting from the base value used
+    /// before the cascade. If the replacement needs dependency traversal, return it to the caller.
+    fn revert_custom_property(
+        &mut self,
+        context: &mut computed::Context,
+        name: &Name,
+        mut kind: RevertKind,
+    ) -> Option<Arc<VariableValue>> {
+        let registration = context.custom_property_registration(self.stylist, name);
+        let initial_values = self.stylist.get_custom_property_initial_values();
+        let map = &mut context.builder.substitution_functions;
+        let candidates = self
+            .custom_property_candidates
+            .get_mut(name)
+            .expect("substituted custom property must retain its cascade candidates");
+        if let Some(base_value) = &candidates.base_value {
+            map.insert_var(registration, name, base_value.clone());
+        } else {
+            map.remove_var(registration, name);
+        }
+
+        loop {
+            let value = candidates.revert(kind)?;
+            if !Self::value_may_affect_style(context, name, registration, initial_values, value) {
+                return None;
+            }
+            let deferred = Self::custom_property_has_dependencies(context, registration, value);
+            if let Some(revert_kind) = Self::apply_custom_property_value(
+                self.stylist,
+                context,
+                name,
+                registration,
+                value,
+                deferred,
+            ) {
+                kind = revert_kind;
+                continue;
+            }
+            return match value {
+                CustomDeclarationValue::Unparsed(value) if deferred => Some(value.clone()),
+                _ => None,
+            };
         }
     }
 
@@ -2066,7 +2767,7 @@ impl<'a> Cascade<'a> {
 
         if !refs
             .flags
-            .intersects(ReferenceFlags::VAR | ReferenceFlags::ATTR)
+            .intersects(ReferenceFlags::VAR | ReferenceFlags::ATTR | ReferenceFlags::INHERIT)
         {
             return;
         }
@@ -2075,9 +2776,6 @@ impl<'a> Cascade<'a> {
         // values, which we need to track to support chained references and detect cycles.
         if refs.flags.intersects(ReferenceFlags::ATTR) {
             self.update_attributes_map(context, value, attribute_tracker);
-            if !refs.flags.intersects(ReferenceFlags::VAR) {
-                return;
-            }
         }
 
         // The non-custom node(s) this property feeds. We don't try to figure out here which
@@ -2187,7 +2885,9 @@ impl<'a> Cascade<'a> {
                         debug_assert!(registration.inherits(), "Should've been handled earlier");
                         // Don't bother overwriting an existing value with the initial value
                         // specified in the registration.
-                        if let Some(initial_value) = initial_values.get(registration, name) {
+                        if context.function_scope.is_none()
+                            && let Some(initial_value) = initial_values.get(registration, name)
+                        {
                             return existing_value != initial_value;
                         }
                     },
@@ -2217,24 +2917,47 @@ impl<'a> Cascade<'a> {
         }
         self.may_have_custom_property_cycles = true;
 
-        for next in &refs.refs {
-            let Some(name) = next.name.as_static_name() else {
-                debug_assert_ne!(next.substitution_kind, SubstitutionFunctionKind::Attr);
-                continue;
-            };
-            if !next.is_attr_with_type() || !self.seen.custom.attr.insert(name) {
-                // Only type() can have nested references, so we don't need to eagerly look at
-                // others.
-                continue;
+        // Preparing an attribute value does not create a dependency edge.
+        // Cycle traversal below still follows only fallbacks that are used.
+        let mut refs_stack = SmallVec::<[&References; 5]>::new();
+        refs_stack.push(refs);
+        let mut has_dynamic_attr = false;
+        while let Some(refs) = refs_stack.pop() {
+            for next in &refs.refs {
+                if let Some(ref fallback) = next.fallback {
+                    refs_stack.push(&fallback.references);
+                }
+                if let Some(argument) = next.argument_value() {
+                    has_dynamic_attr |= next.substitution_kind == SubstitutionFunctionKind::Attr;
+                    refs_stack.push(&argument.references);
+                    continue;
+                }
+                if let custom_properties::SubstitutionFunctionName::Conditional(function) =
+                    &next.name
+                {
+                    refs_stack.extend(function.arguments().map(|arg| &arg.value.references));
+                    continue;
+                }
+                let Some(name) = next.name.as_static_name() else {
+                    continue;
+                };
+                if !next.is_attr_with_type() || !self.seen.custom.attr.insert(name) {
+                    // Only type() can have nested references, so we don't need to eagerly look at
+                    // others.
+                    continue;
+                }
+                if let Ok(v) = get_attr_value_for_cycle_resolution(
+                    name,
+                    &next.attribute_data,
+                    &value.url_data,
+                    attribute_tracker,
+                ) {
+                    context.builder.substitution_functions.insert_attr(name, v);
+                }
             }
-            if let Ok(v) = get_attr_value_for_cycle_resolution(
-                name,
-                &next.attribute_data,
-                &value.url_data,
-                attribute_tracker,
-            ) {
-                context.builder.substitution_functions.insert_attr(name, v);
-            }
+        }
+        if has_dynamic_attr {
+            self.seen.custom.attr_values.push(value);
         }
     }
 
@@ -2304,6 +3027,7 @@ fn substitute_all(
         Attr(Name),
         Custom(Name),
         NonCustom(SingleNonCustomReference),
+        Value(usize),
     }
 
     /// Struct recording necessary information for each variable.
@@ -2363,6 +3087,8 @@ fn substitute_all(
         decls: &'a Declarations<'d>,
         /// Shorthand cache, needed to apply prioritary properties.
         cache: &'a mut ShorthandsWithPropertyReferencesCache,
+        /// Values with dynamic attribute names, including non-custom declarations.
+        attr_values: &'a [&'a VariableValue],
     }
 
     impl<'a, 'b: 'a, 'c, 'd> Context<'a, 'b, 'c, 'd> {
@@ -2395,7 +3121,8 @@ fn substitute_all(
                     // This variable is in a loop. Resolve to invalid.
                     handle_invalid_at_computed_value_time(
                         name,
-                        self.stylist.get_custom_property_registration(name),
+                        self.computed_context
+                            .custom_property_registration(self.stylist, name),
                         self.computed_context,
                     );
                 },
@@ -2405,6 +3132,7 @@ fn substitute_all(
                         .invalid_non_custom_properties
                         .insert(non_custom.to_prioritary_id().to_longhand());
                 },
+                VarType::Value(_) => {},
             }
         }
 
@@ -2432,10 +3160,13 @@ fn substitute_all(
     /// property feeding a `NonCustom` node), creating graph edges to the referenced substitution
     /// functions and updating `lowlink`/`self_ref` accordingly.
     ///
-    /// We follow var()/attr()/env() fallbacks only when the primary substitution function is
+    /// We follow substitution fallbacks only when the primary substitution function is
     /// guaranteed-invalid (i.e. when the fallback is actually used). This matches the substitution
     /// order and the resolution of https://github.com/w3c/csswg-drafts/issues/11500: cycles (or
     /// dependencies) that only exist through an unused fallback don't count.
+    ///
+    /// Visit selected fallbacks in source order. Once the current value is cyclic, keep
+    /// following direct references to detect overlapping cycles, and skip subsequent fallbacks.
     ///
     /// We need to bubble up non custom references from unregistered properties.
     fn visit_value_references<'a, 'b, 'c, 'd>(
@@ -2449,59 +3180,125 @@ fn substitute_all(
         self_ref: &mut bool,
         attribute_tracker: &mut AttributeTracker,
         non_custom_references: &mut ReferenceFlags,
+        mut in_cycle: bool,
     ) -> bool {
         // FIXME: Maybe avoid visiting the same var twice if not needed?
-        let mut refs_stack = SmallVec::<[&References; 5]>::new();
-        refs_stack.push(root);
-        while let Some(refs) = refs_stack.pop() {
-            *non_custom_references |= refs.flags;
-            for next in &refs.refs {
-                if next.substitution_kind == SubstitutionFunctionKind::Env {
-                    // env() doesn't reference custom properties, so it never participates in
-                    // cycles; its fallback is used only when the environment doesn't provide
-                    // the variable.
-                    let Some(name) = next.name.as_static_name() else {
-                        debug_assert!(false, "env() names must be static");
-                        if let Some(ref fallback) = next.fallback {
-                            refs_stack.push(&fallback.references);
-                        }
-                        continue;
-                    };
-                    let device = context.stylist.device();
-                    let present = device.environment().get(name, device, url_data).is_some();
-                    if !present {
-                        if let Some(ref fallback) = next.fallback {
-                            refs_stack.push(&fallback.references);
-                        }
+        let mut refs_stack = SmallVec::<[_; 5]>::new();
+        refs_stack.push(root.refs.iter());
+        *non_custom_references |= root.flags;
+        while let Some(refs) = refs_stack.last_mut() {
+            let Some(next) = refs.next() else {
+                let _ = refs_stack.pop();
+                continue;
+            };
+            let needs_fallback = 'primary: {
+                if let custom_properties::SubstitutionFunctionName::Conditional(function) =
+                    &next.name
+                {
+                    if !in_cycle {
+                        in_cycle = visit_conditional_references(
+                            function,
+                            var,
+                            index,
+                            references_from_non_custom_properties,
+                            context,
+                            lowlink,
+                            self_ref,
+                            attribute_tracker,
+                            non_custom_references,
+                        );
                     }
-                    continue;
+                    break 'primary false;
+                }
+                if let Some(argument) = next.argument_value() {
+                    // The first argument is evaluated before looking up the name.
+                    // Its dependencies belong to the current node, so they can cycle
+                    // back through the referenced value.
+                    let mut argument_references = ReferenceFlags::empty();
+                    if visit_value_references(
+                        var,
+                        &argument.references,
+                        &argument.url_data,
+                        index,
+                        references_from_non_custom_properties,
+                        context,
+                        lowlink,
+                        self_ref,
+                        attribute_tracker,
+                        &mut argument_references,
+                        in_cycle,
+                    ) {
+                        in_cycle = true;
+                        break 'primary false;
+                    }
+                    *non_custom_references |= argument_references;
+                    if next.substitution_kind == SubstitutionFunctionKind::Ident {
+                        // ident() evaluates math during substitution, including in otherwise
+                        // untyped properties whose font-relative units would remain tokens.
+                        argument_references.for_each_non_custom(
+                            context.computed_context.is_root_element(),
+                            |reference| {
+                                in_cycle |= visit_link(
+                                    VarType::NonCustom(reference),
+                                    index,
+                                    references_from_non_custom_properties,
+                                    context,
+                                    lowlink,
+                                    self_ref,
+                                    attribute_tracker,
+                                );
+                            },
+                        );
+                        break 'primary false;
+                    }
+                }
+                if next.substitution_kind == SubstitutionFunctionKind::Function {
+                    // Its arguments belong to this frame. Its body does not.
+                    break 'primary false;
+                }
+                let (resolved, _) = next.resolve_argument(
+                    context.map(),
+                    context.stylist,
+                    context.computed_context,
+                    attribute_tracker,
+                    &mut custom_properties::SubstitutionTraversal::default(),
+                );
+                let Some((resolved_name, attribute_data)) = resolved else {
+                    break 'primary true;
+                };
+                if next.substitution_kind == SubstitutionFunctionKind::Env {
+                    let device = context.stylist.device();
+                    let present = device
+                        .environment()
+                        .get(&resolved_name, device, url_data)
+                        .is_some();
+                    break 'primary !present;
+                }
+                if next.substitution_kind == SubstitutionFunctionKind::Inherit {
+                    // The lookup itself cannot create an edge to this element's properties.
+                    let value = inherited_custom_property_value(
+                        &resolved_name,
+                        context.stylist,
+                        context.computed_context,
+                    );
+                    if let Some(value) = value.and_then(|value| value.as_universal()) {
+                        *non_custom_references |= value.references.flags;
+                    }
+                    break 'primary value.is_none();
                 }
 
-                let resolved_name = match next.substitution_kind {
-                    SubstitutionFunctionKind::Var => {
-                        next.name.to_resolved_var_name(context.computed_context)
-                    },
-                    SubstitutionFunctionKind::Attr => next.name.as_static_name().cloned(),
-                    SubstitutionFunctionKind::Env => unreachable!("Handled above"),
-                };
-                let Some(resolved_name) = resolved_name else {
-                    if let Some(ref fallback) = next.fallback {
-                        refs_stack.push(&fallback.references);
-                    }
-                    continue;
-                };
-
                 let next_var = if next.substitution_kind == SubstitutionFunctionKind::Attr {
-                    // An type()-less attr() within attr(... type()) can still have nested
+                    // A type()-less attr() within attr(... type()) can still have nested
                     // references.
-                    let can_chain = next.is_attr_with_type() || matches!(var, VarType::Attr(..));
+                    let can_chain = attribute_data.is_typed() || matches!(var, VarType::Attr(..));
                     if !can_chain {
-                        continue;
+                        break 'primary !attribute_data
+                            .untyped_value_is_valid(&resolved_name, attribute_tracker);
                     }
                     if context.map().get_attr(&resolved_name).is_none() {
                         if let Ok(val) = get_attr_value_for_cycle_resolution(
                             &resolved_name,
-                            &next.attribute_data,
+                            &attribute_data,
                             url_data,
                             attribute_tracker,
                         ) {
@@ -2513,7 +3310,7 @@ fn substitute_all(
                     VarType::Custom(resolved_name.clone())
                 };
 
-                if visit_link(
+                in_cycle |= visit_link(
                     next_var,
                     index,
                     references_from_non_custom_properties,
@@ -2521,11 +3318,9 @@ fn substitute_all(
                     lowlink,
                     self_ref,
                     attribute_tracker,
-                ) {
-                    // Once this value is known to participate in a cycle it is invalid at
-                    // computed-value time. Later references cannot rescue it, and traversing
-                    // them can incorrectly pull fallback-only dependants into the same SCC.
-                    return true;
+                );
+                if in_cycle {
+                    break 'primary false;
                 }
 
                 // Now that the primary reference has been resolved, classify it to
@@ -2534,12 +3329,18 @@ fn substitute_all(
                 let resolved = match kind {
                     SubstitutionFunctionKind::Var => {
                         let registration = context
-                            .stylist
-                            .get_custom_property_registration(&resolved_name);
+                            .computed_context
+                            .custom_property_registration(context.stylist, &resolved_name);
                         context.map().get_var(registration, &resolved_name)
                     },
                     SubstitutionFunctionKind::Attr => context.map().get_attr(&resolved_name),
-                    SubstitutionFunctionKind::Env => unreachable!("Handled above"),
+                    SubstitutionFunctionKind::Env
+                    | SubstitutionFunctionKind::Inherit
+                    | SubstitutionFunctionKind::Ident
+                    | SubstitutionFunctionKind::If
+                    | SubstitutionFunctionKind::Function => {
+                        unreachable!("Handled above")
+                    },
                 };
                 // The primary is guaranteed-invalid if it's absent from the map, or still
                 // present but unresolved (i.e. part of a cycle currently being resolved).
@@ -2552,13 +3353,143 @@ fn substitute_all(
                         // Resolved and computed value, no other custom references left.
                         primary_valid = true;
                     }
-                }
-
-                if !primary_valid {
-                    if let Some(ref fallback) = next.fallback {
-                        refs_stack.push(&fallback.references);
+                    if primary_valid && kind == SubstitutionFunctionKind::Attr {
+                        // Existing attribute tokens can still fail their declared type.
+                        // Such a failure activates the fallback and its cycle edges.
+                        primary_valid = attribute_data
+                            .value_matches_type(&resolved.to_variable_value().css, url_data);
                     }
                 }
+
+                !primary_valid
+            };
+            if !in_cycle
+                && needs_fallback
+                && let Some(ref fallback) = next.fallback
+            {
+                *non_custom_references |= fallback.references.flags;
+                refs_stack.push(fallback.references.refs.iter());
+            }
+        }
+        in_cycle
+    }
+
+    fn visit_conditional_references<'a, 'b, 'c, 'd>(
+        function: &custom_properties::conditional::IfFunction,
+        var: &VarType,
+        index: usize,
+        non_custom_references: &NonCustomReferenceMap<Vec<Arc<UnparsedValue>>>,
+        context: &mut Context<'a, 'b, 'c, 'd>,
+        lowlink: &mut usize,
+        self_ref: &mut bool,
+        attribute_tracker: &mut AttributeTracker,
+        value_non_custom_refs: &mut ReferenceFlags,
+    ) -> bool {
+        for branch in function.branches.iter() {
+            let mut condition_refs = ReferenceFlags::empty();
+            if visit_value_references(
+                var,
+                &branch.condition.value.references,
+                &branch.condition.value.url_data,
+                index,
+                non_custom_references,
+                context,
+                lowlink,
+                self_ref,
+                attribute_tracker,
+                &mut condition_refs,
+                false,
+            ) {
+                return true;
+            }
+            let (condition, _) = function.resolve_condition(
+                branch,
+                context.map(),
+                context.stylist,
+                context.computed_context,
+                attribute_tracker,
+                &mut custom_properties::SubstitutionTraversal::default(),
+            );
+            let Some(condition) = condition else { continue };
+            let mut in_cycle = false;
+            let matches = condition.matches(&mut |test| {
+                let IfTest::Style(query) = test else {
+                    return function.evaluate_device_test(
+                        test,
+                        &branch.condition.value.url_data,
+                        context.computed_context,
+                    );
+                };
+                query.matches_features(&mut |feature| {
+                    let mut inputs = condition_refs;
+                    let resolved = feature.for_each_inline_property(|name| {
+                        in_cycle |= visit_link(
+                            VarType::Custom(name.clone()),
+                            index,
+                            non_custom_references,
+                            context,
+                            lowlink,
+                            self_ref,
+                            attribute_tracker,
+                        );
+                        let registration = context
+                            .computed_context
+                            .custom_property_registration(context.stylist, name);
+                        if let Some(value) = context
+                            .map()
+                            .get_var(registration, name)
+                            .and_then(|v| v.as_universal())
+                        {
+                            inputs |= value.references.flags;
+                        }
+                        !in_cycle
+                    });
+                    if !resolved {
+                        return KleeneValue::False;
+                    }
+                    if feature.computes_inline_values(context.computed_context, context.stylist) {
+                        inputs.for_each_non_custom(
+                            context.computed_context.is_root_element(),
+                            |r| {
+                                in_cycle |= visit_link(
+                                    VarType::NonCustom(r),
+                                    index,
+                                    non_custom_references,
+                                    context,
+                                    lowlink,
+                                    self_ref,
+                                    attribute_tracker,
+                                );
+                            },
+                        );
+                    }
+                    feature.matches_inline(
+                        context.computed_context,
+                        context.map(),
+                        context.stylist,
+                        attribute_tracker,
+                        &mut false,
+                    )
+                })
+            });
+            if in_cycle {
+                return true;
+            }
+            if matches == KleeneValue::True {
+                let result = &branch.result.value;
+                return visit_value_references(
+                    var,
+                    &result.references,
+                    &result.url_data,
+                    index,
+                    non_custom_references,
+                    context,
+                    lowlink,
+                    self_ref,
+                    attribute_tracker,
+                    value_non_custom_refs,
+                    false,
+                );
             }
         }
         false
@@ -2633,10 +3564,21 @@ fn substitute_all(
             VarType::Custom(ref name) | VarType::Attr(ref name) => {
                 let map = &context.computed_context.builder.substitution_functions;
                 let (registration, value, kind) = if matches!(var, VarType::Custom(..)) {
-                    let registration = context.stylist.get_custom_property_registration(name);
+                    let registration = context
+                        .computed_context
+                        .custom_property_registration(context.stylist, name);
+                    let value = map.get_var(registration, name)?;
+                    if context
+                        .computed_context
+                        .function_scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.awaits_caller_binding(name, value))
+                    {
+                        return None;
+                    }
                     (
                         registration,
-                        map.get_var(registration, name)?.as_universal()?,
+                        value.as_universal()?,
                         SubstitutionFunctionKind::Var,
                     )
                 } else {
@@ -2654,7 +3596,7 @@ fn substitute_all(
                 let has_dependency = value
                     .references
                     .flags
-                    .intersects(ReferenceFlags::ATTR | ReferenceFlags::VAR)
+                    .intersects(ReferenceFlags::CASCADE_DEPENDENCIES)
                     || !value_non_custom_refs.is_empty();
                 // Nothing to resolve.
                 if !has_dependency {
@@ -2668,7 +3610,7 @@ fn substitute_all(
                         // turned out not to. Note that if this was already computed we would've
                         // bailed out in the as_universal() check.
                         let value = value.clone();
-                        substitute_references_if_needed_and_apply(
+                        let revert = substitute_references_if_needed_and_apply(
                             name,
                             kind,
                             &value,
@@ -2676,6 +3618,7 @@ fn substitute_all(
                             context.computed_context,
                             attribute_tracker,
                         );
+                        debug_assert!(revert.is_none());
                     }
                     return None;
                 }
@@ -2706,6 +3649,7 @@ fn substitute_all(
                 *entry = Some(context.count);
                 None
             },
+            VarType::Value(index) => Some(Arc::new(context.attr_values[index].clone())),
         };
 
         // Add new entry to the information table.
@@ -2720,41 +3664,125 @@ fn substitute_all(
 
         let mut self_ref = false;
         let mut lowlink = index;
-        if let Some(v) = value.as_ref() {
+        if let Some(mut value) = value {
             debug_assert!(
-                matches!(var, VarType::Custom(_) | VarType::Attr(_)),
+                matches!(
+                    var,
+                    VarType::Custom(_) | VarType::Attr(_) | VarType::Value(_)
+                ),
                 "Non-custom property has references?"
             );
 
-            // Visit the references in this value...
-            let value_is_in_cycle = visit_value_references(
-                &var,
-                &v.references,
-                &v.url_data,
-                index,
-                references_from_non_custom_properties,
-                context,
-                &mut lowlink,
-                &mut self_ref,
-                attribute_tracker,
-                &mut value_non_custom_refs,
-            );
+            loop {
+                let value_is_in_cycle = visit_value_references(
+                    &var,
+                    &value.references,
+                    &value.url_data,
+                    index,
+                    references_from_non_custom_properties,
+                    context,
+                    &mut lowlink,
+                    &mut self_ref,
+                    attribute_tracker,
+                    &mut value_non_custom_refs,
+                    /* in_cycle */ false,
+                );
 
-            // ... Then the non-custom properties this value depends on (font-size, line-height,
-            // color-scheme), as computed by `find_non_custom_references` above.
-            let is_root = context.computed_context.is_root_element();
-            if !value_is_in_cycle && registered && !value_non_custom_refs.is_empty() {
-                value_non_custom_refs.for_each_non_custom(is_root, |r| {
-                    let _ = visit_link(
-                        VarType::NonCustom(r),
+                // A registered value can also depend on font-size, line-height, or color-scheme.
+                let is_root = context.computed_context.is_root_element();
+                if !value_is_in_cycle && registered && !value_non_custom_refs.is_empty() {
+                    value_non_custom_refs.for_each_non_custom(is_root, |r| {
+                        let _ = visit_link(
+                            VarType::NonCustom(r),
+                            index,
+                            references_from_non_custom_properties,
+                            context,
+                            &mut lowlink,
+                            &mut self_ref,
+                            attribute_tracker,
+                        );
+                    });
+                }
+
+                if self_ref || lowlink != index || context.stack.last() != Some(&index) {
+                    break;
+                }
+                let (name, kind) = match &var {
+                    VarType::Custom(name) => (name, SubstitutionFunctionKind::Var),
+                    VarType::Attr(name) => (name, SubstitutionFunctionKind::Attr),
+                    _ => break,
+                };
+                let previous_scope = context.computed_context.scope;
+                if kind == SubstitutionFunctionKind::Var
+                    && value.references.flags.contains(ReferenceFlags::FUNCTION)
+                    && let Some(candidate) = context.cascade.custom_property_candidates.get(name)
+                {
+                    context.computed_context.scope = candidate.priority.cascade_level();
+                }
+                let track_caller_bindings = kind == SubstitutionFunctionKind::Var
+                    && value.references.flags.contains(ReferenceFlags::FUNCTION)
+                    && context.computed_context.function_scope.is_none();
+                let revert_kind = loop {
+                    if track_caller_bindings {
+                        context.computed_context.pending_function_binding =
+                            Some(computed::FunctionDependencyProbe {
+                                property: name.clone(),
+                                pending: RefCell::new(None),
+                            });
+                    }
+                    let revert = substitute_references_if_needed_and_apply(
+                        name,
+                        kind,
+                        &value,
+                        context.stylist,
+                        context.computed_context,
+                        attribute_tracker,
+                    );
+                    let pending = context
+                        .computed_context
+                        .pending_function_binding
+                        .take()
+                        .and_then(|probe| probe.pending.into_inner());
+                    let Some(pending) = pending else {
+                        break revert;
+                    };
+                    context.computed_context.scope = previous_scope;
+                    if visit_link(
+                        VarType::Custom(pending),
                         index,
                         references_from_non_custom_properties,
                         context,
                         &mut lowlink,
                         &mut self_ref,
                         attribute_tracker,
-                    );
-                });
+                    ) {
+                        break None;
+                    }
+                    if let Some(candidate) = context.cascade.custom_property_candidates.get(name) {
+                        context.computed_context.scope = candidate.priority.cascade_level();
+                    }
+                };
+                context.computed_context.scope = previous_scope;
+                let Some(revert_kind) = revert_kind else {
+                    break;
+                };
+                // Keep this node active while resolving the exposed declaration. Its references
+                // can still introduce a cycle with this property or one of its dependents.
+                let Some(replacement) = context.cascade.revert_custom_property(
+                    context.computed_context,
+                    name,
+                    revert_kind,
+                ) else {
+                    break;
+                };
+                value = replacement;
+                value_non_custom_refs = find_non_custom_references(
+                    context
+                        .computed_context
+                        .custom_property_registration(context.stylist, name),
+                    value.references.flags,
+                    is_root,
+                );
             }
         } else if let VarType::NonCustom(non_custom) = var {
             // line-height's resolution depends on font-size's, so its node has a graph edge to the
@@ -2798,6 +3826,7 @@ fn substitute_all(
                         &mut self_ref,
                         attribute_tracker,
                         &mut Default::default(),
+                        /* in_cycle */ false,
                     ) {
                         break;
                     }
@@ -2846,30 +3875,8 @@ fn substitute_all(
             return None;
         }
 
-        // Not in a loop, apply the value.
-        match var {
-            VarType::Custom(ref name) | VarType::Attr(ref name) => {
-                if let Some(ref v) = value {
-                    let kind = if matches!(var, VarType::Custom(..)) {
-                        SubstitutionFunctionKind::Var
-                    } else {
-                        SubstitutionFunctionKind::Attr
-                    };
-                    // We know we're not in a loop now, perform substitution.
-                    // TODO(emilio): Merge with the cycle detection loop instead?
-                    substitute_references_if_needed_and_apply(
-                        name,
-                        kind,
-                        v,
-                        context.stylist,
-                        context.computed_context,
-                        attribute_tracker,
-                    );
-                }
-            },
-            VarType::NonCustom(non_custom) => {
-                context.apply_prioritary_property(non_custom.to_prioritary_id(), attribute_tracker);
-            },
+        if let VarType::NonCustom(non_custom) = var {
+            context.apply_prioritary_property(non_custom.to_prioritary_id(), attribute_tracker);
         }
         // All resolved, so return the signal value.
         None
@@ -2886,6 +3893,7 @@ fn substitute_all(
         cascade: &mut *cascade,
         decls,
         cache: &mut *shorthand_cache,
+        attr_values: &seen.attr_values,
     };
     let mut first = true;
     let mut run_one = |var: VarType| {
@@ -2913,5 +3921,8 @@ fn substitute_all(
     // properties.
     for attr in &seen.attr {
         run_one(VarType::Attr((*attr).clone()));
+    }
+    for index in 0..seen.attr_values.len() {
+        run_one(VarType::Value(index));
     }
 }

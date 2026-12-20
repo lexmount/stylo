@@ -7,7 +7,10 @@
 use crate::derives::*;
 use crate::media_queries::MediaType;
 use crate::queries::feature::{AllowsRanges, Evaluator, FeatureFlags, QueryFeatureDescription};
-use crate::queries::values::{Orientation, PrefersColorScheme};
+use crate::queries::values::{
+    InvertedColors, Orientation, OverflowBlock, OverflowInline, PrefersColorScheme,
+    eval_overflow_block, eval_overflow_inline,
+};
 use crate::values::computed::{CSSPixelLength, Context, Ratio, Resolution};
 use crate::values::specified::color::ForcedColors;
 use std::fmt::Debug;
@@ -71,9 +74,11 @@ pub enum DisplayMode {
     MinimalUi,
     Standalone,
     Fullscreen,
+    PictureInPicture,
+    Application,
 }
 
-/// https://w3c.github.io/manifest/#the-display-mode-media-feature
+/// https://drafts.csswg.org/mediaqueries-5/#display-mode
 fn eval_display_mode(_: &Context, query_value: Option<DisplayMode>) -> bool {
     query_value.is_none_or(|value| value == DisplayMode::Browser)
 }
@@ -81,6 +86,14 @@ fn eval_display_mode(_: &Context, query_value: Option<DisplayMode>) -> bool {
 /// https://drafts.csswg.org/mediaqueries-4/#grid
 fn eval_grid(_: &Context) -> bool {
     false
+}
+
+/// https://drafts.csswg.org/mediaqueries-5/#inverted
+fn eval_inverted_colors(context: &Context, value: Option<InvertedColors>) -> bool {
+    InvertedColors::eval(
+        context.device().media_feature_preferences().inverted_colors,
+        value,
+    )
 }
 
 /// https://drafts.csswg.org/mediaqueries-4/#color
@@ -374,7 +387,7 @@ fn eval_aspect_ratio(context: &Context) -> Ratio {
 }
 
 /// A list with all the media features that Servo supports.
-pub static MEDIA_FEATURES: [QueryFeatureDescription; 31] = [
+pub static MEDIA_FEATURES: [QueryFeatureDescription; 34] = [
     feature!(
         atom!("width"),
         AllowsRanges::Yes,
@@ -535,6 +548,12 @@ pub static MEDIA_FEATURES: [QueryFeatureDescription; 31] = [
         FeatureFlags::empty(),
     ),
     feature!(
+        atom!("inverted-colors"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_inverted_colors, InvertedColors),
+        FeatureFlags::empty(),
+    ),
+    feature!(
         atom!("prefers-color-scheme"),
         AllowsRanges::No,
         keyword_evaluator!(eval_prefers_color_scheme, PrefersColorScheme),
@@ -550,6 +569,18 @@ pub static MEDIA_FEATURES: [QueryFeatureDescription; 31] = [
         atom!("video-dynamic-range"),
         AllowsRanges::No,
         keyword_evaluator!(eval_video_dynamic_range, DynamicRange),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("overflow-block"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_overflow_block, OverflowBlock),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("overflow-inline"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_overflow_inline, OverflowInline),
         FeatureFlags::empty(),
     ),
     feature!(

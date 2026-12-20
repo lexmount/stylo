@@ -615,19 +615,9 @@ pub trait CalcNodeLeaf: Clone + Sized + PartialEq + ToCss + ToTyped + fmt::Debug
 
     /// Create a new leaf containing the sign() result of the given leaf.
     fn sign_from(leaf: &impl CalcNodeLeaf) -> Result<Self, ()> {
-        // Percentages with a non-<percent> hint are relative to some basis value, and since the basis value is
-        // unknown at this stage, the actual sign of the percentage value is also unknown.
-        if leaf
-            .as_percentage()
-            .is_some_and(|(_, hint)| hint != Optional::Some(NumericBaseType::Percent))
-        {
-            return Err(());
-        }
-
-        let Some(value) = leaf.unitless_value() else {
-            return Err(());
-        };
-
+        // A relative unit can resolve against zero, so its coefficient alone
+        // does not determine the sign of the resolved value.
+        let value = leaf.canonical_value().ok_or(())?;
         Ok(Self::new_number(crate::values::calc_sign(value)))
     }
 
@@ -2470,6 +2460,30 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
     where
         W: Write,
     {
+        // Unresolved trigonometric and exponential operations serialize as
+        // calculations at the root. Their operands already use calculation
+        // syntax, so nested functions need no additional wrapper.
+        if matches!(level, ArgumentLevel::CalculationRoot)
+            && matches!(
+                self,
+                Self::Sin(_)
+                    | Self::Cos(_)
+                    | Self::Tan(_)
+                    | Self::Asin(_)
+                    | Self::Acos(_)
+                    | Self::Atan(_)
+                    | Self::Atan2(..)
+                    | Self::Pow(..)
+                    | Self::Sqrt(_)
+                    | Self::Log(..)
+                    | Self::Exp(_)
+            )
+        {
+            dest.write_str("calc(")?;
+            self.to_css_impl(dest, ArgumentLevel::ArgumentRoot)?;
+            return dest.write_char(')');
+        }
+
         let write_closing_paren = match self {
             Self::MinMax(_, op) => {
                 dest.write_str(match op {

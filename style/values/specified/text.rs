@@ -7,6 +7,7 @@
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::properties::longhands::writing_mode::computed_value::T as SpecifiedWritingMode;
+use crate::typed_om::{KeywordValue, ToTyped, TypedValue, TypedValueList};
 use crate::values::computed;
 use crate::values::computed::text::TextEmphasisStyle as ComputedTextEmphasisStyle;
 use crate::values::computed::{Context, ToComputedValue};
@@ -27,6 +28,7 @@ use style_traits::values::specified::AllowedNumericType;
 use style_traits::values::SequenceWriter;
 use style_traits::{CssWriter, ParseError, StyleParseErrorKind, ToCss};
 use style_traits::{KeywordsCollectFn, SpecifiedValueInfo};
+use thin_vec::ThinVec;
 
 /// A specified type for the `initial-letter` property.
 pub type InitialLetter = GenericInitialLetter<Number, Integer>;
@@ -126,15 +128,14 @@ pub enum HyphenateCharacter {
 }
 
 /// A value for the `text-size-adjust` property.
-#[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToShmem, ToTyped)]
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToShmem)]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
 pub enum TextSizeAdjust {
     /// `auto`
     Auto,
     /// `none`
     None,
-    /// A non-negative percentage that can be resolved at parse time.
+    /// A non-negative percentage, which may depend on element context.
     Percentage(NonNegativePercentage),
     /// A validated percentage calculation that needs element context.
     Dynamic(crate::OwnedStr),
@@ -144,6 +145,26 @@ impl TextSizeAdjust {
     /// Returns the initial value.
     pub fn auto() -> Self {
         Self::Auto
+    }
+}
+
+impl ToTyped for TextSizeAdjust {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        let keyword = match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::Percentage(value) => return value.to_typed(dest),
+            Self::Dynamic(_) => return Err(()),
+        };
+        dest.push(TypedValue::Keyword(KeywordValue(keyword.into())));
+        Ok(())
+    }
+
+    fn to_computed_typed_value_list(&self) -> Option<TypedValueList> {
+        match self {
+            Self::Percentage(value) => value.compute()?.to_typed_value_list(),
+            _ => self.to_typed_value_list(),
+        }
     }
 }
 
@@ -202,8 +223,14 @@ impl ToCss for TextSizeAdjust {
 impl ToComputedValue for TextSizeAdjust {
     type ComputedValue = Self;
 
-    fn to_computed_value(&self, _: &Context) -> Self::ComputedValue {
-        self.clone()
+    fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
+        match self {
+            Self::Percentage(value) => {
+                let computed = value.to_computed_value(context);
+                Self::Percentage(NonNegativePercentage::from_computed_value(&computed))
+            },
+            _ => self.clone(),
+        }
     }
 
     fn from_computed_value(computed: &Self::ComputedValue) -> Self {
@@ -1090,8 +1117,8 @@ impl Parse for TextIndent {
                 }
             }
 
-            // Servo doesn't support the keywords, so just break and let the caller deal with it.
-            if cfg!(feature = "servo") {
+            // Moli consumes both flags, but standalone Servo only supports the length.
+            if cfg!(all(feature = "servo", not(feature = "moli"))) {
                 break;
             }
 

@@ -92,6 +92,7 @@ inline-size
 input
 inputsourceschange
 invalid
+inverted-colors
 keydown
 keypress
 kind
@@ -122,6 +123,8 @@ onchange
 open
 orientation
 outside
+overflow-block
+overflow-inline
 pagehide
 pageshow
 password

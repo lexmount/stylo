@@ -22,7 +22,8 @@ use crate::stylesheets::document_rule::DocumentCondition;
 use crate::stylesheets::font_feature_values_rule::{
     FontFeatureValuesBlockType, parse_family_name_list,
 };
-use crate::stylesheets::import_rule::{ImportLayer, ImportRule, ImportSupportsCondition};
+use crate::stylesheets::function_rule::{FunctionRule, FunctionSignature};
+use crate::stylesheets::import_rule::ImportModifiers;
 use crate::stylesheets::keyframes_rule::parse_keyframe_list;
 use crate::stylesheets::layer_rule::{LayerBlockRule, LayerName, LayerStatementRule};
 use crate::stylesheets::scope_rule::{ScopeBounds, ScopeRule};
@@ -65,9 +66,14 @@ impl<'a> InsertRuleContext<'a> {
     /// Returns the max rule state allowable for insertion at a given index in
     /// the rule list.
     pub fn max_rule_state_at_index(&self, index: usize) -> State {
-        let rule = match self.rule_list.get(index) {
-            Some(rule) => rule,
-            None => return State::Body,
+        let Some((index, rule)) = self
+            .rule_list
+            .iter()
+            .enumerate()
+            .skip(index)
+            .find(|(_, rule)| !matches!(rule, CssRule::SupportsCondition(..)))
+        else {
+            return State::Body;
         };
         match rule {
             CssRule::Import(..) => State::Imports,
@@ -76,9 +82,12 @@ impl<'a> InsertRuleContext<'a> {
                 // If there are @import / @namespace after this layer, then
                 // we're in the early-layers phase, otherwise we're in the body
                 // and everything is fair game.
-                let next_non_layer_statement_rule = self.rule_list[index + 1..]
-                    .iter()
-                    .find(|r| !matches!(*r, CssRule::LayerStatement(..)));
+                let next_non_layer_statement_rule = self.rule_list[index + 1..].iter().find(|r| {
+                    !matches!(
+                        *r,
+                        CssRule::LayerStatement(..) | CssRule::SupportsCondition(..)
+                    )
+                });
                 if let Some(non_layer) = next_non_layer_statement_rule {
                     if matches!(*non_layer, CssRule::Import(..) | CssRule::Namespace(..)) {
                         return State::EarlyLayers;
@@ -121,6 +130,9 @@ pub struct TopLevelRuleParser<'a, 'i> {
     ///
     /// TODO(emilio): This isn't populated properly for `insertRule()` but...
     pub error_reporting_state: Vec<SelectorList<SelectorImpl>>,
+    /// Errors recovered while parsing nested blocks, including those for
+    /// which the stylesheet has no diagnostic reporter.
+    pub(crate) invalid_rule_count: usize,
     /// The rules we've parsed so far.
     pub rules: Vec<CssRule>,
 }
@@ -215,7 +227,7 @@ impl<'a, 'i> TopLevelRuleParser<'a, 'i> {
         if new_state == State::Namespaces
             && ctx.rule_list[ctx.index..]
                 .iter()
-                .any(|r| !matches!(*r, CssRule::Namespace(..)))
+                .any(|r| !matches!(*r, CssRule::Namespace(..) | CssRule::SupportsCondition(..)))
         {
             self.dom_error = Some(RulesMutateError::InvalidState);
             return false;
@@ -285,6 +297,7 @@ pub(crate) fn parse_nested_rule_block(
         first_declaration_block: Default::default(),
         wants_first_declaration_block: false,
         error_reporting_state: Default::default(),
+        invalid_rule_count: 0,
         rules: Default::default(),
     };
     parser
@@ -312,9 +325,11 @@ pub enum AtRuleType {
     CustomMedia,
     Container,
     Supports,
+    SupportsCondition,
     Keyframes(Option<VendorPrefix>),
     Page,
     Property,
+    Function,
     Document,
     Import,
     Namespace,
@@ -338,11 +353,13 @@ impl AtRuleType {
             "custom-media" if crate::pref!("layout.css.custom-media.enabled") => Self::CustomMedia,
             "container" if static_prefs::pref!("layout.container-queries.enabled") => Self::Container,
             "supports" => Self::Supports,
+            "supports-condition" => Self::SupportsCondition,
             "keyframes" => Self::Keyframes(None),
             "-webkit-keyframes" => Self::Keyframes(Some(VendorPrefix::WebKit)),
             "-moz-keyframes" if cfg!(feature = "gecko") => Self::Keyframes(Some(VendorPrefix::Moz)),
             "page" => Self::Page,
             "property" if crate::pref!("layout.css.properties-and-values.enabled") => Self::Property,
+            "function" if cfg!(feature = "moli") => Self::Function,
             "-moz-document" if cfg!(feature = "gecko") => Self::Document,
             "import" => Self::Import,
             "namespace" => Self::Namespace,
@@ -394,21 +411,20 @@ pub enum AtRulePrelude {
     Container(ArcSlice<ContainerCondition>),
     /// An @supports rule, with its conditional
     Supports(SupportsCondition),
+    /// A named feature test.
+    SupportsCondition(DashedIdent),
     /// A @keyframes rule, with its animation name and vendor prefix if exists.
     Keyframes(KeyframesName, Option<VendorPrefix>),
     /// A @page rule prelude, with its page name if it exists.
     Page(PageSelectors),
     /// A @property rule prelude.
     Property(PropertyRuleName),
+    /// An @function rule prelude, with its typed signature.
+    Function(FunctionSignature),
     /// A @document rule, with its conditional.
     Document(DocumentCondition),
     /// A @import rule prelude.
-    Import(
-        CssUrl,
-        Arc<Locked<MediaList>>,
-        Option<ImportSupportsCondition>,
-        ImportLayer,
-    ),
+    Import(CssUrl, Arc<Locked<MediaList>>, ImportModifiers),
     /// A @margin rule prelude.
     Margin(MarginRuleType),
     /// A @namespace rule prelude.
@@ -481,13 +497,18 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
                 let url =
                     CssUrl::new_from_untainted_string(url_string, &self.context, CorsMode::None);
 
-                let (layer, supports) =
-                    ImportRule::parse_layer_and_supports(input, &mut self.context)?;
+                // Only earlier definitions are available when deciding
+                // whether to fetch an import, including during insertRule().
+                let prior = self
+                    .insert_rule_context
+                    .as_ref()
+                    .map_or(self.rules.as_slice(), |ctx| &ctx.rule_list[..ctx.index]);
+                let modifiers = ImportModifiers::parse(input, &mut self.context, prior)?;
 
                 let media = MediaList::parse(&mut self.context, input);
                 let media = Arc::new(self.shared_lock.wrap(media));
 
-                return Ok(AtRulePrelude::Import(url, media, supports, layer));
+                return Ok(AtRulePrelude::Import(url, media, modifiers));
             },
             AtRuleType::Namespace => {
                 if !self.check_state(State::Namespaces) {
@@ -543,11 +564,16 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
         start: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<Self::AtRule, ParseError> {
-        if !self.check_state(State::Body) {
+        // Definitions may precede imports and namespaces. They do not
+        // change which kinds of rule may come next.
+        let definition = matches!(prelude, AtRulePrelude::SupportsCondition(..));
+        if !definition && !self.check_state(State::Body) {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
         AtRuleParser::parse_block(self.nested(), prelude, start, input)?;
-        self.state = State::Body;
+        if !definition {
+            self.state = State::Body;
+        }
         Ok(start.position())
     }
 
@@ -558,7 +584,7 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
         start: &ParserState,
     ) -> Result<Self::AtRule, ()> {
         match prelude {
-            AtRulePrelude::Import(url, media, supports, layer) => {
+            AtRulePrelude::Import(url, media, modifiers) => {
                 let loader = self
                     .loader
                     .expect("Expected a stylesheet loader for @import");
@@ -568,8 +594,7 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
                     start.source_location(),
                     self.shared_lock,
                     media,
-                    supports,
-                    layer,
+                    modifiers,
                 );
 
                 self.state = State::Imports;
@@ -655,6 +680,10 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
                 let arc = Arc::new(self.shared_lock.wrap(media_queries));
                 AtRulePrelude::Media(arc)
             },
+            AtRuleType::SupportsCondition => {
+                let name = DashedIdent::parse(&self.context, input)?;
+                AtRulePrelude::SupportsCondition(name)
+            },
             AtRuleType::Supports => {
                 let cond = SupportsCondition::parse(input)?;
                 AtRulePrelude::Supports(cond)
@@ -703,6 +732,9 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
                 let name = parse_custom_property_name(&name)
                     .map_err(|_| ParseError::custom(StyleParseErrorKind::UnexpectedIdent))?;
                 AtRulePrelude::Property(PropertyRuleName(Atom::from(name)))
+            },
+            AtRuleType::Function => {
+                AtRulePrelude::Function(FunctionSignature::parse(&self.context, input)?)
             },
             AtRuleType::Document => {
                 let cond = DocumentCondition::parse(&self.context, input)?;
@@ -775,6 +807,8 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
             | AtRulePrelude::Keyframes(..)
             | AtRulePrelude::Page(..)
             | AtRulePrelude::Property(..)
+            | AtRulePrelude::Function(..)
+            | AtRulePrelude::SupportsCondition(..)
             | AtRulePrelude::Import(..)
             | AtRulePrelude::PositionTry(..)
             | AtRulePrelude::ViewTransition => !self.in_style_or_page_rule(),
@@ -822,6 +856,7 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
                 match result {
                     Ok(()) => {},
                     Err((error, slice, location)) => {
+                        iter.parser.invalid_rule_count += 1;
                         if parse_declarations {
                             let top = &mut **iter.parser;
                             top.declaration_parser_state.did_error(
@@ -1004,13 +1039,25 @@ impl<'a, 'i> AtRuleParser<'i> for NestedRuleParser<'a, 'i> {
                 rules: self.parse_nested_rules(input, CssRuleType::Media),
                 source_location,
             })),
+            AtRulePrelude::SupportsCondition(name) => {
+                let errors = self.invalid_rule_count;
+                // Parse as a style block to preserve declarations between
+                // nested rules as CSSNestedDeclarations in source order.
+                let rules = self.parse_nested_rules(input, CssRuleType::Style);
+                CssRule::SupportsCondition(Arc::new(super::SupportsConditionRule {
+                    name,
+                    rules,
+                    supported: self.invalid_rule_count == errors,
+                    source_location,
+                }))
+            },
             AtRulePrelude::Supports(condition) => {
-                let enabled =
-                    self.nest_for_rule(CssRuleType::Style, |p| condition.eval(&p.context));
+                let result =
+                    self.nest_for_rule(CssRuleType::Style, |p| condition.resolve(&p.context));
                 CssRule::Supports(Arc::new(SupportsRule {
                     condition,
                     rules: self.parse_nested_rules(input, CssRuleType::Supports),
-                    enabled,
+                    result,
                     source_location,
                 }))
             },
@@ -1051,6 +1098,17 @@ impl<'a, 'i> AtRuleParser<'i> for NestedRuleParser<'a, 'i> {
                 let rule_data = parse_property_block(&p.context, input, name, source_location)?;
                 Ok::<CssRule, ParseError>(CssRule::Property(Arc::new(rule_data)))
             })?,
+            AtRulePrelude::Function(signature) => {
+                let lock = self.shared_lock;
+                let rules = self.nest_for_rule(CssRuleType::Function, |p| {
+                    FunctionRule::parse_body(&mut p.context, lock, &signature.return_type, input)
+                });
+                CssRule::Function(Arc::new(FunctionRule {
+                    signature,
+                    rules,
+                    source_location,
+                }))
+            },
             AtRulePrelude::Document(condition) => {
                 if !cfg!(feature = "gecko") {
                     unreachable!()

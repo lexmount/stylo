@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use cssparser::Parser;
+use servo_arc::Arc;
 use style_traits::{CssString, ParsingMode};
 
 use crate::{
@@ -72,6 +73,26 @@ impl CssDeclarationBlock {
 
     pub fn css_text(&self) -> String {
         declaration_block_css_text(&self.block)
+    }
+
+    /// Serialize declaration input without dropping the prefixed grammar needed
+    /// by extended mask-composite operators and deferred substitution.
+    pub fn style_resolution_text(&self) -> String {
+        declaration_block_style_resolution_text(&self.block)
+    }
+
+    /// Apply the native declaration's grammar to a renderer projection while
+    /// preserving every value token and custom-property byte.
+    pub fn project_style_resolution_names(&self, text: String) -> String {
+        if self
+            .block
+            .declaration_importance_iter()
+            .any(|(declaration, _)| declaration.uses_legacy_mask_composite_syntax())
+        {
+            project_mask_composite_alias(text)
+        } else {
+            text
+        }
     }
 
     pub fn item(&self, index: usize) -> Option<String> {
@@ -147,6 +168,26 @@ impl CssDeclarationBlock {
         self.block
     }
 
+    /// Restore native pending substitutions after reparsing CSSOM text in its
+    /// owning cascade context. A partially overwritten shorthand's surviving
+    /// longhands serialize as empty values and cannot be recovered from text.
+    pub fn restore_pending_substitutions(
+        &self,
+        block: &mut PropertyDeclarationBlock,
+        url_data: &UrlExtraData,
+    ) {
+        for (declaration, importance) in self.block.declaration_importance_iter() {
+            let PropertyDeclaration::WithVariables(variable) = declaration else {
+                continue;
+            };
+            let mut variable = variable.clone();
+            variable.value = Arc::new(variable.value.with_url_data(url_data));
+            // A compatibility `all` declaration can still win by importance
+            // in the text-parsed cascade even though CSSOM stores it separately.
+            block.push(PropertyDeclaration::WithVariables(variable), importance);
+        }
+    }
+
     fn remove_property_by_id(&mut self, property: &PropertyId) -> CssRemoveResult {
         let Some(first_declaration) = self.block.first_declaration_to_remove(property) else {
             return CssRemoveResult::default();
@@ -158,6 +199,47 @@ impl CssDeclarationBlock {
             old_value: Some(old_value),
         }
     }
+}
+
+pub(crate) fn declaration_block_style_resolution_text(block: &PropertyDeclarationBlock) -> String {
+    let mut output = CssString::new();
+    block.to_css(&mut output).ok();
+    if block
+        .declaration_importance_iter()
+        .any(|(declaration, _)| declaration.uses_legacy_mask_composite_syntax())
+    {
+        project_mask_composite_alias(output)
+    } else {
+        output
+    }
+}
+
+fn project_mask_composite_alias(mut text: String) -> String {
+    let mut input = Parser::new(&text);
+    let mut declaration_start = true;
+    let mut names = Vec::new();
+    loop {
+        let start = input.position().byte_index();
+        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else {
+            break;
+        };
+        match token {
+            cssparser::Token::WhiteSpace(_) | cssparser::Token::Comment(_) => {},
+            cssparser::Token::Semicolon => declaration_start = true,
+            cssparser::Token::Ident(name) if declaration_start => {
+                if name == "mask-composite" {
+                    names.push(start..input.position().byte_index());
+                }
+                declaration_start = false;
+            },
+            _ => declaration_start = false,
+        }
+    }
+    drop(input);
+    for range in names.into_iter().rev() {
+        text.replace_range(range, "-webkit-mask-composite");
+    }
+    text
 }
 
 impl CssMutationProjection {
@@ -581,6 +663,72 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "moli")]
+    #[test]
+    fn text_indent_requires_a_length_or_percentage_and_unique_flags() {
+        let mut block = parse_declaration_block("text-indent: each-line -15% HANGING");
+        let expected = Some("-15% hanging each-line");
+        assert_eq!(block.property_value("text-indent").as_deref(), expected);
+
+        for invalid in [
+            "hanging each-line",
+            "hanging 1em hanging",
+            "2px each-line each-line",
+            "1em hanging 2em",
+        ] {
+            assert_eq!(
+                block.set_property("text-indent", invalid, false),
+                CssSetResult::ParseError,
+                "{invalid}"
+            );
+            assert_eq!(block.property_value("text-indent").as_deref(), expected);
+        }
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn break_longhands_keep_modern_values_out_of_legacy_shorthands() {
+        let mut block = parse_declaration_block(
+            "break-before: recto; break-after: column; break-inside: avoid-region",
+        );
+        for (suffix, value) in [
+            ("before", "recto"),
+            ("after", "column"),
+            ("inside", "avoid-region"),
+        ] {
+            let property = format!("break-{suffix}");
+            let legacy = format!("page-{property}");
+            assert_eq!(block.property_value(&property).as_deref(), Some(value));
+            assert_eq!(block.property_value(&legacy).as_deref(), Some(""));
+            assert_eq!(
+                block.set_property(&legacy, value, false),
+                CssSetResult::ParseError
+            );
+        }
+        assert_eq!(
+            block.set_property("break-inside", "region", false),
+            CssSetResult::ParseError
+        );
+        block.set_property("page-break-after", "always", false);
+        assert_eq!(block.property_value("break-after").as_deref(), Some("page"));
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn filter_lists_preserve_url_references_and_reject_invalid_items() {
+        let mut block =
+            parse_declaration_block("filter: url(#first) blur(4px) url(filters.svg#last)");
+        let expected = r##"url("#first") blur(4px) url("filters.svg#last")"##;
+        assert_eq!(block.property_value("filter").as_deref(), Some(expected));
+        for invalid in ["url(bad url)", "url(#first) none", "blur(4px), url(#last)"] {
+            assert_eq!(
+                block.set_property("filter", invalid, false),
+                CssSetResult::ParseError
+            );
+            assert_eq!(block.property_value("filter").as_deref(), Some(expected));
+        }
+    }
+
     #[test]
     fn declared_values_preserve_cssom_spelling() {
         let block = parse_declaration_block(
@@ -590,7 +738,7 @@ mod tests {
         for (property, value) in [
             (
                 "transition-timing-function",
-                "step-start, steps(1, start), step-end, steps(3)",
+                "steps(1, start), steps(1, start), steps(1), steps(3)",
             ),
             ("overflow", "overlay"),
             ("overflow-x", "overlay"),
@@ -625,6 +773,30 @@ mod tests {
             block.set_property("text-decoration-line", "underline spelling-error", false),
             CssSetResult::ParseError
         );
+    }
+
+    #[test]
+    fn grid_auto_flow_serializes_repeated_template_tracks() {
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        for value in [
+            "repeat(3, 80px) / auto-flow",
+            "repeat(auto-fit, 40px) / auto-flow dense 2em",
+            "auto-flow dense / repeat(2, 1fr)",
+            "auto-flow 10px / repeat(auto-fill, 2em)",
+        ] {
+            let block = parse_declaration_block(&format!("grid: {value}"));
+            assert_eq!(block.property_value("grid").as_deref(), Some(value));
+            assert_eq!(block.css_text(), format!("grid: {value};"));
+        }
+
+        for css in [
+            "grid: repeat(2, 1fr) / auto-flow; grid-template-columns: 2em",
+            "grid: auto-flow dense / repeat(2, 1fr); grid-auto-columns: 2em",
+            "grid: repeat(2, 1fr) / auto-flow; grid-template-areas: \"a\" \"b\"",
+        ] {
+            let block = parse_declaration_block(css);
+            assert_eq!(block.property_value("grid").as_deref(), Some(""), "{css}");
+        }
     }
 
     #[cfg(feature = "moli")]
@@ -773,15 +945,20 @@ mod tests {
             );
             assert!(block.property_priority(longhand));
         }
-        assert_eq!(
-            block.property_value("font-variant").as_deref(),
-            Some("normal")
-        );
+        assert_eq!(block.property_value("font-variant").as_deref(), Some(""));
         assert_ne!(
             block.set_property("color", "blue", false),
             CssSetResult::ParseError
         );
         assert!(block.css_text().contains("font: small-caption !important;"));
+        assert_ne!(
+            block.set_property("font-variant-numeric", "tabular-nums", true),
+            CssSetResult::ParseError
+        );
+        assert_eq!(
+            block.property_value("font-variant").as_deref(),
+            Some("tabular-nums")
+        );
         assert_ne!(
             block.set_property("font-family", "serif", false),
             CssSetResult::ParseError
@@ -957,6 +1134,67 @@ mod tests {
         });
     }
 
+    #[test]
+    fn pending_substitutions_keep_their_native_grammar_and_adopt_the_cascade_base() {
+        use crate::properties::{Importance, PropertyDeclaration};
+        use crate::stylesheets::UrlExtraData;
+
+        static_prefs::set_pref!("layout.unimplemented", true);
+
+        let mut source = parse_declaration_block(
+            "background: var(--paint) !important; -webkit-mask-composite: var(--operator);",
+        );
+        source.set_property("background-color", "blue", false);
+        let original = source.clone();
+        let mut reparsed = parse_declaration_block(&source.style_resolution_text()).into_inner();
+        let base =
+            UrlExtraData::from(url::Url::parse("https://example.org/styles/main.css").unwrap());
+        source.restore_pending_substitutions(&mut reparsed, &base);
+        let restored = CssDeclarationBlock::new(reparsed);
+        assert_eq!(
+            restored.property_value("background-color").as_deref(),
+            Some("blue")
+        );
+        assert!(!restored.property_priority("background-color"));
+        assert!(restored.property_priority("background-image"));
+        assert_eq!(
+            restored.property_value("background-image").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            source, original,
+            "cascade projection must not mutate CSSOM ownership"
+        );
+        let mut pending_count = 0;
+        for (declaration, importance) in restored.block.declaration_importance_iter() {
+            let PropertyDeclaration::WithVariables(value) = declaration else {
+                continue;
+            };
+            pending_count += 1;
+            assert_eq!(value.value.variable_value.url_data, base);
+            let source_declaration = source.block.get(declaration.id()).unwrap();
+            assert_eq!(importance, source_declaration.1);
+            if declaration.id().name() != "mask-composite" {
+                assert_eq!(importance, Importance::Important);
+            }
+        }
+        assert_eq!(pending_count, 9);
+        let ordinary = parse_declaration_block("background: var(--paint)");
+        let mut important = parse_declaration_block("all: initial !important").into_inner();
+        ordinary.restore_pending_substitutions(&mut important, &base);
+        let important = CssDeclarationBlock::new(important);
+        assert_eq!(
+            important.property_value("background-image").as_deref(),
+            Some("initial")
+        );
+        assert!(important.property_priority("background-image"));
+        assert!(
+            restored
+                .style_resolution_text()
+                .contains("-webkit-mask-composite: var(--operator)")
+        );
+    }
+
     fn set_projection_entries(
         block: &mut CssDeclarationBlock,
         name: &str,
@@ -966,6 +1204,25 @@ mod tests {
         let projection = block.set_property_with_projection(name, value, priority);
         assert_ne!(projection.set_result, CssSetResult::ParseError);
         projection.entries
+    }
+
+    #[test]
+    fn overlay_keywords_are_distinct_from_internal_top_layer_values() {
+        with_detached_style_context(|context| {
+            for (value, expected) in [
+                ("AUTO", Some("auto")),
+                ("none", Some("none")),
+                ("top", None),
+                ("auto none", None),
+            ] {
+                let parsed = ParsedCssomProperty::parse("overlay", value, false, context);
+                assert_eq!(
+                    parsed.and_then(|v| v.value()).as_deref(),
+                    expected,
+                    "{value}"
+                );
+            }
+        });
     }
 
     #[test]
@@ -988,6 +1245,47 @@ mod tests {
                 Some(keyword.to_ascii_lowercase()),
                 "{keyword}"
             );
+        }
+    }
+
+    #[test]
+    fn serialize_unresolved_math_functions_at_the_calculation_root() {
+        static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
+        for (property, value) in [
+            ("orphans", "pow(2, sign(1em - 18px))"),
+            ("opacity", "pow(2, sqrt(sibling-index()))"),
+            ("opacity", "sqrt(sibling-index())"),
+            ("opacity", "log(sibling-index(), 2)"),
+            ("opacity", "exp(sibling-index())"),
+            ("opacity", "sin(sibling-index())"),
+            ("opacity", "cos(sibling-index())"),
+            ("opacity", "tan(sibling-index())"),
+            ("rotate", "asin(sibling-index())"),
+            ("rotate", "acos(sibling-index())"),
+            ("rotate", "atan(sibling-index())"),
+            ("rotate", "atan2(1em, 2px)"),
+        ] {
+            let wrapped = format!("calc({value})");
+            for input in [value, &wrapped] {
+                let block = parse_declaration_block(&format!("{property}: {input};"));
+                assert_eq!(
+                    block.property_value(property).as_deref(),
+                    Some(wrapped.as_str()),
+                    "{property}: {input}"
+                );
+            }
+        }
+
+        for (value, expected) in [
+            ("pow(2, 3)", "calc(8)"),
+            (
+                "min(1, pow(2, sibling-index()))",
+                "min(1, pow(2, sibling-index()))",
+            ),
+            ("hypot(1, sibling-index())", "hypot(1, sibling-index())"),
+        ] {
+            let block = parse_declaration_block(&format!("opacity: {value};"));
+            assert_eq!(block.property_value("opacity").as_deref(), Some(expected));
         }
     }
 
@@ -1047,7 +1345,7 @@ mod tests {
             ("50%", "0.5"),
             ("calc(-50% - 50%)", "calc(-100%)"),
             ("calc(25% * 2)", "calc(50%)"),
-            ("clamp(50%, 80%, 70%)", "clamp(50%, 80%, 70%)"),
+            ("clamp(50%, 80%, 70%)", "calc(70%)"),
             ("calc(-0.5 - 0.5)", "calc(-1)"),
         ] {
             let entries = set_projection_entries(&mut block, "opacity", value, false);
@@ -1368,6 +1666,7 @@ mod tests {
 
     #[test]
     fn declaration_block_set_property_updates_through_pdb() {
+        static_prefs::set_pref!("layout.unimplemented", true);
         let mut block = parse_declaration_block("color: red !important; padding: 1px 2px;");
 
         let entries = set_projection_entries(&mut block, "color", "blue", false);

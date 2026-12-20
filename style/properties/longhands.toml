@@ -785,6 +785,16 @@ spec = "https://drafts.csswg.org/css-display/#propdef-display"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+[dynamic-range-limit]
+engine = "servo"
+type = "DynamicRangeLimit"
+initial = "computed::DynamicRangeLimit::NO_LIMIT"
+struct = "inherited_ui"
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-color-hdr/#the-dynamic-range-limit-property"
+servo_restyle_damage = "repaint"
+affects = "paint"
+
 [fill]
 type = "SVGPaint"
 initial = "crate::values::computed::SVGPaint::BLACK"
@@ -3753,6 +3763,15 @@ enabled_in = "ua"
 affects = "layout"
 keyword = { values = ["none", "top"] }
 
+[overlay]
+struct = "box"
+engine = "servo"
+spec = "https://drafts.csswg.org/css-position-4/#propdef-overlay"
+animation_type = "none"
+affects = "paint"
+servo_restyle_damage = "repaint"
+keyword = { values = ["none", "auto"] }
+
 [scroll-behavior]
 struct = "box"
 servo_pref = "layout.unimplemented"
@@ -3811,8 +3830,10 @@ gecko_ffi_name = "mFont.variantCaps"
 servo_restyle_damage = "rebuild_box"
 
 [font-variant-caps.keyword]
-values = ["normal", "small-caps"]
-extra_gecko_values = ["all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"]
+values = [
+  "normal", "small-caps", "all-small-caps", "petite-caps",
+  "all-petite-caps", "unicase", "titling-caps"
+]
 gecko_constant_prefix = "NS_FONT_VARIANT_CAPS"
 
 [font-kerning]
@@ -4172,7 +4193,7 @@ animation_type = "discrete"
 affects = "paint"
 vector = {}
 extra_prefixes = ["webkit"]
-keyword = { values = ["add", "subtract", "intersect", "exclude"], extra_servo_values = ["clear", "copy", "source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in", "destination-out", "destination-atop", "xor", "plus-lighter"] }
+keyword = { values = ["add", "subtract", "intersect", "exclude"], extra_servo_values = ["clear", "copy", "source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in", "destination-out", "destination-atop", "xor", "plus-lighter"], extra_servo_values_condition = "context.legacy_mask_composite" }
 
 [table-layout]
 struct = "table"

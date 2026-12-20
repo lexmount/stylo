@@ -86,6 +86,7 @@ where
             | CssRule::FontFace(_)
             | CssRule::CounterStyle(_)
             | CssRule::CustomMedia(_)
+            | CssRule::SupportsCondition(_)
             | CssRule::Keyframes(_)
             | CssRule::Margin(_)
             | CssRule::Property(_)
@@ -93,6 +94,8 @@ where
             | CssRule::FontFeatureValues(_)
             | CssRule::FontPaletteValues(_)
             | CssRule::NestedDeclarations(_)
+            | CssRule::Function(_)
+            | CssRule::FunctionDeclarations(_)
             | CssRule::PositionTry(_)
             | CssRule::ViewTransition(_) => &[],
             CssRule::Page(ref page_rule) => {
@@ -133,7 +136,8 @@ where
                 media_rule.rules.read_with(guard).0.as_slice()
             },
             CssRule::Supports(ref supports_rule) => {
-                if !C::process_supports(guard, device, quirks_mode, supports_rule) {
+                if !C::process_supports(guard, device, quirks_mode, custom_media_map, supports_rule)
+                {
                     *effective = false;
                     return &[];
                 }
@@ -231,6 +235,7 @@ pub trait NestedRuleIterationCondition {
         guard: &SharedRwLockReadGuard,
         device: &Device,
         quirks_mode: QuirksMode,
+        custom_media_map: &CustomMediaMap,
         rule: &SupportsRule,
     ) -> bool;
 }
@@ -259,7 +264,7 @@ impl EffectiveRules {
                 Self::process_media(guard, device, quirks_mode, custom_media_map, media_rule)
             },
             CssRuleRef::Supports(supports_rule) => {
-                Self::process_supports(guard, device, quirks_mode, supports_rule)
+                Self::process_supports(guard, device, quirks_mode, custom_media_map, supports_rule)
             },
             _ => true,
         }
@@ -311,9 +316,10 @@ impl NestedRuleIterationCondition for EffectiveRules {
         _: &SharedRwLockReadGuard,
         _: &Device,
         _: QuirksMode,
+        custom_media_map: &CustomMediaMap,
         rule: &SupportsRule,
     ) -> bool {
-        rule.enabled
+        rule.result.matches(&|name| custom_media_map.supports(name))
     }
 }
 
@@ -354,6 +360,7 @@ impl NestedRuleIterationCondition for AllRules {
         _: &SharedRwLockReadGuard,
         _: &Device,
         _: QuirksMode,
+        _: &CustomMediaMap,
         _: &SupportsRule,
     ) -> bool {
         true

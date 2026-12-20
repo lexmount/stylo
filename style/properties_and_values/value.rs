@@ -151,7 +151,7 @@ pub enum GenericValueComponent<
     CustomIdent(CustomIdent),
     /// A <transform-list> value, equivalent to <transform-function>+
     /// TODO(bug 1884606): <transform-list> `none` should not interpolate.
-    TransformList(ComponentList<Self>),
+    TransformList(TransformFunction),
     /// A <string> value
     #[animation(error)]
     String(OwnedStr),
@@ -248,51 +248,64 @@ impl SpecifiedIdentFunction {
         context: &ParserContext,
         input: &mut CSSParser,
     ) -> Result<Self, StyleParseError> {
+        input.parse_nested_block(|input| Self::parse_arguments(context, input))
+    }
+
+    pub(crate) fn parse_arguments(
+        context: &ParserContext,
+        input: &mut CSSParser,
+    ) -> Result<Self, StyleParseError> {
         let mut components = vec![];
-        input.parse_nested_block(|input| {
-            while !input.is_exhausted() {
-                let _location = input.current_source_location();
-                match *input.next()? {
-                    Token::Ident(ref ident) => {
-                        components.push(IdentFunctionComponent::Ident(OwnedStr::from(
-                            ident.as_ref().to_owned(),
-                        )));
-                    },
-                    Token::QuotedString(ref string) => {
-                        components.push(IdentFunctionComponent::String(OwnedStr::from(
-                            string.as_ref().to_owned(),
-                        )));
-                    },
-                    Token::Number {
-                        int_value: Some(value),
-                        ..
-                    } => {
-                        components.push(IdentFunctionComponent::Integer(specified::Integer::new(
-                            value,
-                        )));
-                    },
-                    Token::Function(ref name) => {
-                        let function = specified::calc::CalcNode::math_function(context, name)?;
-                        let value =
-                            specified::calc::CalcNode::parse_number_node(context, input, function)?;
-                        components.push(IdentFunctionComponent::CalcNumber(value));
-                    },
-                    _ => return Err(StyleParseError::unexpected_token()),
-                }
-            }
-            if components.is_empty() {
-                return Err(cssparser::ParseError::custom(
-                    StyleParseErrorKind::UnspecifiedError,
-                ));
-            }
-            Ok(())
-        })?;
+        while !input.is_exhausted() {
+            let component = match *input.next()? {
+                Token::Ident(ref ident) => {
+                    IdentFunctionComponent::Ident(OwnedStr::from(ident.as_ref().to_owned()))
+                },
+                Token::QuotedString(ref string) => {
+                    IdentFunctionComponent::String(OwnedStr::from(string.as_ref().to_owned()))
+                },
+                Token::Number {
+                    int_value: Some(value),
+                    ..
+                } => IdentFunctionComponent::Integer(specified::Integer::new(value)),
+                Token::Function(ref name) => {
+                    let function = specified::calc::CalcNode::math_function(context, name)?;
+                    let value =
+                        specified::calc::CalcNode::parse_number_node(context, input, function)?;
+                    IdentFunctionComponent::CalcNumber(value)
+                },
+                _ => return Err(StyleParseError::unexpected_token()),
+            };
+            components.push(component);
+        }
+        if components.is_empty() {
+            return Err(cssparser::ParseError::custom(
+                StyleParseErrorKind::UnspecifiedError,
+            ));
+        }
         Ok(Self {
             components: components.into(),
         })
     }
 
     pub(crate) fn to_computed_ident(&self, context: &computed::Context) -> CustomIdent {
+        let value = self
+            .compute_ident(context, Some(0))
+            .expect("unresolved numbers have a fallback");
+        CustomIdent(Atom::from(value))
+    }
+
+    pub(crate) fn resolve_ident(&self, context: &computed::Context) -> Option<CustomIdent> {
+        self.compute_ident(context, None)
+            .filter(|ident| !ident.is_empty())
+            .map(|ident| CustomIdent(Atom::from(ident)))
+    }
+
+    fn compute_ident(
+        &self,
+        context: &computed::Context,
+        unresolved_number: Option<i32>,
+    ) -> Option<String> {
         let mut result = String::new();
         for component in self.components.iter() {
             match *component {
@@ -304,13 +317,14 @@ impl SpecifiedIdentFunction {
                 IdentFunctionComponent::CalcNumber(ref calc) => {
                     let value = calc
                         .to_number_with_context(context)
+                        .ok()
                         .map(|value| (value + 0.5).floor() as i32)
-                        .unwrap_or_default();
+                        .or(unresolved_number)?;
                     result.push_str(&value.to_string());
                 },
             }
         }
-        CustomIdent(Atom::from(result))
+        Some(result)
     }
 
     pub(crate) fn has_font_relative_length(&self) -> bool {
@@ -410,6 +424,11 @@ impl<Component: Animate> Animate for Value<Component> {
 }
 
 impl<Component> Value<Component> {
+    /// Returns the typed components or the universal token stream of this value.
+    pub fn inner(&self) -> &ValueInner<Component> {
+        &self.v
+    }
+
     /// Creates a new registered custom property value.
     pub fn new(v: ValueInner<Component>, url_data: UrlExtraData) -> Self {
         Self {
@@ -640,9 +659,7 @@ impl<'a> Parser<'a> {
         );
         for component in self.syntax.components.iter() {
             let result = input.try_parse(|input| {
-                input.parse_entirely(|input| {
-                    Self::parse_value(context, input, &component.unpremultiplied())
-                })
+                input.parse_entirely(|input| Self::parse_value(context, input, component))
             });
             let Ok(values) = result else { continue };
             self.output.extend(values);
@@ -737,7 +754,7 @@ impl<'a> Parser<'a> {
                 SpecifiedValueComponent::Resolution(specified::Resolution::parse(context, input)?)
             },
             DataType::TransformFunction => SpecifiedValueComponent::TransformFunction(
-                specified::Transform::parse(context, input)?,
+                specified::Transform::parse_single_function(context, input)?,
             ),
             DataType::CustomIdent => {
                 let name = input
@@ -750,31 +767,13 @@ impl<'a> Parser<'a> {
                 SpecifiedValueComponent::CustomIdent(name)
             },
             DataType::TransformList => {
-                let mut values = vec![];
-                let Some(multiplier) = component.unpremultiplied().multiplier() else {
-                    debug_assert!(false, "Unpremultiplied <transform-list> had no multiplier?");
+                let transforms = specified::Transform::parse(context, input)?;
+                if transforms.0.is_empty() {
                     return Err(StyleParseError::custom(
-                        StyleParseErrorKind::PropertySyntaxField(
-                            PropertySyntaxParseError::UnexpectedEOF,
-                        ),
+                        StyleParseErrorKind::UnspecifiedError,
                     ));
-                };
-                debug_assert_eq!(multiplier, Multiplier::Space);
-                loop {
-                    values.push(SpecifiedValueComponent::TransformFunction(
-                        specified::Transform::parse(context, input)?,
-                    ));
-                    let result = Self::expect_multiplier(input, &multiplier);
-                    if Self::expect_multiplier_yielded_eof_error(&result) {
-                        break;
-                    }
-                    result?;
                 }
-                let list = ComponentList {
-                    multiplier,
-                    components: values.into(),
-                };
-                SpecifiedValueComponent::TransformList(list)
+                SpecifiedValueComponent::TransformList(transforms)
             },
             DataType::String => {
                 let string = input.expect_string()?;

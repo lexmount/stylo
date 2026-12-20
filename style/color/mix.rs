@@ -169,15 +169,26 @@ pub fn mix_many(
     flags: ColorMixFlags,
 ) -> AbsoluteColor {
     let items = items.into_iter().collect::<ColorMixItemList<_>>();
+    let apply_component_bounds = |color: AbsoluteColor| {
+        if flags.contains(ColorMixFlags::CLAMP_LAB_COMPONENTS) {
+            color.with_lab_component_bounds()
+        } else {
+            color
+        }
+    };
+    let convert = |color: &AbsoluteColor| {
+        apply_component_bounds(color.to_color_space_with_missing_components(interpolation.space))
+    };
 
     // Convert a mix result into the syntax required by the flags:
     // - modern syntax when requested (converting legacy spaces like hsl/hwb to srgb), otherwise;
     // - legacy srgb when every mixed color used legacy syntax.
     let finalize = |result: AbsoluteColor| -> AbsoluteColor {
+        let result = apply_component_bounds(result);
         if flags.contains(ColorMixFlags::RESULT_IN_MODERN_SYNTAX) {
             if result.is_legacy_syntax() {
-                // If the result *MUST* be in modern syntax, then make sure it is in a color space
-                // that allows the modern syntax. So hsl and hwb will be converted to srgb.
+                // Fully specified HSL and HWB serialize as sRGB. When a
+                // channel is missing, keep the original space and its flags.
                 let mut srgb = result.to_color_space(ColorSpace::Srgb);
                 srgb.flags.remove(ColorFlags::IS_LEGACY_SRGB);
                 srgb
@@ -191,48 +202,41 @@ pub fn mix_many(
         }
     };
 
-    // Match the behavior when the sum of weights equal 0.
     if items.is_empty() {
         return finalize(AbsoluteColor::TRANSPARENT_BLACK.to_color_space(interpolation.space));
     }
 
     let normalize = flags.contains(ColorMixFlags::NORMALIZE_WEIGHTS);
-    let mut weight_scale = 1.0;
-    let mut alpha_multiplier = 1.0;
-    if normalize {
-        // https://drafts.csswg.org/css-color-5/#color-mix-percent-norm
+    let alpha_multiplier = if normalize {
+        // The unnormalized sum controls opacity. Each pair uses the ratio of
+        // its weights, which is the same before and after normalization.
+        // https://drafts.csswg.org/css-color-5/#color-mix-result
         let sum: f32 = items.iter().map(|item| item.weight).sum();
-        if sum == 0.0 {
-            return finalize(AbsoluteColor::TRANSPARENT_BLACK.to_color_space(interpolation.space));
-        }
-        if (sum - 1.0).abs() > f32::EPSILON {
-            weight_scale = 1.0 / sum;
-            if sum < 1.0 {
-                alpha_multiplier = sum;
-            }
-        }
-    }
+        sum.min(1.0)
+    } else {
+        1.0
+    };
 
     // We can unwrap here, because we already checked for no items.
     let (first, rest) = items.split_first().unwrap();
-    let mut accumulated_color = convert_for_mix(&first.color, interpolation.space);
-    let mut accumulated_weight = first.weight * weight_scale;
+    let mut accumulated_color = convert(&first.color);
+    let mut accumulated_weight = first.weight;
 
     for item in rest {
-        let weight = item.weight * weight_scale;
-        let combined = accumulated_weight + weight;
-        if combined == 0.0 {
-            // If both are 0, this fold doesn't contribute anything to the result.
-            continue;
-        }
-        let right = convert_for_mix(&item.color, interpolation.space);
-
+        let combined = accumulated_weight + item.weight;
         let (left_weight, right_weight) = if normalize {
-            (accumulated_weight / combined, weight / combined)
+            if combined > 0.0 {
+                (accumulated_weight / combined, item.weight / combined)
+            } else {
+                (0.5, 0.5)
+            }
+        } else if combined == 0.0 {
+            continue;
         } else {
-            (accumulated_weight, weight)
+            (accumulated_weight, item.weight)
         };
 
+        let right = convert(&item.color);
         accumulated_color = mix_with_weights(
             &accumulated_color,
             left_weight,
@@ -297,76 +301,6 @@ impl ComponentMixOutcome {
     }
 }
 
-impl AbsoluteColor {
-    /// Calculate the flags that should be carried forward a color before converting
-    /// it to the interpolation color space according to:
-    /// <https://drafts.csswg.org/css-color-4/#interpolation-missing>
-    fn carry_forward_analogous_missing_components(&mut self, source: &AbsoluteColor) {
-        use ColorFlags as F;
-        use ColorSpace as S;
-
-        if source.color_space == self.color_space {
-            return;
-        }
-
-        // Reds             r, x
-        // Greens           g, y
-        // Blues            b, z
-        if source.color_space.is_rgb_or_xyz_like() && self.color_space.is_rgb_or_xyz_like() {
-            return;
-        }
-
-        // Lightness        L
-        if matches!(source.color_space, S::Lab | S::Lch | S::Oklab | S::Oklch) {
-            if matches!(self.color_space, S::Lab | S::Lch | S::Oklab | S::Oklch) {
-                self.flags |= source.flags & F::C0_IS_NONE;
-            } else if matches!(self.color_space, S::Hsl) && source.flags.contains(F::C0_IS_NONE) {
-                self.flags.insert(F::C2_IS_NONE)
-            }
-        } else if matches!(source.color_space, S::Hsl)
-            && matches!(self.color_space, S::Lab | S::Lch | S::Oklab | S::Oklch)
-            && source.flags.contains(F::C2_IS_NONE)
-        {
-            self.flags.insert(F::C0_IS_NONE)
-        }
-
-        // Colorfulness     C, S
-        if matches!(source.color_space, S::Hsl | S::Lch | S::Oklch)
-            && matches!(self.color_space, S::Hsl | S::Lch | S::Oklch)
-        {
-            self.flags |= source.flags & F::C1_IS_NONE;
-        }
-
-        // Hue              H
-        if matches!(source.color_space, S::Hsl | S::Hwb) {
-            if matches!(self.color_space, S::Hsl | S::Hwb) {
-                self.flags |= source.flags & F::C0_IS_NONE;
-            } else if matches!(self.color_space, S::Lch | S::Oklch)
-                && source.flags.contains(F::C0_IS_NONE)
-            {
-                self.flags.insert(F::C2_IS_NONE)
-            }
-        } else if matches!(source.color_space, S::Lch | S::Oklch) {
-            if matches!(self.color_space, S::Hsl | S::Hwb) {
-                if source.flags.contains(F::C2_IS_NONE) {
-                    self.flags.insert(F::C0_IS_NONE)
-                }
-            } else if matches!(self.color_space, S::Lch | S::Oklch) {
-                self.flags |= source.flags & F::C2_IS_NONE;
-            }
-        }
-
-        // Opponent         a, a
-        // Opponent         b, b
-        if matches!(source.color_space, S::Lab | S::Oklab)
-            && matches!(self.color_space, S::Lab | S::Oklab)
-        {
-            self.flags |= source.flags & F::C1_IS_NONE;
-            self.flags |= source.flags & F::C2_IS_NONE;
-        }
-    }
-}
-
 /// Mix two colors already in the interpolation color space.
 fn mix_with_weights(
     left: &AbsoluteColor,
@@ -402,12 +336,6 @@ fn mix_with_weights(
     let mut result = AbsoluteColor::new(color_space, result[0], result[1], result[2], result[3]);
     result.flags = result_flags;
     result
-}
-
-fn convert_for_mix(color: &AbsoluteColor, color_space: ColorSpace) -> AbsoluteColor {
-    let mut converted = color.to_color_space(color_space);
-    converted.carry_forward_analogous_missing_components(color);
-    converted
 }
 
 fn interpolate_premultiplied_component(
