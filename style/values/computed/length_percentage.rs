@@ -838,6 +838,11 @@ impl specified::CalcLengthPercentage {
                 ComputedLeaf::Resolution(specified::Resolution::new(r).to_computed_value(context))
             },
             Leaf::ColorComponent(..) => unreachable!("Shouldn't have parsed"),
+            Leaf::Random(ref range) => {
+                use crate::values::generics::calc::CalcNodeLeaf;
+                ComputedLeaf::new_from_typed_value(range.sample(context), leaf.numeric_type())
+                    .expect("checked random range type")
+            },
             Leaf::TreeCountingFunction(t) => {
                 ComputedLeaf::Number(t.to_computed_value(context) as f32)
             },

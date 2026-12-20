@@ -501,6 +501,20 @@ impl<'a> Context<'a> {
             .get_or_compute(self.element_context)
     }
 
+    /// Derive the default CSS random base from a process salt and the cache
+    /// name, so recomputing a style or sampling an animation stays stable.
+    pub(crate) fn random_base(&self, index: (u16, u32)) -> f32 {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::LazyLock;
+        static SEED: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        self.builder
+            .add_flags(ComputedValueFlags::USES_ELEMENT_RANDOM);
+        self.rule_cache_conditions.borrow_mut().set_uncacheable();
+        let hash = SEED.hash_one((self.element_context.opaque_element(), index));
+        // Exactly 24 bits, so rounding cannot yield 1.0.
+        (hash >> 40) as f32 / 16777216.0
+    }
+
     /// Returns the number of siblings of the element that matches the declaration
     /// (including the element itself). Also marks the style as depending on sibling-count().
     pub fn query_sibling_count(&self) -> u32 {

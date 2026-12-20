@@ -149,6 +149,9 @@ bitflags! {
 
         /// The used color scheme for native painting, resolved like light-dark().
         const USES_DARK_COLOR_SCHEME = 1 << 29;
+
+        /// A random() base value depends on the identity of this element.
+        const USES_ELEMENT_RANDOM = 1 << 30;
     }
 }
 
