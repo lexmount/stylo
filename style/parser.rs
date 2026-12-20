@@ -71,6 +71,8 @@ impl NestingContext {
 /// The data that the parser needs from outside in order to parse a stylesheet.
 #[derive(Clone)]
 pub struct ParserContext<'a> {
+    /// Source property and next random() occurrence, before shorthand expansion.
+    pub(crate) random_index: std::cell::Cell<(u16, u32)>,
     /// The `Origin` of the stylesheet, whether it's a user, author or
     /// user-agent stylesheet.
     pub stylesheet_origin: Origin,
@@ -109,6 +111,7 @@ impl<'a> ParserContext<'a> {
         attr_tainted_regions: AttrTaint,
     ) -> Self {
         Self {
+            random_index: Default::default(),
             stylesheet_origin,
             url_data,
             parsing_mode,

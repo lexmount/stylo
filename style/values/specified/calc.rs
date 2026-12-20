@@ -32,6 +32,7 @@ use debug_unreachable::debug_unreachable;
 use smallvec::SmallVec;
 use std::cmp;
 use std::convert::AsRef;
+use std::fmt::Write;
 use strum::IntoEnumIterator;
 use strum_macros::{AsRefStr, EnumIter};
 use style_traits::values::specified::AllowedNumericType;
@@ -86,6 +87,8 @@ pub enum MathFunction {
     Sign,
     /// `progress()`: https://drafts.csswg.org/css-values-5/#funcdef-progress
     Progress,
+    /// `random()`: https://drafts.csswg.org/css-values-5/#random
+    Random,
     /// `sibling-count()`: https://drafts.csswg.org/css-values-5/#funcdef-sibling-count
     #[strum(serialize = "sibling-count")]
     SiblingCount,
@@ -124,6 +127,62 @@ pub enum Leaf {
     Number(NoCalcNumber),
     /// A tree-counting function.
     TreeCountingFunction(TreeCountingFunction),
+    /// A range evaluated at computed-value time.
+    Random(Box<RandomRange>),
+}
+
+/// A typed numeric range whose bounds can be resolved at computed-value time.
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
+pub struct RandomRange {
+    index: (u16, u32),
+    fixed: Option<f32>,
+    min: CalcNode,
+    max: CalcNode,
+}
+
+impl RandomRange {
+    pub(crate) fn sample(&self, context: &computed::Context) -> f32 {
+        let resolve = |node: &CalcNode| {
+            node.to_computed_value(Some(context), None)
+                .resolve()
+                .ok()
+                .and_then(|leaf| leaf.canonical_value())
+                .unwrap_or(f32::NAN)
+        };
+        let min = resolve(&self.min);
+        let max = resolve(&self.max);
+        if max <= min {
+            return min;
+        }
+        let base = self
+            .fixed
+            .unwrap_or_else(|| context.random_base(self.index));
+        (min as f64 + base as f64 * (max as f64 - min as f64)) as f32
+    }
+}
+
+impl style_traits::ToCss for RandomRange {
+    fn to_css<W: std::fmt::Write>(
+        &self,
+        dest: &mut style_traits::CssWriter<W>,
+    ) -> std::fmt::Result {
+        dest.write_str("random(")?;
+        if let Some(base) = self.fixed {
+            dest.write_str("fixed ")?;
+            base.to_css(dest)?;
+            dest.write_str(", ")?;
+        }
+        for (i, bound) in [&self.min, &self.max].into_iter().enumerate() {
+            if i != 0 {
+                dest.write_str(", ")?;
+            }
+            match bound.as_leaf() {
+                Some(leaf) => leaf.to_css(dest)?,
+                None => bound.to_css(dest)?,
+            }
+        }
+        dest.write_char(')')
+    }
 }
 
 impl ToTyped for Leaf {
@@ -160,6 +219,12 @@ impl Leaf {
                     Ok(px) => Self::Length(NoCalcLength::from_px(px)),
                     Err(()) => self.clone(),
                 }
+            },
+            Self::Random(range) => match context {
+                Some(cx) => {
+                    Self::new_from_typed_value(range.sample(cx), self.numeric_type()).unwrap()
+                },
+                None => self.clone(),
             },
             Self::TreeCountingFunction(f) => match context {
                 Some(context) => {
@@ -383,6 +448,7 @@ impl Default for CalcParseFlags {
 impl generic::CalcNodeLeaf for Leaf {
     fn numeric_type(&self) -> NumericType {
         match self {
+            Leaf::Random(range) => range.min.numeric_type().expect("checked range type"),
             Leaf::Length(_) => NumericType::length(),
             Leaf::Angle(_) => NumericType::angle(),
             Leaf::Time(_) => NumericType::time(),
@@ -402,7 +468,9 @@ impl generic::CalcNodeLeaf for Leaf {
             Self::Resolution(ref r) => r.dppx(),
             Self::Angle(ref a) => a.degrees(),
             Self::Time(ref t) => t.seconds(),
-            Self::ColorComponent(_) | Self::TreeCountingFunction(_) => return None,
+            Self::ColorComponent(_) | Self::TreeCountingFunction(_) | Self::Random(_) => {
+                return None;
+            },
         })
     }
 
@@ -420,7 +488,9 @@ impl generic::CalcNodeLeaf for Leaf {
             Self::Resolution(ref r) => r.dppx(),
             Self::Angle(ref a) => a.degrees(),
             Self::Time(ref t) => t.seconds(),
-            Self::ColorComponent(_) | Self::TreeCountingFunction(_) => return None,
+            Self::ColorComponent(_) | Self::TreeCountingFunction(_) | Self::Random(_) => {
+                return None;
+            },
         })
     }
 
@@ -440,6 +510,7 @@ impl generic::CalcNodeLeaf for Leaf {
             | (Percentage(_), Percentage(_))
             | (Number(_), Number(_))
             | (TreeCountingFunction(_), TreeCountingFunction(_)) => true,
+            (Random(_), Random(_)) => false,
             _ => {
                 match *other {
                     Number(..)
@@ -449,6 +520,7 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Resolution(..)
                     | Length(..)
                     | ColorComponent(..)
+                    | Random(..)
                     | TreeCountingFunction(..) => {},
                 }
                 unsafe {
@@ -523,6 +595,7 @@ impl generic::CalcNodeLeaf for Leaf {
             (Resolution(one), Resolution(other)) => one.dppx().partial_cmp(&other.dppx()),
             (Number(one), Number(other)) => one.partial_cmp(other),
             (ColorComponent(one), ColorComponent(other)) => one.partial_cmp(other),
+            (Random(_), Random(_)) => None,
             (TreeCountingFunction(one), TreeCountingFunction(other)) => one.partial_cmp(other),
             _ => {
                 match *self {
@@ -533,6 +606,7 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Number(..)
                     | Resolution(..)
                     | ColorComponent(..)
+                    | Random(..)
                     | TreeCountingFunction(..) => {},
                 }
                 unsafe {
@@ -550,6 +624,7 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Resolution(_)
             | Leaf::Percentage(_)
             | Leaf::ColorComponent(_)
+            | Leaf::Random(_)
             | Leaf::TreeCountingFunction(_) => None,
             Leaf::Number(n) => Some(n.value()),
         }
@@ -564,7 +639,7 @@ impl generic::CalcNodeLeaf for Leaf {
             Self::Angle(..) => SortKey::Deg,
             Self::Length(ref l) => l.sort_key(),
             Self::ColorComponent(..) => SortKey::ColorComponent,
-            Self::TreeCountingFunction(..) => SortKey::Other,
+            Self::Random(_) | Self::TreeCountingFunction(..) => SortKey::Other,
         }
     }
 
@@ -627,6 +702,7 @@ impl generic::CalcNodeLeaf for Leaf {
                 // Can not get the sum of color components, because they haven't been resolved yet.
                 return Err(());
             },
+            (Random(_), Random(_)) => return Err(()),
             (&mut TreeCountingFunction(_), &TreeCountingFunction(_)) => {
                 // Can not get the sum of tree counting functions, because they haven't been resolved yet.
                 return Err(());
@@ -640,6 +716,7 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Resolution(..)
                     | Length(..)
                     | ColorComponent(..)
+                    | Random(..)
                     | TreeCountingFunction(..) => {},
                 }
                 unsafe {
@@ -711,7 +788,9 @@ impl generic::CalcNodeLeaf for Leaf {
             )))),
             (Length(one), Length(other)) => Ok(Leaf::Length(one.try_op(other, op)?)),
             (&ColorComponent(..), &ColorComponent(..)) => Err(()),
-            (&TreeCountingFunction(_), &TreeCountingFunction(_)) => Err(()),
+            (Random(_), Random(_)) | (&TreeCountingFunction(_), &TreeCountingFunction(_)) => {
+                Err(())
+            },
             _ => {
                 match *other {
                     Number(..)
@@ -721,6 +800,7 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Length(..)
                     | Resolution(..)
                     | ColorComponent(..)
+                    | Random(..)
                     | TreeCountingFunction(..) => {},
                 }
                 unsafe {
@@ -738,7 +818,9 @@ impl generic::CalcNodeLeaf for Leaf {
             Leaf::Resolution(one) => *one = NoCalcResolution::from_dppx(op(one.dppx())),
             Leaf::Percentage(one) => *one = CalcPercentageLeaf::new(op(one.get()), one.hint),
             Leaf::Number(one) => *one = NoCalcNumber::new(op(one.value())),
-            Leaf::ColorComponent(..) | Leaf::TreeCountingFunction(..) => return Err(()),
+            Leaf::ColorComponent(..) | Leaf::Random(_) | Leaf::TreeCountingFunction(..) => {
+                return Err(());
+            },
         };
         Ok(())
     }
@@ -752,7 +834,7 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::ColorComponent(_)
             | Leaf::Percentage(_)
             | Leaf::Number(_) => true,
-            Leaf::TreeCountingFunction(_) => false,
+            Leaf::Random(_) | Leaf::TreeCountingFunction(_) => false,
         }
     }
 }
@@ -1019,6 +1101,47 @@ impl CalcNode {
 
             match function {
                 MathFunction::Calc => Self::parse_argument(context, input, flags),
+                MathFunction::Random => {
+                    let fixed = if input
+                        .try_parse(|p| p.expect_ident_matching("fixed"))
+                        .is_ok()
+                    {
+                        let base = input.expect_number()?;
+                        input.expect_comma()?;
+                        Some(base.clamp(0.0, 1.0))
+                    } else {
+                        if !context.has_element_context() {
+                            return Err(ParseError::unexpected_token());
+                        }
+                        if input.try_parse(|p| p.expect_ident_matching("auto")).is_ok() {
+                            input.expect_comma()?;
+                        }
+                        None
+                    };
+                    let index = context.random_index.get();
+                    context.random_index.set((index.0, index.1 + 1));
+                    let min = Self::parse_argument(context, input, flags)?;
+                    input.expect_comma()?;
+                    let max = Self::parse_argument(context, input, flags)?;
+                    require_consistent_type!(min, max);
+                    // Percentage bases can be deferred until used-value time.
+                    for bound in [&min, &max] {
+                        let Ok(ty) = bound.numeric_type() else {
+                            return Err(ParseError::unexpected_token());
+                        };
+                        if ty.percent_hint().is_some()
+                            || matches!(ty.as_calc_type(), Err(_) | Ok(CalcType::Percentage))
+                        {
+                            return Err(ParseError::unexpected_token());
+                        }
+                    }
+                    Ok(Self::Leaf(Leaf::Random(Box::new(RandomRange {
+                        index,
+                        fixed,
+                        min,
+                        max,
+                    }))))
+                },
                 MathFunction::Clamp => {
                     let min_val = if input
                         .try_parse(|min| min.expect_ident_matching("none"))

@@ -1124,6 +1124,7 @@ impl PropertyDeclaration {
             },
             PropertyId::NonCustom(id) => id,
         };
+        context.random_index.set((non_custom_id.0, 0));
         let legacy_mask_composite =
             cfg!(feature = "servo") && non_custom_id.name() == "-webkit-mask-composite";
         let alias_context;

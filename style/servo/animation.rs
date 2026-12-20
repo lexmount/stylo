@@ -1808,8 +1808,8 @@ pub fn maybe_start_animations<E>(
     E: TElement,
 {
     let style = new_style.get_ui();
-    for (i, name) in style.animation_name_iter().enumerate() {
-        let name = match name.as_atom() {
+    for (i, animation) in style.animation_name_iter().enumerate() {
+        let name = match animation.as_atom() {
             Some(atom) => atom,
             None => continue,
         };
@@ -1820,7 +1820,7 @@ pub fn maybe_start_animations<E>(
             continue;
         }
 
-        let Some(keyframe_animation) = context.stylist.lookup_keyframes(name, element) else {
+        let Some(keyframe_animation) = context.stylist.lookup_keyframes(&animation, element) else {
             continue;
         };
 

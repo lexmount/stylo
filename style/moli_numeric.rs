@@ -352,6 +352,7 @@ fn resolve_calc_leaf(
     context: CssNumericContext,
 ) -> Result<CalcLeaf, ()> {
     Ok(match leaf {
+        CalcLeaf::Random(_) => return Err(()),
         CalcLeaf::Length(length) => {
             let px = resolve_no_calc_length(length, context).ok_or(())?;
             CalcLeaf::Length(NoCalcLength::from_px(px as f32))
@@ -518,6 +519,24 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    #[test]
+    fn random_ranges_keep_their_type_until_computed() {
+        use super::{CalcUnits, parse_stylo_numeric_node};
+
+        for value in [
+            "random(2px, 200px)",
+            "random(fixed .5, 1em, 2rem)",
+            "random(1px, 2px) + random(3px, 4px)",
+        ] {
+            let mut range = parse_stylo_numeric_node(value, CalcUnits::LENGTH).unwrap();
+            range.simplify_and_sort();
+            assert!(range.resolve().is_err(), "{value}");
+        }
+        for value in ["random(1px)", "random(1s, 2px)", "random(1px, 2px, 3px)"] {
+            assert!(parse_stylo_numeric_node(value, CalcUnits::LENGTH).is_none());
+        }
     }
 
     #[test]
