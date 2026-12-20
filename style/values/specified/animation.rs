@@ -198,7 +198,6 @@ impl AnimationIterationCount {
     MallocSizeOf,
     PartialEq,
     SpecifiedValueInfo,
-    ToComputedValue,
     ToCss,
     ToResolvedValue,
     ToShmem,
@@ -207,6 +206,20 @@ impl AnimationIterationCount {
 #[value_info(other_values = "none")]
 #[repr(C)]
 pub struct AnimationName(pub TreeScoped<KeyframesName>);
+
+// Deriving ToComputedValue for a non-generic wrapper would just clone the
+// specified value, losing the scope set by the cascade.
+impl crate::values::computed::ToComputedValue for AnimationName {
+    type ComputedValue = Self;
+
+    fn to_computed_value(&self, context: &crate::values::computed::Context) -> Self {
+        Self(self.0.to_computed_value(context))
+    }
+
+    fn from_computed_value(computed: &Self) -> Self {
+        computed.clone()
+    }
+}
 
 impl IsTreeScoped for KeyframesName {
     fn is_tree_scoped(&self) -> bool {
