@@ -16,7 +16,6 @@ use crate::custom_properties::{SpecifiedValue, parse_name};
 use crate::derives::*;
 use crate::device::Device;
 use crate::dom::TElement;
-#[cfg(feature = "gecko")]
 use crate::dom::TShadowRoot;
 #[cfg(feature = "gecko")]
 use crate::gecko_bindings::structs::{ServoStyleSetSizes, StyleRuleInclusion};
@@ -1811,63 +1810,34 @@ impl Stylist {
         self.any_applicable_rule_data(element, |data| data.mapped_ids.contains(id))
     }
 
-    /// Looks up a CascadeData-dependent rule for a given element.
-    ///
-    /// NOTE(emilio): This is a best-effort thing, the right fix is a bit TBD because it involves
-    /// "recording" which tree the name came from, see [1][2].
-    ///
-    /// [1]: https://github.com/w3c/csswg-drafts/issues/1995
-    /// [2]: https://bugzil.la/1458189
-    #[inline]
-    fn lookup_element_dependent_at_rule<'a, T, F, E>(
-        &'a self,
-        element: E,
-        find_in: F,
-    ) -> Option<&'a T>
-    where
-        E: TElement + 'a,
-        F: Fn(&'a CascadeData) -> Option<&'a T>,
-    {
-        macro_rules! try_find_in {
-            ($data:expr) => {
-                if let Some(thing) = find_in(&$data) {
-                    return Some(thing);
-                }
-            };
-        }
-
-        let mut result = None;
-        let doc_rules_apply =
-            element.each_applicable_non_document_style_rule_data(|data, _host| {
-                if result.is_none() {
-                    result = find_in(data);
-                }
-            });
-
-        if result.is_some() {
-            return result;
-        }
-
-        if doc_rules_apply {
-            try_find_in!(self.cascade_data.author);
-        }
-        try_find_in!(self.cascade_data.user);
-        try_find_in!(self.cascade_data.user_agent.cascade_data);
-
-        None
-    }
-
-    /// Returns the registered `@keyframes` animation for the specified name.
-    #[inline]
+    /// Look up the animation from the tree scope of the winning animation-name
+    /// declaration, then walk outward through the containing shadow hosts.
+    /// <https://drafts.csswg.org/css-shadow/#tree-scoped-name-global>
     pub fn lookup_keyframes<'a, E>(
         &'a self,
-        name: &Atom,
+        animation: &crate::values::computed::AnimationName,
         element: E,
     ) -> Option<&'a KeyframesAnimation>
     where
         E: TElement + 'a,
     {
-        self.lookup_element_dependent_at_rule(element, |data| data.animations.get(name))
+        let name = animation.as_atom()?;
+        let mut root = animation.0.scope.get_shadow_root_for_scoped(element);
+        while let Some(shadow) = root {
+            if let Some(rule) = shadow
+                .style_data()
+                .and_then(|data| data.animations.get(name))
+            {
+                return Some(rule);
+            }
+            root = shadow.host().containing_shadow();
+        }
+        let data = &self.cascade_data;
+        data.author
+            .animations
+            .get(name)
+            .or_else(|| data.user.animations.get(name))
+            .or_else(|| data.user_agent.cascade_data.animations.get(name))
     }
 
     /// Returns the last @view-transition rule
