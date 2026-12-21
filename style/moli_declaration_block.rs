@@ -1457,7 +1457,8 @@ mod tests {
         with_detached_style_context(|context| {
             for (name, value, expected) in [
                 ("-webkit-background-clip", "border-box", "background-clip"),
-                ("font-stretch", "condensed", "font-stretch"),
+                ("font-stretch", "condensed", "font-width"),
+                ("font-width", "expanded", "font-width"),
                 ("--Token", "value", "--Token"),
             ] {
                 let parsed = ParsedCssomProperty::parse(name, value, false, context).unwrap();
