@@ -179,11 +179,7 @@ pub fn parse_font_face_cssom_descriptor_entry(
     })
     .ok()?;
     Some(CssFontFaceDescriptorEntryView {
-        name: match descriptor_id.name() {
-            "font-width" => "font-stretch",
-            name => name,
-        }
-        .to_owned(),
+        name: descriptor_id.name().to_owned(),
         value,
     })
 }
@@ -2463,6 +2459,22 @@ mod tests {
         );
         assert!(
             parse_font_face_cssom_descriptor_block("font-family: Bar !important extra;").is_none()
+        );
+    }
+
+    #[test]
+    fn font_face_width_alias_uses_one_descriptor() {
+        for name in ["font-width", "font-stretch"] {
+            let entry = parse_font_face_cssom_descriptor_entry(name, "75% 125%").unwrap();
+            assert_eq!(entry.name, "font-width");
+            assert_eq!(entry.value, "75% 125%");
+        }
+        assert_eq!(
+            parse_font_face_cssom_descriptor_block(
+                "font-width: 90%; font-stretch: 110% !important;"
+            )
+            .as_deref(),
+            Some("font-width: 110% !important;")
         );
     }
 
