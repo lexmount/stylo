@@ -2492,6 +2492,22 @@ mod tests {
     }
 
     #[test]
+    fn font_face_width_alias_uses_one_descriptor() {
+        for name in ["font-width", "font-stretch"] {
+            let entry = parse_font_face_cssom_descriptor_entry(name, "75% 125%").unwrap();
+            assert_eq!(entry.name, "font-width");
+            assert_eq!(entry.value, "75% 125%");
+        }
+        assert_eq!(
+            parse_font_face_cssom_descriptor_block(
+                "font-width: 90%; font-stretch: 110% !important;"
+            )
+            .as_deref(),
+            Some("font-width: 110% !important;")
+        );
+    }
+
+    #[test]
     fn font_face_cssom_descriptor_entry_parses_value_fragments() {
         let entry = parse_font_face_cssom_descriptor_entry("src", "local(Bar")
             .expect("CSSOM descriptor entry should parse value fragments at EOF");
