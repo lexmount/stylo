@@ -479,6 +479,42 @@ rule_types_allowed = ["style", "keyframe", "scope", "position-try"]
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+[block-step-size]
+engine = "servo"
+type = "box_::NonNegativeLengthOrNone"
+initial = "computed::box_::NonNegativeLengthOrNone::none()"
+struct = "box"
+spec = "https://drafts.csswg.org/css-rhythm-1/#block-step-size"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
+
+[block-step-insert]
+engine = "servo"
+struct = "box"
+keyword = { values = ["margin-box", "padding-box", "content-box"] }
+spec = "https://drafts.csswg.org/css-rhythm-1/#block-step-insert"
+animation_type = "discrete"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
+
+[block-step-align]
+engine = "servo"
+struct = "box"
+keyword = { values = ["auto", "center", "start", "end"] }
+spec = "https://drafts.csswg.org/css-rhythm-1/#block-step-align"
+animation_type = "discrete"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
+
+[block-step-round]
+engine = "servo"
+struct = "box"
+keyword = { values = ["up", "down", "nearest"] }
+spec = "https://drafts.csswg.org/css-rhythm-1/#block-step-round"
+animation_type = "discrete"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
+
 [border-spacing]
 type = "BorderSpacing"
 initial = "computed::BorderSpacing::zero()"
@@ -1732,7 +1768,7 @@ spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/-moz-conte
 affects = "paint"
 
 [perspective]
-type = "Perspective"
+type = "box_::NonNegativeLengthOrNone"
 initial = "computed::Perspective::none()"
 struct = "box"
 gecko_ffi_name = "mChildPerspective"

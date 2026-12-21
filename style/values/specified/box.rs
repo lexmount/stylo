@@ -1808,8 +1808,11 @@ impl Parse for ContainerName {
     }
 }
 
+/// A specified `none | <length [0,∞]>` value shared by block-step-size and perspective.
+pub type NonNegativeLengthOrNone = GenericPerspective<NonNegativeLength>;
+
 /// A specified value for the `perspective` property.
-pub type Perspective = GenericPerspective<NonNegativeLength>;
+pub type Perspective = NonNegativeLengthOrNone;
 
 impl Perspective {
     /// Parses a `-webkit-perspective` value.

@@ -464,6 +464,11 @@ kind = "two_properties"
 sub_properties = ["outline-color", "outline-style", "outline-width"]
 spec = "https://drafts.csswg.org/css-ui/#propdef-outline"
 
+[block-step]
+engine = "servo"
+sub_properties = ["block-step-size", "block-step-insert", "block-step-align", "block-step-round"]
+spec = "https://drafts.csswg.org/css-rhythm-1/#block-step"
+
 [columns]
 sub_properties = ["column-width", "column-count"]
 spec = "https://drafts.csswg.org/css-multicol/#propdef-columns"
