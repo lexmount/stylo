@@ -7,6 +7,8 @@
 
 #![deny(unsafe_code)]
 
+use crate::Atom;
+use crate::LocalName as SelectorLocalName;
 use crate::context::QuirksMode;
 use crate::data::ElementData;
 use crate::derives::*;
@@ -23,10 +25,8 @@ use crate::stylesheets::{
     StylesheetInDocument,
 };
 use crate::stylist::CascadeDataDifference;
-use crate::values::specified::position::PositionTryFallbacksItem;
 use crate::values::AtomIdent;
-use crate::Atom;
-use crate::LocalName as SelectorLocalName;
+use crate::values::specified::position::PositionTryFallbacksItem;
 use selectors::parser::{Component, LocalName, Selector};
 
 /// The kind of change that happened for a given rule.
@@ -676,7 +676,12 @@ impl StylesheetInvalidationSet {
                     // Do nothing, this animation can't affect the style of existing elements.
                 }
             },
-            CounterStyle(..) | Property(..) | FontFeatureValues(..) | FontPaletteValues(..) => {
+            CounterStyle(..)
+            | Property(..)
+            | FontFeatureValues(..)
+            | FontPaletteValues(..)
+            | Function(..)
+            | FunctionDeclarations(..) => {
                 debug!(" > Found unsupported rule, marking the whole subtree invalid.");
                 self.invalidate_fully();
             },
@@ -692,9 +697,8 @@ impl StylesheetInvalidationSet {
             ViewTransition(..) => {
                 // @view-transition doesn't affect element styles.
             },
-            CustomMedia(..) => {
-                // @custom-media might be referenced by other rules which we can't get a hand on in
-                // here, so we don't know which elements are affected.
+            SupportsCondition(..) | CustomMedia(..) => {
+                // A definition can be referenced by other rules in this scope.
                 //
                 // TODO: Maybe track referenced custom-media rules like we do for @keyframe?
                 self.invalidate_fully();

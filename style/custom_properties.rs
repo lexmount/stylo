@@ -6,6 +6,8 @@
 //!
 //! [custom]: https://drafts.csswg.org/css-variables/
 
+use crate::applicable_declarations::RevertKind;
+use crate::computed_value_flags::ComputedValueFlags;
 use crate::custom_properties_map::{CustomPropertiesMap, OwnMap};
 use crate::device::Device;
 use crate::dom::AttributeTracker;
@@ -13,7 +15,7 @@ use crate::parser::ParserContext;
 use crate::properties::{CSSWideKeyword, PrioritaryPropertyId, PropertyDeclarationId};
 use crate::properties_and_values::{
     rule::Descriptors as PropertyDescriptors,
-    syntax::Descriptor as SyntaxDescriptor,
+    syntax::{ComponentName, Descriptor as SyntaxDescriptor, data_type::DataType},
     value::{
         AllowComputationallyDependent, ComputedValue as ComputedRegisteredValue,
         SpecifiedIdentFunction, SpecifiedValue as SpecifiedRegisteredValue,
@@ -29,8 +31,10 @@ use crate::typed_om::{
 use crate::values::computed;
 use crate::values::generics::calc::SortKey as AttrUnit;
 use crate::values::specified::{NoCalcLength, ParsedNamespace};
-use crate::{derives::*, Atom, LocalName, Namespace, Prefix};
-use cssparser::{CowRcStr, Delimiter, Parser, SourcePosition, Token, TokenSerializationType};
+use crate::{Atom, LocalName, Namespace, Prefix, derives::*};
+use cssparser::{
+    CowRcStr, Delimiter, Delimiters, Parser, SourcePosition, Token, TokenSerializationType,
+};
 use rustc_hash::FxHashMap;
 use selectors::matching::QuirksMode;
 use selectors::parser::SelectorParseErrorKind;
@@ -42,6 +46,10 @@ use std::num;
 use std::ops::{Index, IndexMut};
 use style_traits::{CssString, CssWriter, ParseError, ParsingMode, StyleParseErrorKind, ToCss};
 use thin_vec::ThinVec;
+
+pub(crate) mod conditional;
+
+use self::conditional::IfFunction;
 
 /// The environment from which to get `env` function values.
 ///
@@ -296,14 +304,45 @@ fn custom_property_name_from_ident(ident: &str) -> Option<Name> {
     parse_name(ident).ok().map(Atom::from)
 }
 
+fn ident_function_parser_context(url_data: &UrlExtraData) -> ParserContext<'_> {
+    ParserContext::new(
+        Origin::Author,
+        url_data,
+        Some(CssRuleType::Style),
+        ParsingMode::DEFAULT,
+        QuirksMode::NoQuirks,
+        Default::default(),
+        None,
+        None,
+        Default::default(),
+    )
+}
+
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
 pub(crate) enum SubstitutionFunctionName {
     Static(Name),
     DynamicIdent(SpecifiedIdentFunction),
+    Unparsed(Box<UnparsedSubstitutionArgument>),
+    Function(Atom, Box<UnparsedSubstitutionArgument>),
+    Conditional(Box<IfFunction>),
+    Invalid,
+}
+
+/// The first argument is substituted before parsing its name and, for attr(), its type.
+/// Keep it separate from the fallback so a substituted comma cannot split it.
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
+pub(crate) struct UnparsedSubstitutionArgument {
+    value: VariableValue,
+    namespaces: Option<ThinVec<(Prefix, Namespace)>>,
+    // The start of the argument inside the function's original, serialized text.
+    offset: usize,
 }
 
 impl SubstitutionFunctionName {
-    fn parse_var<'i, 't>(input: &mut Parser, context: &ParserContext) -> Result<Self, ParseError> {
+    fn parse_custom_property(
+        input: &mut Parser,
+        url_data: &UrlExtraData,
+    ) -> Result<Self, ParseError> {
         if let Ok(name) = input.try_parse(|input| input.expect_ident_cloned()) {
             return match custom_property_name_from_ident(&name) {
                 Some(name) => Ok(Self::Static(name)),
@@ -314,29 +353,27 @@ impl SubstitutionFunctionName {
         }
 
         input.expect_function_matching("ident")?;
+        let context = ident_function_parser_context(url_data);
         Ok(Self::DynamicIdent(SpecifiedIdentFunction::parse(
-            context, input,
+            &context, input,
         )?))
-    }
-
-    fn from_static_name(name: Name) -> Self {
-        Self::Static(name)
     }
 
     pub(crate) fn as_static_name(&self) -> Option<&Name> {
         match *self {
             Self::Static(ref name) => Some(name),
-            Self::DynamicIdent(_) => None,
+            _ => None,
         }
     }
 
-    pub(crate) fn to_resolved_var_name(&self, context: &computed::Context) -> Option<Name> {
+    fn computed_name(&self, context: &computed::Context) -> Option<Name> {
         match *self {
             Self::Static(ref name) => Some(name.clone()),
             Self::DynamicIdent(ref function) => {
                 let ident = function.to_computed_ident(context);
                 custom_property_name_from_ident(ident.0.as_ref())
             },
+            Self::Unparsed(_) | Self::Function(..) | Self::Conditional(_) | Self::Invalid => None,
         }
     }
 
@@ -344,19 +381,26 @@ impl SubstitutionFunctionName {
         matches!(*self, Self::DynamicIdent(ref function) if function.has_font_relative_length())
     }
 
-    fn to_css_string_for_reification(&self) -> String {
+    fn to_css_string_for_reification(&self) -> Result<String, ()> {
         match *self {
-            Self::Static(ref name) => format!("--{}", name),
-            Self::DynamicIdent(ref function) => function.to_css_string(),
+            Self::Static(ref name) => Ok(format!("--{}", name)),
+            Self::DynamicIdent(ref function) => Ok(function.to_css_string()),
+            Self::Unparsed(ref argument) => Parser::new(&argument.value.css)
+                .parse_entirely(|input| {
+                    Self::parse_custom_property(input, &argument.value.url_data)
+                })
+                .map_err(|_| ())?
+                .to_css_string_for_reification(),
+            Self::Function(..) | Self::Conditional(_) | Self::Invalid => Err(()),
         }
     }
-}
 
-fn parse_var_reference_name<'i, 't>(
-    input: &mut Parser,
-    context: &ParserContext,
-) -> Result<SubstitutionFunctionName, ParseError> {
-    SubstitutionFunctionName::parse_var(input, context)
+    fn argument_value(&self) -> Option<&VariableValue> {
+        match self {
+            Self::Unparsed(argument) | Self::Function(_, argument) => Some(&argument.value),
+            _ => None,
+        }
+    }
 }
 
 /// A value for a custom property is just a set of tokens.
@@ -374,7 +418,7 @@ pub struct VariableValue {
     first_token_type: TokenSerializationType,
     last_token_type: TokenSerializationType,
 
-    /// var(), env(), attr() or non-custom property (e.g. through `em`) references.
+    /// Substitution function or non-custom property (e.g. through `em`) references.
     pub references: References,
 
     /// Was this variable value attr tainted before. Used to keep attr tainting
@@ -431,68 +475,77 @@ impl ToTyped for SpecifiedValue {
 }
 
 fn reify_variable_value(value: &VariableValue) -> Result<UnparsedValue, ()> {
-    let mut reference_index = 0;
-    reify_variable_value_range(
-        &value.css,
-        &value.references.refs,
-        &mut reference_index,
-        0,
-        value.css.len(),
-    )
+    reify_variable_value_range(&value.css, &value.references, 0, 0, value.css.len())
 }
 
-/// Reify a slice of the CSS string into UnparsedSegment entries.
-///
-/// References are stored in source order, with outer substitution functions
-/// inserted before references in their fallback. The shared `reference_index`
-/// relies on this ordering to recurse into fallbacks without reprocessing
-/// nested referecences.
 fn reify_variable_value_range(
     css: &str,
-    references: &[SubstitutionFunctionReference],
-    reference_index: &mut usize,
+    references: &References,
+    offset: usize,
     start: usize,
     end: usize,
 ) -> Result<UnparsedValue, ()> {
-    debug_assert!(start <= end);
-    debug_assert!(end <= css.len());
-
     let mut values = ThinVec::new();
     let mut cur_pos = start;
+    reify_variable_references(css, references, offset, &mut cur_pos, &mut values)?;
+    if cur_pos < end {
+        values.push(UnparsedSegment::String(CssString::from(&css[cur_pos..end])));
+    }
+    Ok(values)
+}
 
-    while *reference_index < references.len() {
-        let reference = &references[*reference_index];
-
-        if reference.start >= end {
-            break;
+fn reify_variable_references(
+    css: &str,
+    references: &References,
+    offset: usize,
+    cur_pos: &mut usize,
+    values: &mut UnparsedValue,
+) -> Result<(), ()> {
+    for reference in &references.refs {
+        let start = offset + reference.start;
+        if let SubstitutionFunctionName::Conditional(function) = &reference.name {
+            for argument in function.arguments() {
+                reify_variable_references(
+                    css,
+                    &argument.value.references,
+                    start + argument.offset,
+                    cur_pos,
+                    values,
+                )?;
+            }
+            continue;
         }
-
-        debug_assert!(reference.start >= cur_pos);
-        debug_assert!(reference.start <= reference.end);
-        debug_assert!(reference.end <= css.len());
-
-        if cur_pos < reference.start {
-            values.push(UnparsedSegment::String(CssString::from(
-                &css[cur_pos..reference.start],
-            )));
+        if reference.substitution_kind == SubstitutionFunctionKind::Ident {
+            // Typed OM keeps ident() as text while reifying var() calls in its argument.
+            let SubstitutionFunctionName::Unparsed(argument) = &reference.name else {
+                unreachable!("ident() always retains its argument");
+            };
+            reify_variable_references(
+                css,
+                &argument.value.references,
+                start + argument.offset,
+                cur_pos,
+                values,
+            )?;
+            continue;
         }
-
-        *reference_index += 1;
-
         if reference.substitution_kind != SubstitutionFunctionKind::Var {
             return Err(());
         }
+        if *cur_pos < start {
+            values.push(UnparsedSegment::String(CssString::from(
+                &css[*cur_pos..start],
+            )));
+        }
 
         let (fallback, has_fallback) = if let Some(fallback) = &reference.fallback {
-            debug_assert!(fallback.start.get() < reference.end);
-
             (
                 reify_variable_value_range(
                     css,
-                    references,
-                    reference_index,
-                    fallback.start.get(),
-                    reference.end - 1, // Skip the closing ')'.
+                    &fallback.references,
+                    offset,
+                    offset + fallback.start.get(),
+                    offset + fallback.end,
                 )?,
                 true,
             )
@@ -501,19 +554,14 @@ fn reify_variable_value_range(
         };
 
         values.push(UnparsedSegment::VariableReference(VariableReferenceValue {
-            variable: CssString::from(reference.name.to_css_string_for_reification()),
+            variable: CssString::from(reference.name.to_css_string_for_reification()?),
             fallback,
             has_fallback,
         }));
 
-        cur_pos = reference.end;
+        *cur_pos = offset + reference.end;
     }
-
-    if cur_pos < end {
-        values.push(UnparsedSegment::String(CssString::from(&css[cur_pos..end])));
-    }
-
-    Ok(values)
+    Ok(())
 }
 
 /// A pair of separate CustomPropertiesMaps, split between custom properties
@@ -596,6 +644,44 @@ impl ComputedCustomProperties {
     }
 }
 
+/// Look up the inherited value even when the property's registration disables inheritance.
+pub(crate) fn inherited_custom_property_value<'a>(
+    name: &Name,
+    stylist: &'a Stylist,
+    context: &'a computed::Context<'_>,
+) -> Option<&'a ComputedRegisteredValue> {
+    if let Some(ref scope) = context.function_scope {
+        return scope
+            .parent_variables
+            .get_for_cssom(name)
+            .filter(|value| !scope.awaits_caller_binding(name, value));
+    }
+    let registration = stylist.get_custom_property_registration(name);
+    let properties = if let Some(info) = &context.container_info {
+        info.inherited_style()
+            .map(|style| style.custom_properties())
+    } else if context.is_root_element() {
+        None
+    } else {
+        if !registration.inherits() {
+            context
+                .style()
+                .add_flags(ComputedValueFlags::INHERITS_RESET_STYLE);
+        }
+        Some(context.inherited_custom_properties())
+    };
+    let value = properties
+        .unwrap_or_else(|| stylist.get_custom_property_initial_values())
+        .get(registration, name)?;
+    // The inherited value comes from an already-cascaded style.
+    debug_assert!(
+        !value
+            .as_universal()
+            .is_some_and(|value| value.has_references())
+    );
+    Some(value)
+}
+
 /// Both specified and computed values are VariableValues, the difference is
 /// whether var() functions are expanded.
 pub type SpecifiedValue = VariableValue;
@@ -605,10 +691,10 @@ pub type ComputedValue = VariableValue;
 
 /// Set of flags to references this custom property makes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, MallocSizeOf, ToShmem)]
-pub struct ReferenceFlags(u8);
+pub struct ReferenceFlags(u16);
 
 bitflags! {
-    impl ReferenceFlags : u8 {
+    impl ReferenceFlags : u16 {
         /// At least one custom property depends on font-relative units.
         const FONT_UNITS = 1 << 0;
         /// At least one custom property depends on root element's font-relative units.
@@ -631,6 +717,17 @@ bitflags! {
         const ENV = 1 << 6;
         /// At least one var() reference.
         const VAR = 1 << 7;
+        /// At least one inherit() reference.
+        const INHERIT = 1 << 8;
+        /// At least one custom function call, which can read bindings in the caller's frame.
+        const FUNCTION = 1 << 9;
+        /// At least one ident() reference.
+        const IDENT = 1 << 10;
+        /// At least one inline conditional can read styles or select a branch.
+        const IF = 1 << 11;
+        /// References whose values may depend on the element's attributes or custom properties.
+        const CASCADE_DEPENDENCIES =
+            Self::ATTR.0 | Self::VAR.0 | Self::INHERIT.0 | Self::FUNCTION.0 | Self::IDENT.0 | Self::IF.0;
     }
 }
 
@@ -643,28 +740,21 @@ impl ReferenceFlags {
         // On the root element, rem etc refer to the root's own dependencies.
         if is_root_element {
             if self.intersects(Self::ROOT_FONT_UNITS) {
-                self.remove(Self::ROOT_FONT_UNITS);
                 self |= Self::FONT_UNITS;
             }
             if self.intersects(Self::ROOT_LH_UNITS) {
-                self.remove(Self::ROOT_LH_UNITS);
                 self |= Self::LH_UNITS;
             }
         }
 
-        for (_, r) in self.iter_names() {
-            let single = match r {
-                Self::FONT_UNITS => SingleNonCustomReference::FontUnits,
-                Self::LH_UNITS => SingleNonCustomReference::LhUnits,
-                Self::COLOR_SCHEME => SingleNonCustomReference::ColorScheme,
-                Self::ROOT_FONT_UNITS
-                | Self::ROOT_LH_UNITS
-                | Self::VAR
-                | Self::ENV
-                | Self::ATTR => continue,
-                _ => unreachable!("Unexpected single bit value"),
-            };
-            f(single);
+        for (flag, reference) in [
+            (Self::FONT_UNITS, SingleNonCustomReference::FontUnits),
+            (Self::LH_UNITS, SingleNonCustomReference::LhUnits),
+            (Self::COLOR_SCHEME, SingleNonCustomReference::ColorScheme),
+        ] {
+            if self.intersects(flag) {
+                f(reference);
+            }
         }
     }
 
@@ -743,8 +833,8 @@ impl<T> IndexMut<SingleNonCustomReference> for NonCustomReferenceMap<T> {
     }
 }
 
-/// Substitution function source: var, env, attr.
-#[derive(Copy, Clone, Debug, MallocSizeOf, Hash, Eq, PartialEq, ToShmem, Parse)]
+/// The function that produces a substitution value.
+#[derive(Copy, Clone, Debug, MallocSizeOf, Hash, Eq, PartialEq, ToShmem)]
 pub enum SubstitutionFunctionKind {
     /// CSS variable / custom property
     Var,
@@ -752,6 +842,29 @@ pub enum SubstitutionFunctionKind {
     Env,
     /// DOM attribute
     Attr,
+    /// Parent's computed value of a custom property
+    Inherit,
+    /// An identifier built from strings, identifiers and integers.
+    Ident,
+    /// An inline conditional substitution.
+    If,
+    /// A named function defined by `@function`.
+    Function,
+}
+
+impl SubstitutionFunctionKind {
+    /// Resolve a built-in substitution function by name.
+    pub fn from_ident(name: &str) -> Result<Self, ()> {
+        cssparser::match_ignore_ascii_case! { name,
+            "var" => Ok(Self::Var),
+            "env" => Ok(Self::Env),
+            "attr" => Ok(Self::Attr),
+            "inherit" => Ok(Self::Inherit),
+            "ident" => cfg!(feature = "moli").then_some(Self::Ident).ok_or(()),
+            "if" => cfg!(feature = "moli").then_some(Self::If).ok_or(()),
+            _ => Err(()),
+        }
+    }
 }
 
 /// A wrapper map that encapsulates both the custom properties and attributes
@@ -819,9 +932,10 @@ impl ComputedSubstitutionFunctions {
     }
 }
 
-#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem, Parse)]
+#[derive(Clone, Debug, Default, MallocSizeOf, PartialEq, ToShmem, Parse)]
 enum AttributeType {
     Invalid,
+    #[default]
     None,
     RawString,
     Type(SyntaxDescriptor),
@@ -829,10 +943,43 @@ enum AttributeType {
 }
 
 /// Data specific to an attr() call like type and namespace.
-#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
+#[derive(Clone, Debug, Default, MallocSizeOf, PartialEq, ToShmem)]
 pub struct AttributeData {
     kind: AttributeType,
     namespace: ParsedNamespace,
+}
+
+impl AttributeData {
+    pub(crate) fn is_typed(&self) -> bool {
+        matches!(self.kind, AttributeType::Type(..))
+    }
+
+    pub(crate) fn value_matches_type(&self, attr: &str, url_data: &UrlExtraData) -> bool {
+        match &self.kind {
+            AttributeType::Type(syntax) => parse_typed_attr_value(attr, syntax, url_data).is_some(),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn untyped_value_is_valid(
+        &self,
+        name: &Name,
+        attribute_tracker: &mut AttributeTracker,
+    ) -> bool {
+        let ParsedNamespace::Known(namespace) = &self.namespace else {
+            return false;
+        };
+        let Some(attr) = LocalName::with_name(name, |local_name| {
+            attribute_tracker.query(local_name, namespace)
+        }) else {
+            return false;
+        };
+        match self.kind {
+            AttributeType::None | AttributeType::RawString => true,
+            AttributeType::Unit(_) => parse_attr_number_token(&attr).is_some(),
+            AttributeType::Invalid | AttributeType::Type(_) => false,
+        }
+    }
 }
 
 /// For a CSS string, the range, counted in bytes, that is attr()-tainted.
@@ -892,10 +1039,9 @@ impl AttrTaint {
 /// The fallback of a particular value.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
 pub struct VariableFallback {
-    // NOTE(emilio): We don't track fallback end, because we rely on the missing closing
-    // parenthesis, if any, to be inserted, which means that we can rely on our end being
-    // reference.end - 1.
+    // Both offsets exclude the optional surrounding braces.
     start: num::NonZeroUsize,
+    end: usize,
     first_token_type: TokenSerializationType,
     last_token_type: TokenSerializationType,
     /// References from this fallback value.
@@ -922,8 +1068,58 @@ pub(crate) struct SubstitutionFunctionReference {
 impl SubstitutionFunctionReference {
     /// Whether we're an attr(... type(...)) reference.
     pub fn is_attr_with_type(&self) -> bool {
-        self.substitution_kind == SubstitutionFunctionKind::Attr
-            && matches!(self.attribute_data.kind, AttributeType::Type(..))
+        self.substitution_kind == SubstitutionFunctionKind::Attr && self.attribute_data.is_typed()
+    }
+
+    pub(crate) fn argument_value(&self) -> Option<&VariableValue> {
+        self.name.argument_value()
+    }
+
+    pub(crate) fn resolve_argument(
+        &self,
+        substitution_functions: &ComputedSubstitutionFunctions,
+        stylist: &Stylist,
+        computed_context: &computed::Context,
+        attribute_tracker: &mut AttributeTracker,
+        traversal: &mut SubstitutionTraversal,
+    ) -> (Option<(Name, Cow<'_, AttributeData>)>, bool) {
+        let SubstitutionFunctionName::Unparsed(argument) = &self.name else {
+            let parsed = self
+                .name
+                .computed_name(computed_context)
+                .map(|name| (name, Cow::Borrowed(&self.attribute_data)));
+            return (parsed, false);
+        };
+        let Ok(substituted) = substitute_internal(
+            &argument.value,
+            substitution_functions,
+            stylist,
+            computed_context,
+            attribute_tracker,
+            traversal,
+            None,
+            None,
+        ) else {
+            return (None, false);
+        };
+        let namespaces = argument
+            .namespaces
+            .as_ref()
+            .map(|namespaces| namespaces.iter().cloned().collect::<FxHashMap<_, _>>());
+        let parsed = Parser::new(&substituted.css)
+            .parse_entirely(|input| {
+                parse_substitution_name(
+                    input,
+                    self.substitution_kind,
+                    namespaces.as_ref(),
+                    &argument.value.url_data,
+                )
+            })
+            .ok()
+            .and_then(|(name, data)| {
+                Some((name.computed_name(computed_context)?, Cow::Owned(data)))
+            });
+        (parsed, substituted.attr_tainted)
     }
 }
 
@@ -953,6 +1149,46 @@ impl ReferenceFlags {
             mask |= ReferenceFlags::ROOT_DEPENDENCIES
         }
         self & mask
+    }
+}
+
+#[derive(Default)]
+struct ValueEndRecovery {
+    suffix: String,
+    drop_trailing_backslash: bool,
+    track_custom_functions: bool,
+}
+
+impl ValueEndRecovery {
+    fn for_nested_value(&self) -> Self {
+        Self {
+            track_custom_functions: self.track_custom_functions,
+            ..Self::default()
+        }
+    }
+
+    fn replace_trailing_escape(&mut self) {
+        self.drop_trailing_backslash = true;
+        self.suffix.push('�');
+    }
+
+    fn added_bytes(&self) -> usize {
+        self.suffix.len() - usize::from(self.drop_trailing_backslash)
+    }
+
+    fn apply<'i>(&self, css: &'i str) -> Cow<'i, str> {
+        if self.suffix.is_empty() {
+            return Cow::Borrowed(css);
+        }
+        let css = if self.drop_trailing_backslash {
+            css.strip_suffix('\\').unwrap()
+        } else {
+            css
+        };
+        let mut recovered = String::with_capacity(css.len() + self.suffix.len());
+        recovered.push_str(css);
+        recovered.push_str(&self.suffix);
+        Cow::Owned(recovered)
     }
 }
 
@@ -991,6 +1227,8 @@ impl VariableValue {
         css: &str,
         css_first_token_type: TokenSerializationType,
         css_last_token_type: TokenSerializationType,
+        trim_leading_comments: bool,
+        trim_trailing_comments: bool,
         attr_taint: Option<&mut AttrTaint>,
     ) -> Result<(), ()> {
         /// Prevent values from getting terribly big since you can use custom
@@ -1005,6 +1243,14 @@ impl VariableValue {
         if self.css.len() + css.len() > MAX_VALUE_LENGTH_IN_BYTES {
             return Err(());
         }
+
+        let (css, css_first_token_type, css_last_token_type) = trim_substitution_comments(
+            css,
+            css_first_token_type,
+            css_last_token_type,
+            trim_leading_comments,
+            trim_trailing_comments,
+        );
 
         // This happens e.g. between two subsequent var() functions:
         // `var(--a)var(--b)`.
@@ -1039,39 +1285,60 @@ impl VariableValue {
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,
         url_data: &UrlExtraData,
     ) -> Result<Self, ParseError> {
+        Self::parse_with_recovery(
+            input,
+            namespaces,
+            url_data,
+            &mut ValueEndRecovery::default(),
+        )
+    }
+
+    /// Parse a descriptor or argument in a custom function evaluation.
+    pub(crate) fn parse_function_value(
+        input: &mut Parser,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        url_data: &UrlExtraData,
+    ) -> Result<Self, ParseError> {
+        let mut recovery = ValueEndRecovery {
+            track_custom_functions: true,
+            ..Default::default()
+        };
+        Self::parse_with_recovery(input, namespaces, url_data, &mut recovery)
+    }
+
+    fn parse_with_recovery(
+        input: &mut Parser,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        url_data: &UrlExtraData,
+        end_recovery: &mut ValueEndRecovery,
+    ) -> Result<Self, ParseError> {
         let mut references = References::default();
-        let mut missing_closing_characters = String::new();
         let start_position = input.position();
-        let (first_token_type, last_token_type) = parse_declaration_value(
+        let tokens = parse_declaration_value(
             input,
             start_position,
             namespaces,
             url_data,
             &mut references,
-            &mut missing_closing_characters,
+            end_recovery,
         )?;
-        let mut css = input
-            .slice_from(start_position)
-            .trim_ascii_start()
-            .to_owned();
-        if !missing_closing_characters.is_empty() {
-            // Unescaped backslash at EOF in a quoted string is ignored.
-            if css.ends_with("\\")
-                && matches!(missing_closing_characters.as_bytes()[0], b'"' | b'\'')
-            {
-                css.pop();
-            }
-            css.push_str(&missing_closing_characters);
-        }
+        // Trim trailing whitespace tokens without trimming whitespace inside a token, such as
+        // an escaped space at the end of an identifier. Keep whitespace before an implied closer.
+        let (end_position, last_token_type) = tokens
+            .trailing_whitespace
+            .filter(|_| end_recovery.suffix.is_empty())
+            .unwrap_or((input.position(), tokens.last));
+        let mut css = end_recovery
+            .apply(input.slice(start_position..end_position).trim_ascii_start())
+            .into_owned();
 
-        css.truncate(css.trim_ascii_end().len());
         css.shrink_to_fit();
         references.refs.shrink_to_fit();
 
         Ok(Self {
             css,
             url_data: url_data.clone(),
-            first_token_type,
+            first_token_type: tokens.first,
             last_token_type,
             references,
             explicitly_attr_tainted: false,
@@ -1162,32 +1429,274 @@ impl VariableValue {
         &self.css
     }
 
+    /// Visit the custom functions named in a function descriptor or argument.
+    pub fn for_each_custom_function(&self, mut visit: impl FnMut(&Atom)) {
+        let mut pending = SmallVec::<[_; 4]>::new();
+        pending.push(&self.references);
+        while let Some(references) = pending.pop() {
+            for reference in &references.refs {
+                if let SubstitutionFunctionName::Function(name, _) = &reference.name {
+                    visit(name);
+                }
+                if let Some(argument) = reference.argument_value() {
+                    pending.push(&argument.references);
+                }
+                if let Some(fallback) = &reference.fallback {
+                    pending.push(&fallback.references);
+                }
+            }
+        }
+    }
+
     /// Returns whether this variable value has any reference to the environment or other
     /// variables.
     pub fn has_references(&self) -> bool {
         self.references.has_references()
     }
 
-    /// Returns the attribute references in this variable value, if any.
-    pub fn collect_attribute_references(&self, references: &mut AttrReferenceSet) {
-        self.references.refs.iter().for_each(|r| {
-            if r.substitution_kind == SubstitutionFunctionKind::Attr {
-                // For a non-ascii-lowercase attribute, whether we match
-                // case-sensitively depends on whether the element we're
-                // matching against is an HTML element in an HTML document.
-                // So to simplify invalidation we collect both potential
-                // references here.
-                let Some(name) = r.name.as_static_name() else {
-                    return;
+    /// Collect attribute names, returning whether substitution can produce a dynamic name.
+    pub fn collect_attribute_references(&self, references: &mut AttrReferenceSet) -> bool {
+        let mut dynamic = false;
+        let mut stack = SmallVec::<[&References; 5]>::new();
+        stack.push(&self.references);
+        while let Some(refs) = stack.pop() {
+            for reference in &refs.refs {
+                if let Some(fallback) = &reference.fallback {
+                    stack.push(&fallback.references);
+                }
+                if let Some(argument) = reference.argument_value() {
+                    dynamic |= reference.substitution_kind == SubstitutionFunctionKind::Attr;
+                    stack.push(&argument.references);
+                }
+                if let SubstitutionFunctionName::Conditional(function) = &reference.name {
+                    stack.extend(function.arguments().map(|arg| &arg.value.references));
+                }
+                if reference.substitution_kind != SubstitutionFunctionKind::Attr {
+                    continue;
+                }
+                let Some(name) = reference.name.as_static_name() else {
+                    continue;
                 };
+                // Attribute matching can be ASCII-insensitive in HTML.
                 references.insert(name.clone().into());
                 let lowercase = name.to_ascii_lowercase();
                 if *name != lowercase {
                     references.insert(lowercase.into());
                 }
             }
-        })
+        }
+        dynamic
     }
+}
+
+fn parse_attr_arguments(
+    input: &mut Parser,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+) -> Result<(Name, AttributeData), ParseError> {
+    let mut namespace = ParsedNamespace::default();
+    if let Some(namespaces) = namespaces {
+        if let Ok(ns) = input.try_parse(|input| ParsedNamespace::parse(namespaces, input)) {
+            namespace = ns;
+            // A namespace separator must be immediately followed by the name.
+            let state = input.state();
+            let result = match input.next_including_whitespace()? {
+                Token::Ident(_) => Ok(()),
+                _ => Err(ParseError::unexpected_token()),
+            };
+            input.reset(&state);
+            result?;
+        }
+    }
+    let name = Atom::from(input.expect_ident()?.as_ref());
+    let kind = parse_attr_type(input);
+    Ok((name, AttributeData { kind, namespace }))
+}
+
+struct DeclarationValueTokens {
+    first: TokenSerializationType,
+    last: TokenSerializationType,
+    /// The start of the trailing whitespace and the type of the preceding token.
+    trailing_whitespace: Option<(SourcePosition, TokenSerializationType)>,
+}
+
+fn parse_substitution_name(
+    input: &mut Parser,
+    kind: SubstitutionFunctionKind,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+    url_data: &UrlExtraData,
+) -> Result<(SubstitutionFunctionName, AttributeData), ParseError> {
+    let name = match kind {
+        SubstitutionFunctionKind::Var | SubstitutionFunctionKind::Inherit => {
+            SubstitutionFunctionName::parse_custom_property(input, url_data)?
+        },
+        SubstitutionFunctionKind::Env => {
+            // The environment only exposes unindexed names.
+            SubstitutionFunctionName::Static(Atom::from(input.expect_ident()?.as_ref()))
+        },
+        SubstitutionFunctionKind::Attr => {
+            let (name, data) = parse_attr_arguments(input, namespaces)?;
+            return Ok((SubstitutionFunctionName::Static(name), data));
+        },
+        SubstitutionFunctionKind::Ident
+        | SubstitutionFunctionKind::If
+        | SubstitutionFunctionKind::Function => {
+            unreachable!("The function does not take a lookup name")
+        },
+    };
+    Ok((name, AttributeData::default()))
+}
+
+/// Parse a free-form argument, reporting whether a surrounding brace had to be closed at EOF.
+/// <https://drafts.csswg.org/css-values-5/#component-function-commas>
+fn parse_free_form_argument<'i, T>(
+    input: &mut Parser<'i>,
+    delimiters: Delimiters,
+    parse: impl FnOnce(&mut Parser<'i>) -> Result<T, ParseError>,
+) -> Result<(T, bool), ParseError> {
+    if input
+        .try_parse(|input| input.expect_curly_bracket_block())
+        .is_err()
+    {
+        return input
+            .parse_until_before(delimiters, parse)
+            .map(|value| (value, false));
+    }
+
+    let (value, inner_end) = input.parse_nested_block(|input| {
+        let value = parse(input)?;
+        Ok((value, input.position()))
+    })?;
+    Ok((value, inner_end == input.position()))
+}
+
+/// Parse one comma-delimited argument in a custom function call.
+pub(crate) fn parse_custom_function_argument<'i, T>(
+    input: &mut Parser<'i>,
+    parse: impl FnOnce(&mut Parser<'i>) -> Result<T, ParseError>,
+) -> Result<Option<T>, ParseError> {
+    input.parse_until_before(Delimiter::Comma, |input| {
+        if input.is_exhausted() {
+            return Ok(None);
+        }
+        let (argument, _) = parse_free_form_argument(input, Delimiter::CurlyBracketBlock, |input| {
+            if input.is_exhausted() {
+                return Err(ParseError::unexpected_token());
+            }
+            parse(input)
+        })?;
+        Ok(Some(argument))
+    })
+}
+
+fn parse_substitution_first_argument(
+    input: &mut Parser,
+    function_start: SourcePosition,
+    kind: SubstitutionFunctionKind,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+    url_data: &UrlExtraData,
+    end_recovery: &mut ValueEndRecovery,
+) -> Result<(SubstitutionFunctionName, AttributeData), ParseError> {
+    let mut references = References::default();
+    let mut recovery = end_recovery.for_nested_value();
+    let ((start, end, tokens), unclosed) = parse_free_form_argument(
+        input,
+        Delimiter::Comma | Delimiter::CurlyBracketBlock,
+        |input| {
+            input.skip_whitespace();
+            if input.is_exhausted() {
+                return Err(ParseError::unexpected_token());
+            }
+            let start = input.position();
+            let tokens = parse_declaration_value(
+                input,
+                start,
+                namespaces,
+                url_data,
+                &mut references,
+                &mut recovery,
+            )?;
+            Ok((start, input.position(), tokens))
+        },
+    )?;
+    let (end, last_token_type) = tokens
+        .trailing_whitespace
+        .filter(|_| recovery.suffix.is_empty())
+        .unwrap_or((end, tokens.last));
+    let css = recovery.apply(input.slice(start..end));
+    end_recovery.suffix.push_str(&recovery.suffix);
+    end_recovery.drop_trailing_backslash |= recovery.drop_trailing_backslash;
+    if unclosed {
+        end_recovery.suffix.push('}');
+    }
+
+    if kind != SubstitutionFunctionKind::Ident && !references.has_references() {
+        let parsed = Parser::new(&css)
+            .parse_entirely(|input| parse_substitution_name(input, kind, namespaces, url_data));
+        return Ok(parsed.unwrap_or((SubstitutionFunctionName::Invalid, AttributeData::default())));
+    }
+
+    let namespaces = if kind == SubstitutionFunctionKind::Attr {
+        namespaces.map(|map| {
+            map.iter()
+                .map(|(prefix, namespace)| (prefix.clone(), namespace.clone()))
+                .collect()
+        })
+    } else {
+        None
+    };
+    let value = VariableValue {
+        css: css.into_owned(),
+        url_data: url_data.clone(),
+        references,
+        first_token_type: tokens.first,
+        last_token_type,
+        explicitly_attr_tainted: false,
+    };
+    Ok((
+        SubstitutionFunctionName::Unparsed(Box::new(UnparsedSubstitutionArgument {
+            value,
+            namespaces,
+            offset: start.byte_index() - function_start.byte_index(),
+        })),
+        AttributeData::default(),
+    ))
+}
+
+fn parse_substitution_fallback(
+    input: &mut Parser,
+    input_start: SourcePosition,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+    url_data: &UrlExtraData,
+    end_recovery: &mut ValueEndRecovery,
+) -> Result<VariableFallback, ParseError> {
+    // Legacy unbraced fallbacks can also contain commas and curly blocks.
+    let (fallback, unclosed) = parse_free_form_argument(input, Delimiter::None, |input| {
+        input.skip_whitespace();
+        let start =
+            num::NonZeroUsize::new(input.position().byte_index() - input_start.byte_index())
+                .unwrap();
+        let mut references = References::default();
+        let tokens = parse_declaration_value(
+            input,
+            input_start,
+            namespaces,
+            url_data,
+            &mut references,
+            end_recovery,
+        )?;
+        Ok(VariableFallback {
+            start,
+            end: input.position().byte_index() - input_start.byte_index()
+                + end_recovery.added_bytes(),
+            first_token_type: tokens.first,
+            last_token_type: tokens.last,
+            references,
+        })
+    })?;
+    if unclosed {
+        end_recovery.suffix.push('}');
+    }
+    Ok(fallback)
 }
 
 /// <https://drafts.csswg.org/css-syntax-3/#typedef-declaration-value>
@@ -1197,8 +1706,8 @@ fn parse_declaration_value(
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     url_data: &UrlExtraData,
     references: &mut References,
-    missing_closing_characters: &mut String,
-) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
+    end_recovery: &mut ValueEndRecovery,
+) -> Result<DeclarationValueTokens, ParseError> {
     input.parse_until_before(Delimiter::Bang | Delimiter::Semicolon, |input| {
         parse_declaration_value_block(
             input,
@@ -1206,9 +1715,23 @@ fn parse_declaration_value(
             namespaces,
             url_data,
             references,
-            missing_closing_characters,
+            end_recovery,
         )
     })
+}
+
+fn has_unescaped_trailing_backslash(text: &str) -> bool {
+    !text
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'\\')
+        .count()
+        .is_multiple_of(2)
+}
+
+fn has_unescaped_suffix(text: &str, delimiter: char) -> bool {
+    text.strip_suffix(delimiter)
+        .is_some_and(|prefix| !has_unescaped_trailing_backslash(prefix))
 }
 
 /// Like parse_declaration_value, but accept `!` and `;` since they are only invalid at the top level.
@@ -1218,11 +1741,12 @@ fn parse_declaration_value_block(
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     url_data: &UrlExtraData,
     references: &mut References,
-    missing_closing_characters: &mut String,
-) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
+    end_recovery: &mut ValueEndRecovery,
+) -> Result<DeclarationValueTokens, ParseError> {
     let mut is_first = true;
     let mut first_token_type = TokenSerializationType::Nothing;
     let mut last_token_type = TokenSerializationType::Nothing;
+    let mut trailing_whitespace = None;
     let mut prev_reference_index: Option<usize> = None;
     loop {
         let token_start = input.position();
@@ -1233,6 +1757,11 @@ fn parse_declaration_value_block(
         let prev_token_type = last_token_type;
         let serialization_type = token.serialization_type();
         last_token_type = serialization_type;
+        if serialization_type == TokenSerializationType::WhiteSpace {
+            trailing_whitespace.get_or_insert((token_start, prev_token_type));
+        } else {
+            trailing_whitespace = None;
+        }
         if is_first {
             first_token_type = last_token_type;
             is_first = false;
@@ -1248,13 +1777,13 @@ fn parse_declaration_value_block(
                         namespaces,
                         url_data,
                         references,
-                        missing_closing_characters,
+                        end_recovery,
                     )?;
                     inner_end_position = Some(input.position());
                     Ok(result)
                 })?;
                 if inner_end_position.unwrap() == input.position() {
-                    missing_closing_characters.push_str($closing);
+                    end_recovery.suffix.push_str($closing);
                 }
                 result
             }};
@@ -1266,7 +1795,7 @@ fn parse_declaration_value_block(
             Token::Comment(_) => {
                 let token_slice = input.slice_from(token_start);
                 if !token_slice.ends_with("*/") {
-                    missing_closing_characters.push_str(if token_slice.ends_with('*') {
+                    end_recovery.suffix.push_str(if token_slice.ends_with('*') {
                         "/"
                     } else {
                         "*/"
@@ -1296,157 +1825,155 @@ fn parse_declaration_value_block(
             Token::Function(ref name) => {
                 let substitution_kind = SubstitutionFunctionKind::from_ident(name).ok();
                 if let Some(substitution_kind) = substitution_kind {
-                    let our_ref_index = references.refs.len();
-                    let mut input_end_position = None;
-                    let fallback = input.parse_nested_block(|input| {
-                        let mut namespace = ParsedNamespace::Known(Namespace::default());
-                        if substitution_kind == SubstitutionFunctionKind::Attr {
-                            if let Some(namespaces) = namespaces {
-                                if let Ok(ns) = input
-                                    .try_parse(|input| ParsedNamespace::parse(namespaces, input))
-                                {
-                                    namespace = ns;
-                                    let prev = input.state();
-                                    let next = match *input.next_including_whitespace()? {
-                                        Token::Ident(_) => Ok(()),
-                                        _ => Err(ParseError::unexpected_token()),
-                                    };
-                                    input.reset(&prev);
-                                    next?;
-                                }
+                    let (name, attribute_data, fallback, inner_end) =
+                        input.parse_nested_block(|input| {
+                            if substitution_kind == SubstitutionFunctionKind::If {
+                                let function = IfFunction::parse(
+                                    input,
+                                    token_start,
+                                    namespaces,
+                                    url_data,
+                                    end_recovery,
+                                )?;
+                                return Ok((
+                                    SubstitutionFunctionName::Conditional(Box::new(function)),
+                                    AttributeData::default(),
+                                    None,
+                                    input.position(),
+                                ));
                             }
-                        }
-                        // TODO(emilio): For env() this should be <custom-ident> per spec, but no other browser does
-                        // that, see https://github.com/w3c/csswg-drafts/issues/3262.
-                        let name = if substitution_kind == SubstitutionFunctionKind::Var {
-                            let context = ParserContext::new(
-                                Origin::Author,
-                                url_data,
-                                Some(CssRuleType::Style),
-                                ParsingMode::DEFAULT,
-                                QuirksMode::NoQuirks,
-                                /* namespaces = */ Default::default(),
-                                None,
-                                None,
-                                Default::default(),
-                            );
-                            parse_var_reference_name(input, &context)?
-                        } else {
-                            SubstitutionFunctionName::from_static_name(Atom::from(
-                                input.expect_ident()?.as_ref(),
-                            ))
-                        };
-                        if name.has_font_relative_length() {
-                            references.flags.insert(ReferenceFlags::FONT_UNITS);
-                        }
-
-                        // Indexed environment variables accept one or more non-negative
-                        // integer indices between their name and optional fallback.
-                        if substitution_kind == SubstitutionFunctionKind::Env {
-                            loop {
-                                let state = input.state();
-                                match input.next() {
-                                    Ok(&Token::Number {
-                                        has_sign: false,
-                                        int_value: Some(index),
-                                        ..
-                                    }) if index >= 0 => {},
-                                    _ => {
-                                        input.reset(&state);
-                                        break;
-                                    },
-                                }
-                            }
-                        }
-
-                        let attribute_kind = if substitution_kind == SubstitutionFunctionKind::Attr
-                        {
-                            parse_attr_type(input)
-                        } else {
-                            AttributeType::None
-                        };
-
-                        // We want the order of the references to match source order. So we need to reserve our slot
-                        // now, _before_ parsing our fallback. Note that we don't care if parsing fails after all, since
-                        // if this fails we discard the whole result anyways.
-                        let start = token_start.byte_index() - input_start.byte_index();
-                        references.refs.push(SubstitutionFunctionReference {
-                            name,
-                            start,
-                            // To be fixed up after parsing fallback and auto-closing via our_ref_index.
-                            end: start,
-                            prev_token_type,
-                            // To be fixed up (if needed) on the next loop iteration via prev_reference_index.
-                            next_token_type: TokenSerializationType::Nothing,
-                            // To be fixed up after parsing fallback.
-                            fallback: None,
-                            attribute_data: AttributeData {
-                                kind: attribute_kind,
-                                namespace,
-                            },
-                            substitution_kind,
-                        });
-
-                        let mut fallback = None;
-                        if input.try_parse(|input| input.expect_comma()).is_ok() {
-                            input.skip_whitespace();
-                            let fallback_start = num::NonZeroUsize::new(
-                                input.position().byte_index() - input_start.byte_index(),
-                            )
-                            .unwrap();
-                            let mut references = References::default();
-                            // NOTE(emilio): Intentionally using parse_declaration_value rather than
-                            // parse_declaration_value_block, since that's what parse_fallback used to do.
-                            let (first, last) = parse_declaration_value(
+                            let (name, attribute_data) = parse_substitution_first_argument(
                                 input,
-                                input_start,
+                                token_start,
+                                substitution_kind,
                                 namespaces,
                                 url_data,
-                                &mut references,
-                                missing_closing_characters,
+                                end_recovery,
                             )?;
-                            fallback = Some(VariableFallback {
-                                start: fallback_start,
-                                first_token_type: first,
-                                last_token_type: last,
-                                references,
-                            });
-                            input_end_position = Some(input.position());
-                        } else {
-                            let state = input.state();
-                            // We still need to consume the rest of the potentially-unclosed
-                            // tokens, but make sure to not consume tokens that would otherwise be
-                            // invalid, by calling reset().
+                            let fallback = if substitution_kind != SubstitutionFunctionKind::Ident
+                                && input.try_parse(|input| input.expect_comma()).is_ok()
+                            {
+                                Some(parse_substitution_fallback(
+                                    input,
+                                    input_start,
+                                    namespaces,
+                                    url_data,
+                                    end_recovery,
+                                )?)
+                            } else {
+                                None
+                            };
+                            // Only whitespace and comments may follow a braced argument.
+                            input.expect_exhausted()?;
                             parse_declaration_value_block(
                                 input,
                                 input_start,
                                 namespaces,
                                 url_data,
-                                references,
-                                missing_closing_characters,
+                                &mut References::default(),
+                                end_recovery,
                             )?;
-                            input_end_position = Some(input.position());
-                            input.reset(&state);
-                        }
-                        Ok(fallback)
-                    })?;
-                    if input_end_position.unwrap() == input.position() {
-                        missing_closing_characters.push(')');
+                            Ok((name, attribute_data, fallback, input.position()))
+                        })?;
+                    if inner_end == input.position() {
+                        end_recovery.suffix.push(')');
                     }
-                    prev_reference_index = Some(our_ref_index);
-                    let reference = &mut references.refs[our_ref_index];
-                    reference.end = input.position().byte_index() - input_start.byte_index()
-                        + missing_closing_characters.len();
-                    reference.fallback = fallback;
+
                     references.flags |= match substitution_kind {
                         SubstitutionFunctionKind::Var => ReferenceFlags::VAR,
                         SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
                         SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
+                        SubstitutionFunctionKind::Inherit => ReferenceFlags::INHERIT,
+                        SubstitutionFunctionKind::Ident => ReferenceFlags::IDENT,
+                        SubstitutionFunctionKind::If => ReferenceFlags::IF,
+                        SubstitutionFunctionKind::Function => unreachable!(),
                     };
-                    // Bubble up flags from our fallback, so we know what we might reference from the outer scope.
-                    if let Some(ref fb) = reference.fallback {
-                        references.flags |= fb.references.flags;
+                    if let Some(argument) = name.argument_value() {
+                        references.flags |= argument.references.flags;
                     }
+                    if let SubstitutionFunctionName::Conditional(function) = &name {
+                        for argument in function.arguments() {
+                            references.flags |=
+                                argument.value.references.flags & !ReferenceFlags::NON_CUSTOM;
+                        }
+                    }
+                    if name.has_font_relative_length() {
+                        references.flags.insert(ReferenceFlags::FONT_UNITS);
+                    }
+                    if let Some(ref fallback) = fallback {
+                        references.flags |= fallback.references.flags;
+                    }
+
+                    prev_reference_index = Some(references.refs.len());
+                    references.refs.push(SubstitutionFunctionReference {
+                        name,
+                        start: token_start.byte_index() - input_start.byte_index(),
+                        end: input.position().byte_index() - input_start.byte_index()
+                            + end_recovery.added_bytes(),
+                        prev_token_type,
+                        next_token_type: TokenSerializationType::Nothing,
+                        fallback,
+                        attribute_data,
+                        substitution_kind,
+                    });
+                } else if end_recovery.track_custom_functions && parse_name(name).is_ok() {
+                    let name = Atom::from(name.as_ref());
+                    let mut recovery = end_recovery.for_nested_value();
+                    let (value, offset, inner_end) = input.parse_nested_block(|input| {
+                        input.skip_whitespace();
+                        let start = input.state();
+                        while !input.is_exhausted() {
+                            parse_custom_function_argument(input, |input| {
+                                while let Ok(token) = input.next() {
+                                    // The braces group an argument and do not become part
+                                    // of its declaration value.
+                                    if matches!(token, Token::Delim('!') | Token::Semicolon) {
+                                        return Err(ParseError::unexpected_token());
+                                    }
+                                }
+                                Ok(())
+                            })?;
+                            if !input.is_exhausted() {
+                                input.expect_comma()?;
+                            }
+                        }
+                        input.reset(&start);
+                        let offset = start.position().byte_index() - token_start.byte_index();
+                        let value = VariableValue::parse_with_recovery(
+                            input,
+                            namespaces,
+                            url_data,
+                            &mut recovery,
+                        )?;
+                        Ok((value, offset, input.position()))
+                    })?;
+                    end_recovery.suffix.push_str(&recovery.suffix);
+                    end_recovery.drop_trailing_backslash |= recovery.drop_trailing_backslash;
+                    if inner_end == input.position() {
+                        end_recovery.suffix.push(')');
+                    }
+                    references.flags |= value.references.flags | ReferenceFlags::FUNCTION;
+                    let namespaces = namespaces
+                        .map(|ns| ns.iter().map(|(p, n)| (p.clone(), n.clone())).collect());
+                    prev_reference_index = Some(references.refs.len());
+                    references.refs.push(SubstitutionFunctionReference {
+                        name: SubstitutionFunctionName::Function(
+                            name,
+                            Box::new(UnparsedSubstitutionArgument {
+                                value,
+                                namespaces,
+                                offset,
+                            }),
+                        ),
+                        start: token_start.byte_index() - input_start.byte_index(),
+                        end: input.position().byte_index() - input_start.byte_index()
+                            + end_recovery.added_bytes(),
+                        prev_token_type,
+                        next_token_type: TokenSerializationType::Nothing,
+                        fallback: None,
+                        attribute_data: AttributeData::default(),
+                        substitution_kind: SubstitutionFunctionKind::Function,
+                    });
                 } else {
                     nested!(")");
                 }
@@ -1462,10 +1989,13 @@ fn parse_declaration_value_block(
             },
             Token::QuotedString(_) => {
                 let token_slice = input.slice_from(token_start);
-                let quote = &token_slice[..1];
-                debug_assert!(matches!(quote, "\"" | "'"));
-                if !(token_slice.ends_with(quote) && token_slice.len() > 1) {
-                    missing_closing_characters.push_str(quote)
+                let quote = char::from(token_slice.as_bytes()[0]);
+                debug_assert!(matches!(quote, '"' | '\''));
+                if token_slice.len() == 1 || !has_unescaped_suffix(token_slice, quote) {
+                    // A dangling escape at EOF in a string contributes no character.
+                    end_recovery.drop_trailing_backslash |=
+                        has_unescaped_trailing_backslash(token_slice);
+                    end_recovery.suffix.push(quote);
                 }
             },
             Token::Ident(ref value)
@@ -1477,22 +2007,26 @@ fn parse_declaration_value_block(
                 unit: ref value, ..
             } => {
                 references.flags.insert(ReferenceFlags::from_unit(value));
+                let ends_in_replacement = value.ends_with('�');
                 let is_unquoted_url = matches!(token, Token::UnquotedUrl(_));
-                if value.ends_with("�") && input.slice_from(token_start).ends_with("\\") {
-                    // Unescaped backslash at EOF in these contexts is interpreted as U+FFFD
-                    // Check the value in case the final backslash was itself escaped.
-                    // Serialize as escaped U+FFFD, which is also interpreted as U+FFFD.
-                    // (Unescaped U+FFFD would also work, but removing the backslash is annoying.)
-                    missing_closing_characters.push('�')
+                let token_slice = input.slice_from(token_start);
+                if ends_in_replacement && token_slice.ends_with('\\') {
+                    // The decoded token ends in U+FFFD only if the last
+                    // backslash was an escape at EOF.
+                    end_recovery.replace_trailing_escape();
                 }
-                if is_unquoted_url && !input.slice_from(token_start).ends_with(")") {
-                    missing_closing_characters.push(')');
+                if is_unquoted_url && !has_unescaped_suffix(token_slice, ')') {
+                    end_recovery.suffix.push(')');
                 }
             },
             _ => {},
         };
     }
-    Ok((first_token_type, last_token_type))
+    Ok(DeclarationValueTokens {
+        first: first_token_type,
+        last: last_token_type,
+        trailing_whitespace,
+    })
 }
 
 /// Parse <attr-type> = type( <syntax> ) | raw-string | number | <attr-unit>.
@@ -1501,9 +2035,18 @@ fn parse_attr_type(input: &mut Parser) -> AttributeType {
     input
         .try_parse(|input| {
             Ok(match input.next()? {
-                Token::Function(name) if name.eq_ignore_ascii_case("type") => AttributeType::Type(
-                    input.parse_nested_block(SyntaxDescriptor::from_css_parser)?,
-                ),
+                Token::Function(name) if name.eq_ignore_ascii_case("type") => {
+                    let syntax = input.parse_nested_block(SyntaxDescriptor::from_css_parser)?;
+                    // <url> is not an allowed syntax component for attr(), even
+                    // in a list or an alternative that matches another type.
+                    if syntax.components.iter().any(|component| {
+                        matches!(component.name(), ComponentName::DataType(DataType::Url))
+                    }) {
+                        AttributeType::Invalid
+                    } else {
+                        AttributeType::Type(syntax)
+                    }
+                },
                 Token::Ident(ident) => {
                     if ident.eq_ignore_ascii_case("raw-string") {
                         AttributeType::RawString
@@ -1537,8 +2080,32 @@ pub fn get_attr_value_for_cycle_resolution(
     })?;
     let mut parser = Parser::new(&attr);
     // TODO(Bug 2021110): Support namespaced attributes in chained references.
-    let value = VariableValue::parse(&mut parser, None, url_data).map_err(|_| ())?;
+    // Typed attribute contents participate in function substitution and cycle
+    // detection just like a custom property in the same scope.
+    let value = if cfg!(feature = "moli") {
+        VariableValue::parse_function_value(&mut parser, None, url_data)
+    } else {
+        VariableValue::parse(&mut parser, None, url_data)
+    }
+    .map_err(|_| ())?;
     Ok(ComputedRegisteredValue::universal(Arc::new(value)))
+}
+
+/// Parse typed attribute values consistently during dependency traversal and substitution.
+fn parse_typed_attr_value(
+    attr: &str,
+    syntax: &SyntaxDescriptor,
+    url_data: &UrlExtraData,
+) -> Option<SpecifiedRegisteredValue> {
+    SpecifiedRegisteredValue::parse(
+        &mut Parser::new(attr),
+        syntax,
+        url_data,
+        None,
+        AllowComputationallyDependent::Yes,
+        AttrTaint::default(),
+    )
+    .ok()
 }
 
 /// See https://drafts.csswg.org/css-variables-2/#invalid-at-computed-value-time
@@ -1547,7 +2114,7 @@ pub fn handle_invalid_at_computed_value_time(
     registration: &PropertyDescriptors,
     context: &mut computed::Context,
 ) {
-    if !registration.is_universal() {
+    if context.function_scope.is_none() && !registration.is_universal() {
         // For the root element, inherited maps are empty. We should just
         // use the initial value if any, rather than removing the name.
         if registration.inherits() && !context.builder.is_root_element {
@@ -1583,7 +2150,8 @@ pub fn handle_invalid_at_computed_value_time(
         .remove_var(registration, name);
 }
 
-/// Replace `var()`, `env()`, and `attr()` functions in a pre-existing variable value.
+/// Replace substitution functions in a pre-existing variable value.
+/// A cascade-dependent keyword leaves the value untouched and asks the caller to roll back.
 pub fn substitute_references_if_needed_and_apply(
     name: &Name,
     kind: SubstitutionFunctionKind,
@@ -1591,8 +2159,8 @@ pub fn substitute_references_if_needed_and_apply(
     stylist: &Stylist,
     context: &mut computed::Context,
     attribute_tracker: &mut AttributeTracker,
-) {
-    substitute_and_apply(name, kind, value, stylist, context, attribute_tracker, None);
+) -> Option<RevertKind> {
+    substitute_and_apply(name, kind, value, stylist, context, attribute_tracker, None)
 }
 
 /// Resolves a cascaded custom property during animation sampling. If
@@ -1625,18 +2193,25 @@ fn substitute_and_apply(
     context: &mut computed::Context,
     attribute_tracker: &mut AttributeTracker,
     lookup: Option<PropertyDependencyLookup<'_>>,
-) {
-    debug_assert_ne!(kind, SubstitutionFunctionKind::Env);
+) -> Option<RevertKind> {
+    debug_assert!(matches!(
+        kind,
+        SubstitutionFunctionKind::Var | SubstitutionFunctionKind::Attr
+    ));
     let is_var = matches!(kind, SubstitutionFunctionKind::Var);
-    let registration = stylist.get_custom_property_registration(name);
-    if is_var && !value.has_references() && registration.is_universal() {
+    let registration = context.custom_property_registration(stylist, name);
+    if is_var
+        && !value.has_references()
+        && registration.is_universal()
+        && context.function_scope.is_none()
+    {
         // Trivial path: no references and no need to compute the value, just apply it directly.
         let computed_value = ComputedRegisteredValue::universal(Arc::clone(value));
         context
             .builder
             .substitution_functions
             .insert_var(registration, name, computed_value);
-        return;
+        return None;
     }
 
     let url_data = &value.url_data;
@@ -1652,18 +2227,28 @@ fn substitute_and_apply(
         attribute_tracker,
         &mut traversal,
         None,
+        None,
     );
 
     if traversal.deferred {
-        return;
+        return None;
     }
+    if context
+        .pending_function_binding
+        .as_ref()
+        .is_some_and(|probe| probe.pending.borrow().is_some())
+    {
+        // The caller must visit the newly discovered dependency before applying a result.
+        return None;
+    }
+
     let Ok(substitution) = substitution else {
         if is_var {
             handle_invalid_at_computed_value_time(name, registration, context);
         } else {
             context.builder.substitution_functions.remove_attr(name);
         }
-        return;
+        return None;
     };
 
     // If variable fallback results in a wide keyword, deal with it now.
@@ -1676,18 +2261,34 @@ fn substitute_and_apply(
         };
 
         if let Ok(kw) = css_wide_kw {
-            // TODO: It's unclear what this should do for revert / revert-layer, see
-            // https://github.com/w3c/csswg-drafts/issues/9131. For now treating as unset
-            // seems fine?
+            if let Some(ref scope) = context.function_scope {
+                let value = match kw {
+                    CSSWideKeyword::Initial => scope.initial_value(name).cloned(),
+                    CSSWideKeyword::Inherit => {
+                        inherited_custom_property_value(name, stylist, context).and_then(|value| {
+                            let variable = value.to_variable_value();
+                            let url_data = variable.url_data.clone();
+                            Substitution::from_value(variable, value.attr_tainted)
+                                .into_value(&url_data, registration, context)
+                                .ok()
+                        })
+                    },
+                    _ => None,
+                };
+                let variables = &mut context.builder.substitution_functions;
+                if let Some(value) = value {
+                    variables.insert_var(registration, name, value);
+                } else {
+                    variables.remove_var(registration, name);
+                }
+                return None;
+            }
+            if let Some(revert_kind) = kw.revert_kind() {
+                return Some(revert_kind);
+            }
             match (kw, registration.inherits(), context.is_root_element()) {
                 (CSSWideKeyword::Initial, _, _)
-                | (CSSWideKeyword::Revert, false, _)
-                | (CSSWideKeyword::RevertLayer, false, _)
-                | (CSSWideKeyword::RevertRule, false, _)
                 | (CSSWideKeyword::Unset, false, _)
-                | (CSSWideKeyword::Revert, true, true)
-                | (CSSWideKeyword::RevertLayer, true, true)
-                | (CSSWideKeyword::RevertRule, true, true)
                 | (CSSWideKeyword::Unset, true, true)
                 | (CSSWideKeyword::Inherit, _, true) => {
                     remove_and_insert_initial_value(
@@ -1696,11 +2297,7 @@ fn substitute_and_apply(
                         &mut context.builder.substitution_functions,
                     );
                 },
-                (CSSWideKeyword::Revert, true, false)
-                | (CSSWideKeyword::RevertLayer, true, false)
-                | (CSSWideKeyword::RevertRule, true, false)
-                | (CSSWideKeyword::Inherit, _, false)
-                | (CSSWideKeyword::Unset, true, false) => {
+                (CSSWideKeyword::Inherit, _, false) | (CSSWideKeyword::Unset, true, false) => {
                     match inherited.get(registration, name) {
                         Some(value) => {
                             context.builder.substitution_functions.insert_var(
@@ -1717,8 +2314,16 @@ fn substitute_and_apply(
                         },
                     };
                 },
+                (
+                    CSSWideKeyword::Revert
+                    | CSSWideKeyword::RevertLayer
+                    | CSSWideKeyword::RevertRule,
+                    ..,
+                ) => {
+                    unreachable!()
+                },
             }
-            return;
+            return None;
         }
     }
 
@@ -1731,7 +2336,7 @@ fn substitute_and_apply(
             lookup,
         )
     {
-        return;
+        return None;
     }
 
     match kind {
@@ -1740,7 +2345,7 @@ fn substitute_and_apply(
                 Ok(v) => v,
                 Err(()) => {
                     handle_invalid_at_computed_value_time(name, registration, context);
-                    return;
+                    return None;
                 },
             };
             context
@@ -1761,8 +2366,15 @@ fn substitute_and_apply(
                 .substitution_functions
                 .insert_attr(name, value);
         },
-        SubstitutionFunctionKind::Env => unreachable!("Kind cannot be env."),
+        SubstitutionFunctionKind::Env
+        | SubstitutionFunctionKind::Inherit
+        | SubstitutionFunctionKind::Ident
+        | SubstitutionFunctionKind::If
+        | SubstitutionFunctionKind::Function => {
+            unreachable!("Only custom properties and attributes have cascade entries")
+        },
     }
+    None
 }
 
 #[derive(Default, Debug)]
@@ -1837,7 +2449,7 @@ pub struct SubstitutionResult<'a> {
     pub attr_taint: AttrTaint,
 }
 
-fn compute_value(
+pub(crate) fn compute_value(
     css: &str,
     url_data: &UrlExtraData,
     registration: &PropertyDescriptors,
@@ -1869,6 +2481,73 @@ pub(crate) fn remove_and_insert_initial_value(
         let value = ComputedRegisteredValue::universal(Arc::clone(initial_value));
         substitution_functions.insert_var(registration, name, value);
     }
+}
+
+// Preserve comments inside the original token sequence. At a substitution boundary, the
+// surrounding tokens can come from different values, so let push() insert any separator they need.
+fn trim_substitution_comments(
+    css: &str,
+    first: TokenSerializationType,
+    last: TokenSerializationType,
+    trim_leading: bool,
+    trim_trailing: bool,
+) -> (&str, TokenSerializationType, TokenSerializationType) {
+    let trim_leading = trim_leading && css.starts_with("/*");
+    let trim_trailing =
+        trim_trailing && last == TokenSerializationType::DelimSlash && css.ends_with("*/");
+    if !trim_leading && !trim_trailing {
+        return (css, first, last);
+    }
+
+    let mut first_token = None;
+    let mut last_token = (0, last);
+    let mut input = Parser::new(css);
+    let mut offset = 0;
+    loop {
+        let start = offset + input.position().byte_index();
+        let Ok(token) = input.next_including_whitespace_and_comments() else {
+            break;
+        };
+        if matches!(token, Token::Comment(_)) {
+            continue;
+        }
+        let token_type = token.serialization_type();
+        first_token.get_or_insert((start, token_type));
+        if !trim_trailing {
+            break;
+        }
+        let opens_block = matches!(
+            token,
+            Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock
+        );
+        let end = offset + input.position().byte_index();
+        last_token = (end, token_type);
+        if opens_block {
+            // A fragment can end inside a block at the next reference. Read the block's tokens
+            // as part of the fragment instead of having the parser skip to the closing delimiter.
+            offset = end;
+            input = Parser::new(&css[offset..]);
+        }
+    }
+
+    let Some(first_token) = first_token else {
+        // A custom property can contain only comments.
+        return (css, first, last);
+    };
+    let (start, first) = if trim_leading {
+        first_token
+    } else {
+        (0, first)
+    };
+    let (end, last) = if trim_trailing {
+        last_token
+    } else {
+        (css.len(), last)
+    };
+    (&css[start..end], first, last)
 }
 
 /// Called before reading a property during animation sampling. Return false to
@@ -1914,7 +2593,7 @@ pub fn custom_property_dependencies_ready(
 }
 
 #[derive(Default)]
-struct SubstitutionTraversal<'a> {
+pub(crate) struct SubstitutionTraversal<'a> {
     seen: SmallVec<[Name; 8]>,
     lookup: Option<PropertyDependencyLookup<'a>>,
     deferred: bool,
@@ -1934,6 +2613,7 @@ fn do_substitute_chunk<'a>(
     attribute_tracker: &mut AttributeTracker,
     traversal: &mut SubstitutionTraversal,
     mut attr_taint: Option<&mut AttrTaint>,
+    mut unresolved_condition_values: Option<&mut usize>,
 ) -> Result<Substitution<'a>, ()> {
     if start == end {
         // Empty string. Easy.
@@ -1961,11 +2641,13 @@ fn do_substitute_chunk<'a>(
                 &css[cur_pos..reference.start],
                 next_token_type,
                 reference.prev_token_type,
+                /* trim_leading_comments */ cur_pos != start,
+                /* trim_trailing_comments */ true,
                 /* attr_taint */ None,
             )?;
         }
 
-        let substitution = substitute_one_reference(
+        let substitution = match substitute_one_reference(
             css,
             url_data,
             substitution_functions,
@@ -1974,7 +2656,19 @@ fn do_substitute_chunk<'a>(
             computed_context,
             attribute_tracker,
             traversal,
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(()) => {
+                let unresolved = unresolved_condition_values.as_deref_mut().ok_or(())?;
+                *unresolved += 1;
+                Substitution::new(
+                    Cow::Borrowed(&css[reference.start..reference.end]),
+                    TokenSerializationType::Function,
+                    TokenSerializationType::Other,
+                    false,
+                )
+            },
+        };
 
         // Optimize the property: var(--...) case to avoid allocating at all.
         if reference.start == start && reference.end == end {
@@ -1988,6 +2682,8 @@ fn do_substitute_chunk<'a>(
             &substitution.css,
             substitution.first_token_type,
             substitution.last_token_type,
+            /* trim_leading_comments */ reference.start != start,
+            /* trim_trailing_comments */ reference.end != end,
             attr_taint
                 .as_deref_mut()
                 .filter(|_| substitution.attr_tainted),
@@ -2002,6 +2698,8 @@ fn do_substitute_chunk<'a>(
             &css[cur_pos..end],
             next_token_type,
             last_token_type,
+            /* trim_leading_comments */ true,
+            /* trim_trailing_comments */ false,
             /* attr_taint */ None,
         )?;
     }
@@ -2014,6 +2712,20 @@ fn quoted_css_string(src: &str) -> String {
     dest
 }
 
+/// Parse exactly one number token, excluding surrounding whitespace and comments.
+/// Keep its representation to preserve integer flags, signed zero and exponents
+/// without introducing another floating-point conversion during substitution.
+fn parse_attr_number_token(attr: &str) -> Option<&str> {
+    Parser::new(attr)
+        .parse_entirely(|input| -> Result<_, ParseError> {
+            input.skip_whitespace();
+            let start = input.position();
+            input.expect_number()?;
+            Ok(input.slice_from(start))
+        })
+        .ok()
+}
+
 fn substitute_one_reference<'a>(
     css: &'a str,
     url_data: &UrlExtraData,
@@ -2024,6 +2736,62 @@ fn substitute_one_reference<'a>(
     attribute_tracker: &mut AttributeTracker,
     traversal: &mut SubstitutionTraversal,
 ) -> Result<Substitution<'a>, ()> {
+    if let SubstitutionFunctionName::Conditional(function) = &reference.name {
+        return function.substitute(
+            substitution_functions,
+            stylist,
+            computed_context,
+            attribute_tracker,
+            traversal,
+        );
+    }
+    if reference.substitution_kind == SubstitutionFunctionKind::Ident {
+        let argument = reference.argument_value().ok_or(())?;
+        let substituted = substitute_internal(
+            argument,
+            substitution_functions,
+            stylist,
+            computed_context,
+            attribute_tracker,
+            traversal,
+            None,
+            None,
+        )?;
+        let parse_context = ident_function_parser_context(&argument.url_data);
+        let function = Parser::new(&substituted.css)
+            .parse_entirely(|input| SpecifiedIdentFunction::parse_arguments(&parse_context, input))
+            .map_err(|_| ())?;
+        let ident = function.resolve_ident(computed_context).ok_or(())?;
+        return Ok(Substitution::new(
+            Cow::Owned(ident.to_css_string()),
+            TokenSerializationType::Ident,
+            TokenSerializationType::Ident,
+            substituted.attr_tainted,
+        ));
+    }
+    if let SubstitutionFunctionName::Function(name, arguments) = &reference.name {
+        let namespaces = arguments
+            .namespaces
+            .as_ref()
+            .map(|ns| ns.iter().cloned().collect());
+        let bindings = &substitution_functions.custom_properties;
+        let (css, tainted) = match computed_context.function_scope {
+            Some(ref scope) => {
+                (scope.resolve)(name, &arguments.value, namespaces.as_ref(), bindings)
+            },
+            None => computed_context.resolve_style_function.ok_or(())?(
+                computed_context,
+                name,
+                &arguments.value,
+                namespaces.as_ref(),
+                bindings,
+                attribute_tracker,
+            ),
+        }?;
+        let mut input = Parser::new(&css);
+        let value = VariableValue::parse(&mut input, None, url_data).map_err(|_| ())?;
+        return Ok(Substitution::from_value(value, tainted));
+    }
     let simple_attr_subst = |s: &str| {
         Some(Substitution::new(
             Cow::Owned(quoted_css_string(s)),
@@ -2032,82 +2800,94 @@ fn substitute_one_reference<'a>(
             /* attr_tainted */ true,
         ))
     };
-    let substitution: Option<_> = match reference.substitution_kind {
-        SubstitutionFunctionKind::Var => {
-            let name = reference.name.to_resolved_var_name(computed_context);
-            if let (Some(name), Some(lookup)) = (name.as_ref(), traversal.lookup.as_mut()) {
-                if !lookup(PropertyDeclarationId::Custom(name)) {
+    let (argument, argument_attr_tainted) = reference.resolve_argument(
+        substitution_functions,
+        stylist,
+        computed_context,
+        attribute_tracker,
+        traversal,
+    );
+    let substitution = match (reference.substitution_kind, argument) {
+        (SubstitutionFunctionKind::Var, Some((name, _))) => {
+            if let Some(lookup) = traversal.lookup.as_mut() {
+                if !lookup(PropertyDeclarationId::Custom(&name)) {
                     traversal.deferred = true;
                     return Err(());
                 }
             }
-            name.and_then(|name| {
-                let registration = stylist.get_custom_property_registration(&name);
-                match substitution_functions.get_var(registration, &name) {
-                    None => None,
-                    // If the referenced value is itself still unresolved (i.e. it has references),
-                    // we are substituting against a partially-resolved map. Resolve it recursively,
-                    // guarding against cycles; an invalid dynamic name or unresolved primary must
-                    // fall through to this reference's fallback rather than aborting substitution.
-                    Some(v) => match v.as_universal() {
-                        Some(u) if u.has_references() => {
-                            if traversal.seen.contains(&name) {
-                                None
-                            } else {
-                                traversal.seen.push(name.clone());
-                                let result = substitute_internal(
-                                    u,
-                                    substitution_functions,
-                                    stylist,
-                                    computed_context,
-                                    attribute_tracker,
-                                    traversal,
-                                    /* attr_taint */ None,
-                                );
-                                traversal.seen.pop();
-                                match result {
-                                    Ok(mut substitution) => {
-                                        substitution.attr_tainted |= v.attr_tainted;
-                                        Some(substitution)
-                                    },
-                                    Err(()) => None,
-                                }
+            let registration = computed_context.custom_property_registration(stylist, &name);
+            let value = substitution_functions
+                .get_var(registration, &name)
+                .filter(|value| {
+                    !computed_context
+                        .function_scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.awaits_caller_binding(&name, value))
+                });
+            match value {
+                None => None,
+                // If the referenced value is itself still unresolved (i.e. it has references),
+                // we are substituting against a partially-resolved map. Resolve it recursively,
+                // guarding against cycles; an invalid dynamic name or unresolved primary must
+                // fall through to this reference's fallback rather than aborting substitution.
+                Some(v) => match v.as_universal() {
+                    Some(u) if u.has_references() => {
+                        if traversal.seen.contains(&name) {
+                            None
+                        } else {
+                            traversal.seen.push(name.clone());
+                            let result = substitute_internal(
+                                u,
+                                substitution_functions,
+                                stylist,
+                                computed_context,
+                                attribute_tracker,
+                                traversal,
+                                /* attr_taint */ None,
+                                None,
+                            );
+                            traversal.seen.pop();
+                            match result {
+                                Ok(mut substitution) => {
+                                    substitution.attr_tainted |= v.attr_tainted;
+                                    Some(substitution)
+                                },
+                                Err(()) => None,
                             }
-                        },
-                        _ => Some(Substitution::from_value(
-                            v.to_variable_value(),
-                            v.attr_tainted,
-                        )),
+                        }
                     },
-                }
-            })
+                    _ => Some(Substitution::from_value(
+                        v.to_variable_value(),
+                        v.attr_tainted,
+                    )),
+                },
+            }
         },
-        SubstitutionFunctionKind::Env => {
-            let Some(name) = reference.name.as_static_name() else {
-                return Err(());
-            };
+        (SubstitutionFunctionKind::Env, Some((name, _))) => {
             let device = stylist.device();
             device
                 .environment()
-                .get(name, device, url_data)
+                .get(&name, device, url_data)
                 .map(|v| Substitution::from_value(v, /* attr_tainted */ false))
         },
+        (SubstitutionFunctionKind::Inherit, Some((name, _))) => {
+            inherited_custom_property_value(&name, stylist, computed_context).map(|value| {
+                Substitution::from_value(value.to_variable_value(), value.attr_tainted)
+            })
+        },
         // https://drafts.csswg.org/css-values-5/#attr-substitution
-        SubstitutionFunctionKind::Attr => {
-            let Some(name) = reference.name.as_static_name() else {
-                return Err(());
-            };
+        (SubstitutionFunctionKind::Attr, Some((name, attribute_data))) => {
             #[cfg(feature = "gecko")]
-            let local_name = LocalName::cast(name);
+            let local_name = LocalName::cast(&name);
             #[cfg(feature = "servo")]
             let _local_name = LocalName::from(name.as_ref());
-            let namespace = match reference.attribute_data.namespace {
+            let namespace = match attribute_data.namespace {
                 ParsedNamespace::Known(ref ns) => Some(ns),
                 ParsedNamespace::Unknown => None,
             };
             namespace
                 .and_then(|namespace| {
-                    LocalName::with_name(name, |local_name| {
+                    LocalName::with_name(&name, |local_name| {
                         attribute_tracker.query(local_name, namespace)
                     })
                 })
@@ -2116,7 +2896,7 @@ fn substitute_one_reference<'a>(
                         // Special case when fallback and <attr-type> are omitted.
                         // See FAILURE: https://drafts.csswg.org/css-values-5/#attr-substitution
                         if reference.fallback.is_none()
-                            && reference.attribute_data.kind == AttributeType::None
+                            && attribute_data.kind == AttributeType::None
                         {
                             simple_attr_subst("")
                         } else {
@@ -2124,7 +2904,7 @@ fn substitute_one_reference<'a>(
                         }
                     },
                     |attr| {
-                        let attr = if let AttributeType::Type(_) = &reference.attribute_data.kind {
+                        let attr = if let AttributeType::Type(_) = &attribute_data.kind {
                             // If we're evaluating a container query, we haven't run the cascade
                             // and populated substitution_functions.attributes, so we can't do the
                             // get_attr() lookup here.
@@ -2135,20 +2915,17 @@ fn substitute_one_reference<'a>(
                                 attr
                             } else {
                                 substitution_functions
-                                    .get_attr(name)
+                                    .get_attr(&name)
                                     .map(|v| v.to_variable_value())?
                                     .css
                             }
                         } else {
                             attr
                         };
-                        let mut parser = Parser::new(&attr);
-                        match &reference.attribute_data.kind {
+                        match &attribute_data.kind {
                             AttributeType::Unit(unit) => {
                                 let css = {
-                                    // Verify that attribute data is a <number-token>.
-                                    parser.expect_number().ok()?;
-                                    let mut s = attr.clone();
+                                    let mut s = parse_attr_number_token(&attr)?.to_owned();
                                     s.push_str(unit.as_ref());
                                     s
                                 };
@@ -2164,15 +2941,7 @@ fn substitute_one_reference<'a>(
                                 ))
                             },
                             AttributeType::Type(syntax) => {
-                                let value = SpecifiedRegisteredValue::parse(
-                                    &mut parser,
-                                    syntax,
-                                    url_data,
-                                    None,
-                                    AllowComputationallyDependent::Yes,
-                                    AttrTaint::default(),
-                                )
-                                .ok()?;
+                                let value = parse_typed_attr_value(&attr, syntax, url_data)?;
                                 let value = value.to_variable_value();
                                 Some(Substitution::from_value(
                                     value, /* attr_tainted */ true,
@@ -2186,37 +2955,47 @@ fn substitute_one_reference<'a>(
                     },
                 )
         },
+        (
+            SubstitutionFunctionKind::Ident
+            | SubstitutionFunctionKind::If
+            | SubstitutionFunctionKind::Function,
+            _,
+        ) => {
+            unreachable!()
+        },
+        (_, None) => None,
     };
-
-    if let Some(s) = substitution {
-        return Ok(s);
-    }
 
     if traversal.deferred {
         return Err(());
     }
-    let Some(ref fallback) = reference.fallback else {
-        return Err(());
+    let mut substitution = if let Some(substitution) = substitution {
+        substitution
+    } else {
+        let fallback = reference.fallback.as_ref().ok_or(())?;
+        do_substitute_chunk(
+            css,
+            fallback.start.get(),
+            fallback.end,
+            fallback.first_token_type,
+            fallback.last_token_type,
+            url_data,
+            substitution_functions,
+            stylist,
+            computed_context,
+            &fallback.references.refs,
+            attribute_tracker,
+            traversal,
+            /* attr_taint */ None,
+            None,
+        )?
     };
-
-    do_substitute_chunk(
-        css,
-        fallback.start.get(),
-        reference.end - 1, // Skip the closing parenthesis of the reference value.
-        fallback.first_token_type,
-        fallback.last_token_type,
-        url_data,
-        substitution_functions,
-        stylist,
-        computed_context,
-        &fallback.references.refs,
-        attribute_tracker,
-        traversal,
-        /* attr_taint */ None,
-    )
+    substitution.attr_tainted |= argument_attr_tainted;
+    Ok(substitution)
 }
 
-/// Replace `var()`, `env()`, and `attr()` functions. Return `Err(..)` for invalid at computed time.
+/// Replace substitution functions. Condition parsing can retain failed references
+/// until it knows whether they are part of style comparison values.
 fn substitute_internal<'a>(
     variable_value: &'a VariableValue,
     substitution_functions: &'a ComputedSubstitutionFunctions,
@@ -2225,6 +3004,7 @@ fn substitute_internal<'a>(
     attribute_tracker: &mut AttributeTracker,
     traversal: &mut SubstitutionTraversal,
     attr_taint: Option<&mut AttrTaint>,
+    unresolved_condition_values: Option<&mut usize>,
 ) -> Result<Substitution<'a>, ()> {
     do_substitute_chunk(
         &variable_value.css,
@@ -2240,10 +3020,11 @@ fn substitute_internal<'a>(
         attribute_tracker,
         traversal,
         attr_taint,
+        unresolved_condition_values,
     )
 }
 
-/// Replace var(), env(), and attr() functions, returning the resulting CSS string.
+/// Replace substitution functions, returning the resulting CSS string.
 pub fn substitute<'a>(
     variable_value: &'a VariableValue,
     substitution_functions: &'a ComputedSubstitutionFunctions,
@@ -2284,11 +3065,40 @@ pub fn substitute_with_property_lookup<'a>(
             ..Default::default()
         },
         Some(&mut attr_taint),
+        None,
     )?;
     Ok(SubstitutionResult {
         css: v.css,
         attr_taint,
     })
+}
+
+/// Resolve an argument in the caller's context and compute its parameter type.
+pub(crate) fn compute_function_argument(
+    value: &VariableValue,
+    registration: &PropertyDescriptors,
+    stylist: &Stylist,
+    context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+) -> Option<ComputedRegisteredValue> {
+    let mut substitution = substitute_internal(
+        value,
+        &context.builder.substitution_functions,
+        stylist,
+        context,
+        attribute_tracker,
+        &mut SubstitutionTraversal::default(),
+        None,
+        None,
+    )
+    .ok()?;
+    substitution.attr_tainted |= value.explicitly_attr_tainted;
+    if CSSWideKeyword::parse(&mut Parser::new(&substitution.css)).is_ok() {
+        return None;
+    }
+    substitution
+        .into_value(&value.url_data, registration, context)
+        .ok()
 }
 
 #[cfg(test)]
@@ -2300,6 +3110,107 @@ mod tests {
         let input = css;
         let mut parser = Parser::new(input);
         VariableValue::parse(&mut parser, None, &url_data).unwrap()
+    }
+
+    #[test]
+    fn substitution_boundary_trimming_handles_comments_inside_blocks() {
+        use TokenSerializationType::{DelimSlash, Function, Ident, Other};
+        assert_eq!(
+            trim_substitution_comments(
+                "f(a/* keep */b/* remove */",
+                Function,
+                DelimSlash,
+                false,
+                true,
+            ),
+            ("f(a/* keep */b", Function, Ident),
+        );
+        assert_eq!(
+            trim_substitution_comments(
+                "/* remove */f('/* keep */')/* remove */",
+                DelimSlash,
+                DelimSlash,
+                true,
+                true,
+            ),
+            ("f('/* keep */')", Function, Other),
+        );
+        assert_eq!(
+            trim_substitution_comments("/* keep */", DelimSlash, DelimSlash, true, true),
+            ("/* keep */", DelimSlash, DelimSlash),
+        );
+    }
+
+    #[test]
+    fn custom_property_keeps_token_types_after_whitespace_trimming() {
+        use TokenSerializationType::{DelimSlash, Ident};
+        for (source, expected, last_token_type) in [
+            ("a \t", "a", Ident),
+            ("a/* comment */ \t", "a/* comment */", DelimSlash),
+            (r"a\ ", r"a\ ", Ident),
+            (r"a\  ", r"a\ ", Ident),
+        ] {
+            let value = parse_variable_value(source);
+            assert_eq!(value.css_text(), expected);
+            assert_eq!(value.last_token_type, last_token_type);
+        }
+        assert_eq!(parse_variable_value("f(a  ").css_text(), "f(a  )");
+    }
+
+    #[test]
+    fn custom_property_repairs_escapes_at_the_end_of_input() {
+        for (source, expected) in [
+            (r"foo\", "foo�"),
+            (r"1foo\", "1foo�"),
+            (r"#foo\", "#foo�"),
+            (r"@foo\", "@foo�"),
+            (r"url(foo\", "url(foo�)"),
+            (r"foo\\", r"foo\\"),
+            (r"foo\�", r"foo\�"),
+            (r#""foo\"#, r#""foo""#),
+            (r#""foo\\"#, r#""foo\\""#),
+            (r#""foo\\\"#, r#""foo\\""#),
+            (r#""foo\""#, r#""foo\"""#),
+            (r#""foo\\""#, r#""foo\\""#),
+            (r"url(foo\)", r"url(foo\))"),
+            (r"url(foo\\)", r"url(foo\\)"),
+            (r"var(--x\", "var(--x�)"),
+            (r"env(foo\", "env(foo�)"),
+        ] {
+            assert_eq!(
+                parse_variable_value(source).css_text(),
+                expected,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_var_fallback_ranges_use_the_recovered_length() {
+        for (source, recovered) in [
+            (r#""foo\"#, r#""foo""#),
+            (r"foo\", "foo�"),
+            (r"url(foo\", "url(foo�)"),
+        ] {
+            for (opening, closing) in [("", ")"), ("{", "})")] {
+                let value = parse_variable_value(&format!(
+                    "var(--outer, {opening}var(--inner, {opening}{source}"
+                ));
+                let outer = &value.references.refs[0];
+                let fallback = outer.fallback.as_ref().unwrap();
+                let inner = &fallback.references.refs[0];
+                let inner_fallback = inner.fallback.as_ref().unwrap();
+
+                assert_eq!(outer.end, value.css.len());
+                assert_eq!(inner.end, fallback.end);
+                assert_eq!(&value.css[fallback.end..outer.end], closing);
+                assert_eq!(&value.css[inner_fallback.end..inner.end], closing);
+                assert_eq!(
+                    &value.css[inner_fallback.start.get()..inner_fallback.end],
+                    recovered
+                );
+            }
+        }
     }
 
     #[test]

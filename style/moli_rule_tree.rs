@@ -30,7 +30,7 @@ use crate::{
         Namespaces, Origin, PageRule, PageSelectors, RulesMutateError, Stylesheet,
         StylesheetContents, StylesheetLoader, UrlExtraData,
         font_feature_values_rule::{FFVDeclaration, PairValues, SingleValue, VectorValues},
-        import_rule::{ImportLayer, ImportRule, ImportSheet, ImportSupportsCondition},
+        import_rule::{ImportLayer, ImportModifiers, ImportRule, ImportSheet},
         keyframes_rule::{Keyframe, KeyframeSelectors},
         parse_nested_rule_block,
     },
@@ -99,12 +99,19 @@ pub struct CssNamespaceRuleView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CssContainerConditionView {
+    pub name: String,
+    pub query: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CssConditionRuleView {
     pub rule_type: CssRuleType,
     pub css_text: String,
     pub condition_text: String,
     pub container_name: Option<String>,
     pub container_query: Option<String>,
+    pub container_conditions: Vec<CssContainerConditionView>,
     pub scope_start: Option<String>,
     pub scope_end: Option<String>,
 }
@@ -888,10 +895,14 @@ fn parse_stylesheet_rule_for_insert_rule(
             let error = CssRuleInsertError::from(error);
             if error == CssRuleInsertError::HierarchyRequest
                 && rule_text_is_namespace_rule(rule_text)
-                && rules
-                    .0
-                    .iter()
-                    .any(|rule| !matches!(rule, CssRule::Import(..) | CssRule::Namespace(..)))
+                && rules.0.iter().any(|rule| {
+                    !matches!(
+                        rule,
+                        CssRule::Import(..)
+                            | CssRule::Namespace(..)
+                            | CssRule::SupportsCondition(..)
+                    )
+                })
             {
                 return Err(CssRuleInsertError::InvalidState);
             }
@@ -1094,6 +1105,7 @@ fn existing_child_rules_for_rule(
         CssRule::Media(rule) => Some(rule.rules.clone()),
         CssRule::Container(rule) => Some(rule.rules.clone()),
         CssRule::Supports(rule) => Some(rule.rules.clone()),
+        CssRule::SupportsCondition(rule) => Some(rule.rules.clone()),
         CssRule::Page(rule) => Some(rule.read_with(guard).rules.clone()),
         CssRule::Document(rule) => Some(rule.rules.clone()),
         CssRule::LayerBlock(rule) => Some(rule.rules.clone()),
@@ -1356,7 +1368,12 @@ fn stylesheet_rule_prelude_text(
     match rule {
         CssRule::Media(rule) => Some(rule.media_queries.read_with(guard).to_css_string()),
         CssRule::Supports(rule) => Some(rule.condition.to_css_string()),
+        CssRule::SupportsCondition(rule) => Some(rule.name.to_css_string()),
         CssRule::Container(rule) => Some(rule.conditions.to_css_string()),
+        CssRule::Function(rule) => Some(rule.signature.to_css_string()),
+        CssRule::FunctionDeclarations(rule) => {
+            Some(rule.read_with(guard).return_type.to_css_string())
+        },
         CssRule::Scope(rule) => Some(scope_rule_condition_text(rule)),
         CssRule::LayerBlock(rule) => Some(
             rule.name
@@ -1407,6 +1424,7 @@ fn stylesheet_rule_declaration_text(
             let rule = rule.read_with(guard);
             Some(declaration_block_css_text(&rule.block.read_with(guard)))
         },
+        CssRule::FunctionDeclarations(rule) => Some(rule.read_with(guard).to_css_string(guard)),
         CssRule::FontFace(rule) => {
             let rule = rule.read_with(guard);
             Some(rule.style_css_text())
@@ -1483,14 +1501,10 @@ fn import_rule_layer_name(rule: &ImportRule) -> Option<String> {
 }
 
 fn import_rule_condition_prefix(rule: &ImportRule) -> String {
-    let mut components = Vec::new();
-    if !matches!(rule.layer, ImportLayer::None) {
-        components.push(rule.layer.to_css_string());
-    }
-    if let Some(supports) = &rule.supports {
-        components.push(format!("supports({})", supports.condition.to_css_string()));
-    }
-    components.join(" ")
+    let mut prefix = String::new();
+    rule.write_modifiers(&mut CssWriter::new(&mut prefix))
+        .unwrap();
+    prefix.trim_start().to_owned()
 }
 
 fn import_rule_media_text(
@@ -1530,6 +1544,7 @@ fn condition_rule_view(
             condition_text: rule.media_queries.read_with(guard).to_css_string(),
             container_name: None,
             container_query: None,
+            container_conditions: Vec::new(),
             scope_start: None,
             scope_end: None,
         }),
@@ -1539,18 +1554,21 @@ fn condition_rule_view(
             condition_text: rule.condition.to_css_string(),
             container_name: None,
             container_query: None,
+            container_conditions: Vec::new(),
             scope_start: None,
             scope_end: None,
         }),
         CssRule::Container(rule) => {
+            let container_conditions = container_rule_cssom_conditions(&rule.conditions);
             let (container_name, container_query) =
-                container_rule_cssom_name_and_query(&rule.conditions);
+                container_rule_cssom_name_and_query(&container_conditions);
             Some(CssConditionRuleView {
                 rule_type: CssRuleType::Container,
                 css_text: rule.to_css_string(guard),
                 condition_text: rule.conditions.to_css_string(),
                 container_name,
                 container_query,
+                container_conditions,
                 scope_start: None,
                 scope_end: None,
             })
@@ -1561,6 +1579,7 @@ fn condition_rule_view(
             condition_text: scope_rule_condition_text(rule),
             container_name: None,
             container_query: None,
+            container_conditions: Vec::new(),
             scope_start: rule
                 .bounds
                 .start
@@ -1576,24 +1595,37 @@ fn condition_rule_view(
     }
 }
 
-fn container_rule_cssom_name_and_query(
+/// Serialize the parsed conditions without splitting commas inside names or queries.
+pub fn container_rule_cssom_conditions(
     conditions: &crate::stylesheets::container_rule::ContainerConditions,
+) -> Vec<CssContainerConditionView> {
+    conditions
+        .0
+        .iter()
+        .map(|condition| CssContainerConditionView {
+            name: if condition.name().is_none() {
+                String::new()
+            } else {
+                condition.name().to_css_string()
+            },
+            query: condition
+                .query_condition()
+                .map(ToCss::to_css_string)
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn container_rule_cssom_name_and_query(
+    conditions: &[CssContainerConditionView],
 ) -> (Option<String>, Option<String>) {
-    let Some(first) = conditions.0.iter().next() else {
+    let [condition] = conditions else {
         return (None, None);
     };
-    let name = (!first.name().is_none()).then(|| first.name().to_css_string());
-    let mut query_parts = Vec::new();
-    if name.is_some() {
-        if let Some(condition) = first.query_condition() {
-            query_parts.push(condition.to_css_string());
-        }
-    } else {
-        query_parts.push(first.to_css_string());
-    }
-    query_parts.extend(conditions.0.iter().skip(1).map(ToCss::to_css_string));
-    let query = (!query_parts.is_empty()).then(|| query_parts.join(", "));
-    (name, query)
+    (
+        (!condition.name.is_empty()).then(|| condition.name.clone()),
+        (!condition.query.is_empty()).then(|| condition.query.clone()),
+    )
 }
 
 fn scope_rule_condition_text(rule: &crate::stylesheets::ScopeRule) -> String {
@@ -1748,11 +1780,9 @@ fn page_margin_longhand_name(name: &str) -> bool {
 }
 
 fn declaration_block_css_text(block: &PropertyDeclarationBlock) -> String {
-    let mut css_text = CssStringWriter::new();
-    block
-        .to_css(&mut css_text)
-        .expect("serializing a declaration block to string should not fail");
-    css_text.trim_end().to_owned()
+    crate::moli_declaration_block::declaration_block_style_resolution_text(block)
+        .trim_end()
+        .to_owned()
 }
 
 fn keyframe_rule_view(
@@ -1810,8 +1840,7 @@ impl StylesheetLoader for MoliImportLoader {
         location: SourceLocation,
         lock: &SharedRwLock,
         media: Arc<crate::shared_lock::Locked<MediaList>>,
-        supports: Option<ImportSupportsCondition>,
-        layer: ImportLayer,
+        modifiers: ImportModifiers,
     ) -> Arc<crate::shared_lock::Locked<ImportRule>> {
         let contents = StylesheetContents::from_str(
             "",
@@ -1833,8 +1862,9 @@ impl StylesheetLoader for MoliImportLoader {
         Arc::new(lock.wrap(ImportRule {
             url,
             stylesheet: ImportSheet::new(stylesheet),
-            supports,
-            layer,
+            supports: modifiers.supports,
+            layer: modifiers.layer,
+            scope: modifiers.scope,
             source_location: location,
         }))
     }
@@ -1849,17 +1879,17 @@ mod tests {
     };
 
     use super::{
-        CssRuleInsertError, delete_keyframe_rule, delete_nested_rule, font_face_descriptor_names,
-        insert_keyframe_rule, insert_nested_rule, keyframe_rule_view_from_native,
-        keyframe_selector_texts_match, normalize_keyframe_selector_text,
-        normalize_page_selector_text, page_descriptor_names, parse_condition_rule_view,
-        parse_counter_style_rule_view, parse_font_face_cssom_descriptor_block,
-        parse_font_face_cssom_descriptor_entry, parse_font_face_rule_view,
-        parse_font_feature_values_rule_view, parse_import_rule_view, parse_keyframes_rule_view,
-        parse_layer_rule_view, parse_namespace_rule_view, parse_nested_rule_block_views,
-        parse_page_descriptor_entries, parse_page_margin_descriptor_block,
-        parse_page_margin_rule_view, parse_page_rule_view, parse_property_rule_view,
-        parse_stylesheet_rule_texts, parse_stylesheet_rule_tree,
+        CssContainerConditionView, CssRuleInsertError, delete_keyframe_rule, delete_nested_rule,
+        font_face_descriptor_names, insert_keyframe_rule, insert_nested_rule,
+        keyframe_rule_view_from_native, keyframe_selector_texts_match,
+        normalize_keyframe_selector_text, normalize_page_selector_text, page_descriptor_names,
+        parse_condition_rule_view, parse_counter_style_rule_view,
+        parse_font_face_cssom_descriptor_block, parse_font_face_cssom_descriptor_entry,
+        parse_font_face_rule_view, parse_font_feature_values_rule_view, parse_import_rule_view,
+        parse_keyframes_rule_view, parse_layer_rule_view, parse_namespace_rule_view,
+        parse_nested_rule_block_views, parse_page_descriptor_entries,
+        parse_page_margin_descriptor_block, parse_page_margin_rule_view, parse_page_rule_view,
+        parse_property_rule_view, parse_stylesheet_rule_texts, parse_stylesheet_rule_tree,
         parse_stylesheet_rule_view_for_insert, parse_stylesheet_rule_views,
         refresh_stylesheet_namespaces_after_cssom_mutation, stylesheet_contents,
         stylesheet_rule_tree_counter_style_rule_view, stylesheet_rule_tree_font_face_rule_view,
@@ -1885,6 +1915,72 @@ mod tests {
             rules[2].css_text,
             "@media screen {\n  .two { margin: 0px; }\n}"
         );
+    }
+
+    #[test]
+    fn named_supports_condition_preserves_declarations_and_tests_invalid_content() {
+        let sheet = parse_stylesheet_rule_tree(
+            "@supports-condition invalid-name {} \
+             @supports-condition --Good { color: red; & { width: 10px } display: block } \
+             @supports-condition --unknown { color: red; not-a-real-property: nope } \
+             @supports-condition --nested { & { display: unknown-value } } \
+             @supports-condition --Bad extra {} \
+             @supports-condition --empty {}",
+        );
+        let guard = sheet.shared_lock.read();
+        let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
+        let definitions: Vec<_> = rules
+            .0
+            .iter()
+            .map(|rule| match rule {
+                CssRule::SupportsCondition(test) => (test.name.0.to_string(), test.supported),
+                _ => panic!("unexpected rule"),
+            })
+            .collect();
+        assert_eq!(
+            definitions,
+            [
+                ("--Good".into(), true),
+                ("--unknown".into(), false),
+                ("--nested".into(), false),
+                ("--empty".into(), true),
+            ]
+        );
+        let children = rules.0[0].children(&guard);
+        assert!(matches!(
+            children,
+            [
+                CssRule::NestedDeclarations(_),
+                CssRule::Style(_),
+                CssRule::NestedDeclarations(_)
+            ]
+        ));
+    }
+
+    #[test]
+    fn named_supports_conditions_gate_imports_in_source_order() {
+        let sheet = parse_stylesheet_rule_tree(
+            r#"@supports-condition --Feature { display: block }
+               @import "one.css" supports(--Feature);
+               @import "two.css" supports(--feature);
+               @supports-condition --Feature { color: unknown-color }
+               @import "three.css" supports(--Feature);
+               @namespace svg "http://www.w3.org/2000/svg";"#,
+        );
+        let guard = sheet.shared_lock.read();
+        let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
+        let imports: Vec<_> = rules
+            .0
+            .iter()
+            .filter_map(|rule| match rule {
+                CssRule::Import(rule) => {
+                    Some(rule.read_with(&guard).supports.as_ref().unwrap().enabled)
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(imports, [true, false, false]);
+        assert!(matches!(rules.0.last(), Some(CssRule::Namespace(_))));
     }
 
     #[test]
@@ -1976,6 +2072,26 @@ mod tests {
             Some("(width > 10px)")
         );
 
+        let multiple = parse_condition_rule_view(
+            r"@container escaped\,name style(--color: rgb(1,2,3)), (width > 10px) {}",
+        )
+        .expect("multiple conditions should parse");
+        assert_eq!(multiple.container_name, None);
+        assert_eq!(multiple.container_query, None);
+        assert_eq!(
+            multiple.container_conditions,
+            vec![
+                CssContainerConditionView {
+                    name: r"escaped\,name".into(),
+                    query: "style(--color: rgb(1,2,3))".into(),
+                },
+                CssContainerConditionView {
+                    name: String::new(),
+                    query: "(width > 10px)".into(),
+                },
+            ]
+        );
+
         let scope =
             parse_condition_rule_view("@scope (.a) to (> .b) {}").expect("scope rule should parse");
         assert_eq!(scope.rule_type, CssRuleType::Scope);
@@ -2013,9 +2129,19 @@ mod tests {
         }
         let inserted = parse_stylesheet_rule_view_for_insert(&[], &css, 0, false).unwrap();
         let nested = parse_nested_rule_block_views(
-            &[], &css, CssRuleType::Media, CssRuleType::Media.bit(), None, false,
-        ).unwrap();
-        for rules in [parse_stylesheet_rule_views(&css), vec![inserted], nested.rules] {
+            &[],
+            &css,
+            CssRuleType::Media,
+            CssRuleType::Media.bit(),
+            None,
+            false,
+        )
+        .unwrap();
+        for rules in [
+            parse_stylesheet_rule_views(&css),
+            vec![inserted],
+            nested.rules,
+        ] {
             let mut rule = &rules[0];
             for _ in 0..90 {
                 assert_eq!(rule.rule_type, CssRuleType::Scope);
@@ -2166,6 +2292,52 @@ mod tests {
         assert!(
             parse_keyframes_rule_view("@keyframes none { from { opacity: 0; } }").is_none(),
             "Stylo rejects invalid keyframes names"
+        );
+    }
+
+    #[test]
+    fn counter_style_descriptors_accept_images_as_single_symbols() {
+        let view = parse_counter_style_rule_view(
+            r#"@counter-style steps {
+                system: numeric;
+                symbols: zero "one" url(two.svg);
+                prefix: url(start.svg);
+                suffix: linear-gradient(yellow, blue);
+                negative: url(minus.svg) ")";
+                pad: 3 url(space.svg);
+            }"#,
+        )
+        .expect("an image can be one of the symbols of a numeric counter");
+        for descriptor in [
+            r#"symbols: zero "one" url("two.svg");"#,
+            r#"prefix: url("start.svg");"#,
+            "suffix: linear-gradient(yellow, blue);",
+            r#"negative: url("minus.svg") ")";"#,
+            r#"pad: 3 url("space.svg");"#,
+        ] {
+            assert!(view.css_text.contains(descriptor), "{}", view.css_text);
+        }
+
+        let view = parse_counter_style_rule_view(
+            r#"@counter-style ranks {
+                system: additive;
+                additive-symbols: 2 url(pair.svg), 1 "I";
+                prefix: url(bad.svg) extra;
+                suffix: linear-gradient(red, );
+            }"#,
+        )
+        .expect("additive symbols can use images");
+        assert!(
+            view.css_text
+                .contains(r#"additive-symbols: 2 url("pair.svg"), 1 "I";"#)
+        );
+        assert!(!view.css_text.contains("prefix:"));
+        assert!(!view.css_text.contains("suffix:"));
+        assert!(
+            parse_counter_style_rule_view(
+                "@counter-style bad { system: numeric; symbols: linear-gradient(red, blue); }"
+            )
+            .is_none()
         );
     }
 

@@ -23,7 +23,7 @@ pub mod generated {
 
 use crate::applicable_declarations::RevertKind;
 use crate::custom_properties::{
-    self, ComputedSubstitutionFunctions, PropertyDependencyLookup, SubstitutionResult,
+    self, ComputedSubstitutionFunctions, PropertyDependencyLookup, ReferenceFlags, SubstitutionResult,
 };
 use crate::derives::*;
 use crate::dom::AttributeTracker;
@@ -499,7 +499,9 @@ impl PropertyId {
                 let name = id.name();
                 !name.starts_with("-moz-")
                     && !name.starts_with("-x-")
-                    && id.as_longhand().is_none_or(|longhand| longhand.cssom_name() == name)
+                    && id
+                        .as_longhand()
+                        .is_none_or(|longhand| longhand.cssom_name() == name)
             })
     }
 
@@ -786,24 +788,18 @@ impl ShorthandId {
                         }
                     })
             }) {
-                return Some(AppendableValue::Css(&value.variable_value.css));
+                return Some(AppendableValue::Css(value.cssom_text()));
             }
             return None;
         }
 
         #[cfg(feature = "moli")]
-        if let PropertyDeclaration::SystemFont(first) = first_declaration {
-            if self == ShorthandId::Font
-                && rest().all(|d| matches!(d, PropertyDeclaration::SystemFont(value) if value.font == first.font))
-            {
-                return Some(AppendableValue::SystemFont(first.font));
-            }
-            if self == ShorthandId::FontVariant
-                && rest().all(|d| matches!(d, PropertyDeclaration::SystemFont(_)))
-            {
-                return Some(AppendableValue::Css("normal"));
-            }
-            return None;
+        if self == ShorthandId::Font
+            && let PropertyDeclaration::SystemFont(first) = first_declaration
+        {
+            return rest()
+                .all(|d| matches!(d, PropertyDeclaration::SystemFont(value) if value.font == first.font))
+                .then_some(AppendableValue::SystemFont(first.font));
         }
 
         // Check whether they are all the same CSS-wide keyword.
@@ -819,11 +815,18 @@ impl ShorthandId {
             return None;
         }
 
-        // Check whether all declarations can be serialized as part of shorthand.
-        if declarations
-            .iter()
-            .all(|d| d.may_serialize_as_part_of_shorthand())
-        {
+        // A system font resets the font-variant longhands without specifying a
+        // font-variant value. Expose a shorthand only once a longhand is set
+        // explicitly, using the initial values for the remaining resets.
+        let allow_font_variant_resets = cfg!(feature = "moli")
+            && self == ShorthandId::FontVariant
+            && declarations
+                .iter()
+                .any(|d| !matches!(d, PropertyDeclaration::SystemFont(_)));
+        if declarations.iter().all(|d| {
+            d.may_serialize_as_part_of_shorthand()
+                || (allow_font_variant_resets && matches!(d, PropertyDeclaration::SystemFont(_)))
+        }) {
             return Some(AppendableValue::DeclarationsForShorthand(
                 self,
                 declarations,
@@ -848,7 +851,16 @@ impl ShorthandId {
 }
 
 /// The arbitrary substitution functions we support.
-pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &["var", "env", "attr"];
+pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &[
+    "var",
+    "env",
+    "attr",
+    "inherit",
+    #[cfg(feature = "moli")]
+    "ident",
+    #[cfg(feature = "moli")]
+    "if",
+];
 
 fn parse_non_custom_property_declaration_value_into(
     declarations: &mut SourcePropertyDeclaration,
@@ -860,7 +872,7 @@ fn parse_non_custom_property_declaration_value_into(
         &mut Parser,
     ) -> Result<(), ParseError>,
     parsed_wide_keyword: impl FnOnce(&mut SourcePropertyDeclaration, CSSWideKeyword),
-    parsed_custom: impl FnOnce(&mut SourcePropertyDeclaration, custom_properties::VariableValue),
+    parsed_custom: impl FnOnce(&mut SourcePropertyDeclaration, custom_properties::VariableValue, bool),
 ) -> Result<(), ParseError> {
     let mut starts_with_curly_block = false;
     if let Ok(token) = input.next() {
@@ -885,17 +897,18 @@ fn parse_non_custom_property_declaration_value_into(
     input.reset(start);
     input.look_for_arbitrary_substitution_functions(ARBITRARY_SUBSTITUTION_FUNCTIONS);
 
-    let mut saw_arbitrary_substitution_functions = false;
-    let err = match parse_entirely_into(declarations, input) {
-        Ok(()) => {
-            saw_arbitrary_substitution_functions = input.seen_arbitrary_substitution_functions();
-            if !saw_arbitrary_substitution_functions {
-                return Ok(());
-            }
-            ParseError::custom(style_traits::StyleParseErrorKind::UnspecifiedError)
-        },
-        Err(e) => e,
-    };
+    let parsed = parse_entirely_into(declarations, input);
+    let mut saw_arbitrary_substitution_functions = input.seen_arbitrary_substitution_functions();
+    let may_contain_dashed_function =
+        |css: &str| cfg!(feature = "moli") && (css.contains("--") || css.contains('\\'));
+    if parsed.is_ok()
+        && !saw_arbitrary_substitution_functions
+        && !may_contain_dashed_function(input.slice_from(start.position()))
+    {
+        return Ok(());
+    }
+    let parsed_end = input.state();
+    input.look_for_arbitrary_substitution_functions(ARBITRARY_SUBSTITUTION_FUNCTIONS);
 
     // Look for var(), env() and top-level curly blocks after the error.
     let start_pos = start.position();
@@ -913,18 +926,41 @@ fn parse_non_custom_property_declaration_value_into(
         }
         at_start = false;
     }
-    saw_arbitrary_substitution_functions =
-        saw_arbitrary_substitution_functions || input.seen_arbitrary_substitution_functions();
-    if !saw_arbitrary_substitution_functions || invalid {
-        return Err(err);
+    saw_arbitrary_substitution_functions |= input.seen_arbitrary_substitution_functions();
+    let track_functions = may_contain_dashed_function(input.slice_from(start.position()));
+    if invalid && saw_arbitrary_substitution_functions {
+        return parsed.and(Err(ParseError::custom(
+            style_traits::StyleParseErrorKind::UnspecifiedError,
+        )));
+    }
+    if invalid || (!saw_arbitrary_substitution_functions && !track_functions) {
+        return parsed;
     }
     input.reset(start);
-    let value = custom_properties::VariableValue::parse(
-        input,
-        Some(&context.namespaces.prefixes),
-        context.url_data,
-    )?;
-    parsed_custom(declarations, value);
+    let namespaces = Some(&context.namespaces.prefixes);
+    let value = if track_functions {
+        custom_properties::VariableValue::parse_function_value(input, namespaces, context.url_data)
+    } else {
+        custom_properties::VariableValue::parse(input, namespaces, context.url_data)
+    };
+    if !saw_arbitrary_substitution_functions
+        && !value
+            .as_ref()
+            .is_ok_and(|value| value.references.flags.contains(ReferenceFlags::FUNCTION))
+    {
+        input.reset(&parsed_end);
+        return parsed;
+    }
+    let value = value?;
+    let authored = input.slice_from(start.position()).trim_ascii_start();
+    let eof_open_var = cfg!(feature = "moli")
+        && authored
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("var("))
+        && !authored.contains(')')
+        && value.css.strip_suffix(')') == Some(authored);
+    declarations.clear();
+    parsed_custom(declarations, value, eof_open_var);
     Ok(())
 }
 
@@ -939,8 +975,8 @@ fn parse_mask_composite_keyword(
 
     let value = single_value::parse(context, input)?;
     #[cfg(feature = "servo")]
-    if _legacy
-        == matches!(
+    if !_legacy
+        && !matches!(
             value,
             SpecifiedValue::Add
                 | SpecifiedValue::Subtract
@@ -995,6 +1031,9 @@ impl PropertyDeclaration {
     /// property-specific requirement even when this method returns true for all
     /// the longhand declarations.
     pub fn may_serialize_as_part_of_shorthand(&self) -> bool {
+        if self.uses_legacy_mask_composite_syntax() {
+            return false;
+        }
         match *self {
             PropertyDeclaration::CSSWideKeyword(..)
             | PropertyDeclaration::WithVariables(..)
@@ -1003,6 +1042,23 @@ impl PropertyDeclaration {
                 unreachable!("Serializing a custom property as part of shorthand?")
             },
             _ => true,
+        }
+    }
+
+    /// Extended prefixed operators have no representation in the standard mask grammar.
+    pub(crate) fn uses_legacy_mask_composite_syntax(&self) -> bool {
+        match self {
+            PropertyDeclaration::MaskComposite(value) => value.0.iter().any(|value| {
+                use longhands::mask_composite::single_value::SpecifiedValue as Operator;
+                !matches!(
+                    value,
+                    Operator::Add | Operator::Subtract | Operator::Intersect | Operator::Exclude
+                )
+            }),
+            PropertyDeclaration::WithVariables(value) => {
+                value.id == LonghandId::MaskComposite && value.value.legacy_mask_composite
+            },
+            _ => false,
         }
     }
 
@@ -1042,13 +1098,23 @@ impl PropertyDeclaration {
             PropertyId::Custom(property_name) => {
                 let value = match input.try_parse(CSSWideKeyword::parse) {
                     Ok(keyword) => CustomDeclarationValue::CSSWideKeyword(keyword),
-                    Err(()) => CustomDeclarationValue::Unparsed(Arc::new(
-                        custom_properties::VariableValue::parse(
-                            input,
-                            Some(&context.namespaces.prefixes),
-                            context.url_data,
-                        )?,
-                    )),
+                    Err(()) => {
+                        let namespaces = Some(&context.namespaces.prefixes);
+                        let value = if cfg!(feature = "moli") {
+                            custom_properties::VariableValue::parse_function_value(
+                                input,
+                                namespaces,
+                                context.url_data,
+                            )
+                        } else {
+                            custom_properties::VariableValue::parse(
+                                input,
+                                namespaces,
+                                context.url_data,
+                            )
+                        }?;
+                        CustomDeclarationValue::Unparsed(Arc::new(value))
+                    },
                 };
                 declarations.push(PropertyDeclaration::Custom(CustomDeclaration {
                     name: property_name,
@@ -1059,6 +1125,15 @@ impl PropertyDeclaration {
             PropertyId::NonCustom(id) => id,
         };
         context.random_index.set((non_custom_id.0, 0));
+        let legacy_mask_composite =
+            cfg!(feature = "servo") && non_custom_id.name() == "-webkit-mask-composite";
+        let alias_context;
+        let context = if context.legacy_mask_composite != legacy_mask_composite {
+            alias_context = context.with_legacy_mask_composite(legacy_mask_composite);
+            &alias_context
+        } else {
+            context
+        };
         match non_custom_id.longhand_or_shorthand() {
             Ok(longhand_id) => {
                 parse_non_custom_property_declaration_value_into(
@@ -1086,12 +1161,14 @@ impl PropertyDeclaration {
                     |declarations, wk| {
                         declarations.push(PropertyDeclaration::css_wide_keyword(longhand_id, wk));
                     },
-                    |declarations, variable_value| {
+                    |declarations, variable_value, eof_open_var| {
                         declarations.push(PropertyDeclaration::WithVariables(VariableDeclaration {
                             id: longhand_id,
                             value: Arc::new(UnparsedValue {
                                 variable_value,
+                                eof_open_var,
                                 from_shorthand: None,
+                                legacy_mask_composite: context.legacy_mask_composite,
                             }),
                         }))
                     },
@@ -1116,10 +1193,12 @@ impl PropertyDeclaration {
                             }
                         }
                     },
-                    |declarations, variable_value| {
+                    |declarations, variable_value, eof_open_var| {
                         let unparsed = Arc::new(UnparsedValue {
                             variable_value,
+                            eof_open_var,
                             from_shorthand: Some(shorthand_id),
+                            legacy_mask_composite: context.legacy_mask_composite,
                         });
                         if shorthand_id == ShorthandId::All {
                             declarations.all_shorthand = AllShorthand::WithVariables(unparsed)
@@ -1673,8 +1752,12 @@ pub struct SourcePropertyDeclarationDrain<'a> {
 pub struct UnparsedValue {
     /// The variable value, references and so on.
     pub(super) variable_value: custom_properties::VariableValue,
+    /// CSSOM preserves the missing closer that substitution needs to recover.
+    eof_open_var: bool,
     /// The shorthand this came from.
     from_shorthand: Option<ShorthandId>,
+    /// Preserve the input grammar across deferred var()/env() substitution.
+    legacy_mask_composite: bool,
 }
 
 impl ToCss for UnparsedValue {
@@ -1684,7 +1767,7 @@ impl ToCss for UnparsedValue {
     {
         // https://drafts.csswg.org/css-variables/#variables-in-shorthands
         if self.from_shorthand.is_none() {
-            self.variable_value.to_css(dest)?;
+            dest.write_str(self.cssom_text())?;
         }
         Ok(())
     }
@@ -1710,6 +1793,26 @@ pub type ShorthandsWithPropertyReferencesCache =
     FxHashMap<(ShorthandId, LonghandId), PropertyDeclaration>;
 
 impl UnparsedValue {
+    fn cssom_text(&self) -> &str {
+        let css = &self.variable_value.css;
+        if self.eof_open_var {
+            return css.strip_suffix(')').unwrap_or(css);
+        }
+        css
+    }
+
+    /// Retain deferred shorthand/alias parsing while adopting the cascade's URL context.
+    pub(crate) fn with_url_data(&self, url_data: &crate::stylesheets::UrlExtraData) -> Self {
+        let mut variable_value = self.variable_value.clone();
+        variable_value.url_data = url_data.clone();
+        Self {
+            variable_value,
+            eof_open_var: self.eof_open_var,
+            from_shorthand: self.from_shorthand,
+            legacy_mask_composite: self.legacy_mask_composite,
+        }
+    }
+
     fn substitute_variables<'cache>(
         &self,
         longhand_id: LonghandId,
@@ -1761,8 +1864,8 @@ impl UnparsedValue {
                 Err(..) => return invalid_at_computed_value_time(),
             };
 
-        // As of this writing, only the base URL is used for property
-        // values.
+        // Retain the base URL and the original prefixed value grammar when
+        // parsing the result of substitution.
         //
         // NOTE(emilio): we intentionally pase `None` as the rule type here.
         // If something starts depending on it, it's probably a bug, since
@@ -1771,7 +1874,7 @@ impl UnparsedValue {
         // whether you want to do this!
         //
         // FIXME(emilio): ParsingMode is slightly fishy...
-        let context = ParserContext::new(
+        let mut context = ParserContext::new(
             Origin::Author,
             &self.variable_value.url_data,
             None,
@@ -1782,6 +1885,7 @@ impl UnparsedValue {
             None,
             attr_taint,
         );
+        context.legacy_mask_composite = self.legacy_mask_composite;
 
         let mut input = Parser::new(&css);
         input.skip_whitespace();

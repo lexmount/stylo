@@ -16,6 +16,7 @@ use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::{ComputedValues, PropertyFlags};
 use crate::selector_parser::AttrValue as SelectorAttrValue;
 use crate::selector_parser::{Direction, PseudoElementCascadeType, SelectorParser};
+use crate::str::{starts_with_ignore_ascii_case, string_as_ascii_lowercase};
 use crate::values::{AtomIdent, AtomString, CSSInteger};
 use crate::{Atom, CaseSensitivityExt, LocalName, Namespace, Prefix};
 use cssparser::{
@@ -86,10 +87,13 @@ pub enum PseudoElement {
     ServoAnonymousTableRow,
     ServoTableGrid,
     ServoTableWrapper,
+
+    // Kept in selector lists for CSSOM, but discarded by the stylist.
+    UnknownWebkit(AtomIdent),
 }
 
 /// The count of all pseudo-elements.
-pub const PSEUDO_COUNT: usize = 34;
+pub const PSEUDO_COUNT: usize = 35;
 
 impl ToCss for PseudoElement {
     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
@@ -154,13 +158,30 @@ impl ToCss for PseudoElement {
             ServoAnonymousTableRow => dest.write_str("::-servo-anonymous-table-row"),
             ServoTableGrid => dest.write_str("::-servo-table-grid"),
             ServoTableWrapper => dest.write_str("::-servo-table-wrapper"),
+            UnknownWebkit(name) => {
+                dest.write_str("::")?;
+                serialize_identifier(name, dest)
+            },
         }
     }
 }
 
 impl ::selectors::parser::PseudoElement for PseudoElement {
     fn accepts_state_pseudo_classes(&self) -> bool {
-        matches!(self, Self::DetailsContent | Self::Picker)
+        matches!(
+            self,
+            Self::DetailsContent | Self::Picker | Self::UnknownWebkit(_)
+        )
+    }
+
+    // ::slotted() can be followed by a tree-abiding pseudo-element.
+    // https://drafts.csswg.org/css-shadow-1/#slotted-pseudo
+    fn valid_after_slotted(&self) -> bool {
+        self.is_element_backed()
+            || matches!(
+                self,
+                Self::Before | Self::After | Self::Marker | Self::Checkmark | Self::PickerIcon
+            )
     }
 
     fn valid_after_before_or_after(&self) -> bool {
@@ -229,6 +250,7 @@ impl PseudoElement {
             PseudoElement::ServoTableGrid => 31,
             PseudoElement::ServoTableWrapper => 32,
             PseudoElement::MozProgressBar => 33,
+            PseudoElement::UnknownWebkit(_) => 34,
         }
     }
 
@@ -260,7 +282,7 @@ impl PseudoElement {
     /// Whether this is an unknown ::-webkit- pseudo-element.
     #[inline]
     pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
-        false
+        matches!(self, Self::UnknownWebkit(_))
     }
 
     /// Whether this pseudo-element is the ::marker pseudo.
@@ -372,6 +394,7 @@ impl PseudoElement {
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
             | PseudoElement::MozProgressBar
+            | PseudoElement::UnknownWebkit(_)
             | PseudoElement::ServoTextControlInnerContainer
             | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
             PseudoElement::ServoAnonymousBox
@@ -526,6 +549,7 @@ pub enum NonTSPseudoClass {
     FocusWithin,
     FocusVisible,
     Fullscreen,
+    HasSlotted,
     /// The `:heading` and `:heading()` pseudo-classes.
     Heading(HeadingSelectorData),
     Hover,
@@ -560,6 +584,7 @@ pub enum NonTSPseudoClass {
     UserValid,
     Valid,
     Visited,
+    VolumeLocked,
 }
 
 impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
@@ -632,6 +657,7 @@ impl ToCss for NonTSPseudoClass {
             Self::FocusVisible => ":focus-visible",
             Self::FocusWithin => ":focus-within",
             Self::Fullscreen => ":fullscreen",
+            Self::HasSlotted => ":has-slotted",
             Self::Hover => ":hover",
             Self::InRange => ":in-range",
             Self::Indeterminate => ":indeterminate",
@@ -661,6 +687,7 @@ impl ToCss for NonTSPseudoClass {
             Self::UserValid => ":user-valid",
             Self::Valid => ":valid",
             Self::Visited => ":visited",
+            Self::VolumeLocked => ":volume-locked",
             Self::Lang(_) | Self::Dir(_) | Self::Heading(_) => unreachable!(),
         })
     }
@@ -683,6 +710,7 @@ impl NonTSPseudoClass {
             Self::FocusVisible => ElementState::FOCUSRING,
             Self::FocusWithin => ElementState::FOCUS_WITHIN,
             Self::Fullscreen => ElementState::FULLSCREEN,
+            Self::HasSlotted => ElementState::HAS_SLOTTED,
             Self::Heading(_) => ElementState::HEADING_LEVEL_BITS,
             Self::Hover => ElementState::HOVER,
             Self::InRange => ElementState::INRANGE,
@@ -712,9 +740,10 @@ impl NonTSPseudoClass {
             Self::UserValid => ElementState::USER_VALID,
             Self::Valid => ElementState::VALID,
             Self::Visited => ElementState::VISITED,
-            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
-                ElementState::empty()
-            },
+            Self::CustomState(_)
+            | Self::Lang(_)
+            | Self::ServoNonZeroBorder
+            | Self::VolumeLocked => ElementState::empty(),
         }
     }
 
@@ -800,7 +829,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         let pseudo_class = match_ignore_ascii_case! { &name,
             "active" => NonTSPseudoClass::Active,
             "any-link" => NonTSPseudoClass::AnyLink,
-            "autofill" => NonTSPseudoClass::Autofill,
+            "autofill" | "-webkit-autofill" => NonTSPseudoClass::Autofill,
             "checked" => NonTSPseudoClass::Checked,
             "default" => NonTSPseudoClass::Default,
             "defined" => NonTSPseudoClass::Defined,
@@ -810,6 +839,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "focus-visible" => NonTSPseudoClass::FocusVisible,
             "focus-within" => NonTSPseudoClass::FocusWithin,
             "fullscreen" => NonTSPseudoClass::Fullscreen,
+            "has-slotted" => NonTSPseudoClass::HasSlotted,
             "heading" => NonTSPseudoClass::Heading(HeadingSelectorData(Box::new([]))),
             "hover" => NonTSPseudoClass::Hover,
             "in-range" => NonTSPseudoClass::InRange,
@@ -836,6 +866,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "user-valid" => NonTSPseudoClass::UserValid,
             "valid" => NonTSPseudoClass::Valid,
             "visited" => NonTSPseudoClass::Visited,
+            "volume-locked" => NonTSPseudoClass::VolumeLocked,
             "-moz-meter-optimum" => NonTSPseudoClass::MozMeterOptimum,
             "-moz-meter-sub-optimum" => NonTSPseudoClass::MozMeterSubOptimum,
             "-moz-meter-sub-sub-optimum" => NonTSPseudoClass::MozMeterSubSubOptimum,
@@ -954,8 +985,12 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 }
                 ServoTableWrapper
             },
-            _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
-
+            _ => {
+                if self.for_supports_rule || !starts_with_ignore_ascii_case(&name, "-webkit-") {
+                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
+                }
+                UnknownWebkit(AtomIdent::from(string_as_ascii_lowercase(&name).as_ref()))
+            },
         };
 
         Ok(pseudo_element)

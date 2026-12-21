@@ -16,17 +16,21 @@ use super::specified;
 use super::{CSSFloat, CSSInteger};
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::{QuirksMode, TreeCountingCaches};
-use crate::custom_properties::ComputedCustomProperties;
+use crate::custom_properties::{ComputedCustomProperties, Name, VariableValue};
 use crate::derives::*;
 use crate::device::Device;
+use crate::dom::AttributeTracker;
 use crate::dom::DummyElementContext;
 use crate::dom::ElementContext;
 use crate::font_metrics::{FontMetrics, FontMetricsOrientation};
 #[cfg(feature = "gecko")]
 use crate::properties;
 use crate::properties::{ComputedValues, StyleBuilder};
+use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
+use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
 use crate::rule_cache::RuleCacheConditions;
 use crate::rule_tree::{CascadeLevel, RuleCascadeFlags};
+use crate::selector_map::PrecomputedHashMap;
 use crate::stylesheets::container_rule::{
     ContainerInfo, ContainerSizeQuery, ContainerSizeQueryResult,
 };
@@ -34,8 +38,9 @@ use crate::stylist::Stylist;
 use crate::values::generics::ClampToNonNegative;
 use crate::values::specified::font::QueryFontMetricsFlags;
 use crate::values::specified::length::FontBaseSize;
-use crate::{ArcSlice, Atom, One};
-use euclid::{default, Point2D, Rect, Size2D};
+use crate::{ArcSlice, Atom, Namespace, One, Prefix};
+use euclid::{Point2D, Rect, Size2D, default};
+use rustc_hash::FxHashMap;
 use servo_arc::Arc;
 use std::cell::RefCell;
 use std::cmp;
@@ -74,6 +79,8 @@ pub use self::corner_shape::{CornerShape, CornerShapeRect};
 pub use self::counters::{
     BookmarkLevel, BookmarkState, Content, ContentItem, CounterIncrement, CounterReset, CounterSet,
 };
+#[cfg(feature = "servo")]
+pub use self::dynamic_range_limit::DynamicRangeLimit;
 pub use self::easing::TimingFunction;
 pub use self::effects::{BoxShadow, Filter, SimpleShadow};
 pub use self::flex::FlexBasis;
@@ -154,6 +161,8 @@ pub mod color;
 pub mod column;
 pub mod corner_shape;
 pub mod counters;
+#[cfg(feature = "servo")]
+pub mod dynamic_range_limit;
 pub mod easing;
 pub mod effects;
 pub mod flex;
@@ -180,6 +189,78 @@ pub mod tree_counting;
 pub mod ui;
 pub mod url;
 
+pub(crate) type ResolveCustomFunction<'a> = dyn Fn(
+        &Atom,
+        &VariableValue,
+        Option<&FxHashMap<Prefix, Namespace>>,
+        &ComputedCustomProperties,
+    ) -> Result<(String, bool), ()>
+    + 'a;
+
+pub(crate) type ResolveStyleFunction<'a> = dyn Fn(
+        &Context<'_>,
+        &Atom,
+        &VariableValue,
+        Option<&FxHashMap<Prefix, Namespace>>,
+        &ComputedCustomProperties,
+        &mut AttributeTracker<'_>,
+    ) -> Result<(String, bool), ()>
+    + 'a;
+
+#[derive(Clone, Copy)]
+pub(crate) struct FunctionCallerBindings<'a> {
+    pub(crate) values: &'a ComputedCustomProperties,
+    pub(crate) probe: &'a FunctionDependencyProbe,
+}
+
+pub(crate) struct FunctionDependencyProbe {
+    pub(crate) property: Name,
+    pub(crate) pending: RefCell<Option<Name>>,
+}
+
+pub(crate) struct FunctionScope<'a> {
+    pub(crate) caller_bindings: Option<FunctionCallerBindings<'a>>,
+    pub(crate) parent_variables: &'a ComputedCustomProperties,
+    pub(crate) registrations: &'a PrecomputedHashMap<Name, PropertyDescriptors>,
+    pub(crate) initial_values: Option<&'a ComputedCustomProperties>,
+    pub(crate) resolve: &'a ResolveCustomFunction<'a>,
+}
+
+impl FunctionScope<'_> {
+    pub(crate) fn initial_value(&self, name: &Name) -> Option<&ComputedRegisteredValue> {
+        self.initial_values
+            .and_then(|values| values.get_for_cssom(name))
+    }
+
+    /// Ask the caller to finish an inherited property's cascade before using it.
+    pub(crate) fn awaits_caller_binding(
+        &self,
+        name: &Name,
+        value: &ComputedRegisteredValue,
+    ) -> bool {
+        let Some(bindings) = self.caller_bindings else {
+            return false;
+        };
+        let Some(value) = value.as_universal() else {
+            return false;
+        };
+        if !value.has_references()
+            || !bindings
+                .values
+                .get_for_cssom(name)
+                .and_then(ComputedRegisteredValue::as_universal)
+                .is_some_and(|caller| Arc::ptr_eq(value, caller))
+        {
+            return false;
+        }
+        let mut pending = bindings.probe.pending.borrow_mut();
+        if pending.is_none() {
+            *pending = Some(name.clone());
+        }
+        true
+    }
+}
+
 /// A `Context` is all the data a specified value could ever need to compute
 /// itself and be transformed to a computed value.
 pub struct Context<'a> {
@@ -187,6 +268,15 @@ pub struct Context<'a> {
     /// early": color, text-decoration, font-size, display, position, float,
     /// border-*-style, outline-style, font-family, writing-mode...
     pub builder: StyleBuilder<'a>,
+
+    /// The variables and local registrations of a custom function invocation.
+    pub(crate) function_scope: Option<FunctionScope<'a>>,
+
+    /// An inherited binding needed to evaluate a function during this cascade.
+    pub(crate) pending_function_binding: Option<FunctionDependencyProbe>,
+
+    /// Resolve a custom function at the scope of a cascading declaration.
+    pub(crate) resolve_style_function: Option<&'a ResolveStyleFunction<'a>>,
 
     /// A cached computed system font value, for use by gecko.
     ///
@@ -255,6 +345,25 @@ impl<'a> Context<'a> {
         resolved.get()
     }
 
+    #[inline]
+    pub(crate) fn custom_property_registration<'registration>(
+        &self,
+        stylist: &'registration Stylist,
+        name: &Name,
+    ) -> &'registration PropertyDescriptors
+    where
+        'a: 'registration,
+    {
+        if let Some(ref scope) = self.function_scope {
+            scope
+                .registrations
+                .get(name)
+                .unwrap_or_else(|| PropertyDescriptors::unregistered())
+        } else {
+            stylist.get_custom_property_registration(name)
+        }
+    }
+
     /// Creates a suitable context for media query evaluation, in which
     /// font-relative units compute against the system_font, and executes `f`
     /// with it.
@@ -266,6 +375,9 @@ impl<'a> Context<'a> {
         let mut tree_counting_caches = TreeCountingCaches::default();
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, None, None, None),
+            function_scope: None,
+            pending_function_binding: None,
+            resolve_style_function: None,
             cached_system_font: None,
             in_media_query: true,
             in_container_query: false,
@@ -308,6 +420,9 @@ impl<'a> Context<'a> {
         let quirks_mode = device.quirks_mode();
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, stylist, style, None),
+            function_scope: None,
+            pending_function_binding: None,
+            resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: true,
@@ -344,6 +459,9 @@ impl<'a> Context<'a> {
         }
         Self {
             builder,
+            function_scope: None,
+            pending_function_binding: None,
+            resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: false,
@@ -371,6 +489,9 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             builder,
+            function_scope: None,
+            pending_function_binding: None,
+            resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
             in_container_query: false,
@@ -395,6 +516,9 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             builder: StyleBuilder::new(stylist.device(), Some(stylist), None, None, None, false),
+            function_scope: None,
+            pending_function_binding: None,
+            resolve_style_function: None,
             cached_system_font: None,
             // Because font-relative values are disallowed in @property initial values, we do not
             // need to keep track of whether we're in a media query, whether we're in a container
@@ -520,6 +644,7 @@ impl<'a> Context<'a> {
     pub fn query_sibling_count(&self) -> u32 {
         self.builder
             .add_flags(ComputedValueFlags::USES_SIBLING_COUNT);
+        self.rule_cache_conditions.borrow_mut().set_uncacheable();
         self.resolve_tree_counting_result().sibling_count
     }
 

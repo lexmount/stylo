@@ -912,13 +912,17 @@ pub enum ScrollSnapStrictness {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+#[cfg_attr(not(feature = "moli"), derive(ToTyped), typed(todo_derive_fields))]
 pub struct ScrollSnapType {
     axis: ScrollSnapAxis,
     strictness: ScrollSnapStrictness,
+    // CSSOM omits the default strictness. Typed OM needs the original
+    // component count even when the two spellings have the same effect.
+    #[cfg(feature = "moli")]
+    #[serde(default)]
+    explicit_proximity: bool,
 }
 
 impl ScrollSnapType {
@@ -928,7 +932,30 @@ impl ScrollSnapType {
         Self {
             axis: ScrollSnapAxis::Both,
             strictness: ScrollSnapStrictness::None,
+            #[cfg(feature = "moli")]
+            explicit_proximity: false,
         }
+    }
+
+    /// Preserve explicit strictness when copying a property-bound Typed OM value.
+    #[cfg(feature = "moli")]
+    pub fn specified_components_to_css_string(&self) -> String {
+        let mut css = self.to_css_string();
+        if self.explicit_proximity {
+            css.push_str(" proximity");
+        }
+        css
+    }
+}
+
+#[cfg(feature = "moli")]
+impl ToTyped for ScrollSnapType {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        if self.explicit_proximity || self.strictness == ScrollSnapStrictness::Mandatory {
+            return Err(());
+        }
+        dest.push(TypedValue::Keyword(KeywordValue(self.to_css_string())));
+        Ok(())
     }
 }
 
@@ -943,10 +970,13 @@ impl Parse for ScrollSnapType {
         }
 
         let axis = ScrollSnapAxis::parse(input)?;
-        let strictness = input
-            .try_parse(ScrollSnapStrictness::parse)
-            .unwrap_or(ScrollSnapStrictness::Proximity);
-        Ok(Self { axis, strictness })
+        let strictness = input.try_parse(ScrollSnapStrictness::parse).ok();
+        Ok(Self {
+            axis,
+            strictness: strictness.unwrap_or(ScrollSnapStrictness::Proximity),
+            #[cfg(feature = "moli")]
+            explicit_proximity: strictness == Some(ScrollSnapStrictness::Proximity),
+        })
     }
 }
 
@@ -965,6 +995,43 @@ impl ToCss for ScrollSnapType {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "moli"))]
+#[test]
+fn scroll_snap_type_reifies_only_standalone_keywords() {
+    crate::moli_declaration_block::with_detached_style_context(|context| {
+        let parse = |css: &str| {
+            Parser::new(css)
+                .parse_entirely(|input| ScrollSnapType::parse(context, input))
+                .ok()
+        };
+        for keyword in ["none", "x", "y", "block", "inline", "both"] {
+            let value = parse(keyword).unwrap();
+            assert!(matches!(
+                value.to_typed_value_list().unwrap().values.as_slice(),
+                [TypedValue::Keyword(k)] if k.0 == keyword
+            ));
+        }
+        let pair = parse("INLINE /* separator */ Proximity").unwrap();
+        assert_eq!(pair.to_css_string(), "inline");
+        assert_eq!(
+            pair.specified_components_to_css_string(),
+            "inline proximity"
+        );
+        assert!(pair.to_typed_value_list().is_none());
+        let mandatory = parse("x mandatory").unwrap();
+        assert_eq!(mandatory.to_css_string(), "x mandatory");
+        assert!(mandatory.to_typed_value_list().is_none());
+        for invalid in [
+            "mandatory",
+            "none proximity",
+            "y x",
+            "both proximity mandatory",
+        ] {
+            assert!(parse(invalid).is_none());
+        }
+    });
 }
 
 /// Specified value of scroll-snap-align keyword value.
@@ -1321,11 +1388,15 @@ impl Parse for WillChange {
     ToShmem,
     ToTyped,
 )]
-#[css(bitflags(single = "none,auto,manipulation", mixed = "pan-x,pan-y,pinch-zoom"))]
+#[css(bitflags(
+    single = "none,auto,manipulation",
+    mixed = "pan-left,pan-right,pan-x,pan-up,pan-down,pan-y,pinch-zoom",
+    overlapping_bits
+))]
 #[repr(C)]
-pub struct TouchAction(u8);
+pub struct TouchAction(u16);
 bitflags! {
-    impl TouchAction: u8 {
+    impl TouchAction: u16 {
         /// `none` variant
         const NONE = 1 << 0;
         /// `auto` variant
@@ -1338,6 +1409,17 @@ bitflags! {
         const MANIPULATION = 1 << 4;
         /// `pinch-zoom` variant
         const PINCH_ZOOM = 1 << 5;
+        // Sharing the axis bit rejects any second keyword on that axis.
+        // List directions first above so ToCss and ToTyped consume the
+        // shared bit before considering the unrestricted axis keyword.
+        /// `pan-left` variant
+        const PAN_LEFT = TouchAction::PAN_X.bits() | (1 << 6);
+        /// `pan-right` variant
+        const PAN_RIGHT = TouchAction::PAN_X.bits() | (1 << 7);
+        /// `pan-up` variant
+        const PAN_UP = TouchAction::PAN_Y.bits() | (1 << 8);
+        /// `pan-down` variant
+        const PAN_DOWN = TouchAction::PAN_Y.bits() | (1 << 9);
     }
 }
 
@@ -1347,6 +1429,37 @@ impl TouchAction {
     pub fn auto() -> TouchAction {
         TouchAction::AUTO
     }
+}
+
+#[cfg(all(test, feature = "servo"))]
+#[test]
+fn touch_action_accepts_one_direction_per_axis() {
+    crate::moli_declaration_block::with_detached_style_context(|context| {
+        let parse = |css: &str| {
+            Parser::new(css)
+                .parse_entirely(|input| TouchAction::parse(context, input))
+                .ok()
+        };
+        for axis in [
+            ["pan-x", "pan-left", "pan-right"],
+            ["pan-y", "pan-up", "pan-down"],
+        ] {
+            for keyword in axis {
+                let action = parse(keyword).unwrap();
+                assert_eq!(action.to_css_string(), keyword);
+                let typed = action.to_typed_value_list().unwrap();
+                assert!(
+                    matches!(typed.values.as_slice(), [TypedValue::Keyword(k)] if k.0 == keyword)
+                );
+                for other in axis {
+                    assert!(parse(&format!("{keyword} {other}")).is_none());
+                }
+            }
+        }
+        let mixed = parse("pinch-zoom pan-down PAN-LEFT").unwrap();
+        assert_eq!(mixed.to_css_string(), "pan-left pan-down pinch-zoom");
+        assert!(mixed.to_typed_value_list().is_none());
+    });
 }
 
 #[derive(
@@ -2000,6 +2113,20 @@ pub enum BreakBetween {
     Avoid,
     Left,
     Right,
+    #[cfg(feature = "moli")]
+    AvoidPage,
+    #[cfg(feature = "moli")]
+    AvoidColumn,
+    #[cfg(feature = "moli")]
+    AvoidRegion,
+    #[cfg(feature = "moli")]
+    Column,
+    #[cfg(feature = "moli")]
+    Region,
+    #[cfg(feature = "moli")]
+    Recto,
+    #[cfg(feature = "moli")]
+    Verso,
 }
 
 impl BreakBetween {
@@ -2015,7 +2142,7 @@ impl BreakBetween {
             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                 Ok(break_value)
             },
-            BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -2032,7 +2159,7 @@ impl BreakBetween {
                 self.to_css(dest)
             },
             BreakBetween::Page => dest.write_str("always"),
-            BreakBetween::Always => Ok(()),
+            _ => Ok(()),
         }
     }
 }
@@ -2063,6 +2190,8 @@ pub enum BreakWithin {
     Avoid,
     AvoidPage,
     AvoidColumn,
+    #[cfg(feature = "moli")]
+    AvoidRegion,
 }
 
 impl BreakWithin {
@@ -2075,9 +2204,7 @@ impl BreakWithin {
         let break_value = BreakWithin::parse(input)?;
         match break_value {
             BreakWithin::Auto | BreakWithin::Avoid => Ok(break_value),
-            BreakWithin::AvoidPage | BreakWithin::AvoidColumn => {
-                Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
-            },
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -2091,7 +2218,7 @@ impl BreakWithin {
     {
         match *self {
             BreakWithin::Auto | BreakWithin::Avoid => self.to_css(dest),
-            BreakWithin::AvoidPage | BreakWithin::AvoidColumn => Ok(()),
+            _ => Ok(()),
         }
     }
 }

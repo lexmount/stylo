@@ -5,6 +5,7 @@
 //! Specified color values.
 
 use super::AllowQuirks;
+use crate::color::layers::{BlendMode, ColorLayers};
 use crate::color::mix::ColorInterpolationMethod;
 use crate::color::{parsing, AbsoluteColor, ColorFunction, ColorMixItemList, ColorSpace};
 use crate::derives::*;
@@ -73,12 +74,6 @@ impl ColorMix {
                     percentage = try_parse_percentage(input);
                 }
 
-                // TODO(Bug 2037742) - Enable calc()-expressions that can only be resolved at
-                // computed value time (due to relative lengths, sibling-index(), etc.).
-                if matches!(percentage, Some(ref p) if p.to_percentage().is_none()) {
-                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                }
-
                 items.push((color, percentage));
 
                 if input.try_parse(|i| i.expect_comma()).is_err() {
@@ -98,18 +93,6 @@ impl ColorMix {
                 return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
             }
 
-            // Normalize percentages per:
-            // https://drafts.csswg.org/css-values-5/#normalize-mix-percentages
-            let (mut sum_specified, mut missing) = (0.0, 0);
-            for (_, percentage) in items.iter() {
-                if let Some(p) = percentage {
-                    // Percentage was enforced to be resolvable at parse time.
-                    sum_specified += p.to_percentage().unwrap();
-                } else {
-                    missing += 1;
-                }
-            }
-
             // When any specified percentage is a calc(), omitted percentages are left
             // unresolved so they serialize to nothing per
             // https://drafts.csswg.org/css-color-5/#serial-color-mix, and are filled in
@@ -117,25 +100,6 @@ impl ColorMix {
             let any_calc = items
                 .iter()
                 .any(|(_, p)| matches!(p, Some(p) if p.is_calc()));
-
-            let default_for_missing_items = if any_calc {
-                None
-            } else {
-                match missing {
-                    0 => None,
-                    m if m == items.len() => Some(Percentage::new(1.0 / items.len() as f32)),
-                    m => Some(Percentage::new((1.0 - sum_specified) / m as f32)),
-                }
-            };
-
-            if let Some(default) = default_for_missing_items {
-                for (_, percentage) in items.iter_mut() {
-                    if percentage.is_none() {
-                        *percentage = Some(default.clone());
-                    }
-                }
-            }
-
             let finalized = items
                 .into_iter()
                 .map(|(color, percentage)| GenericColorMixItem {
@@ -147,11 +111,22 @@ impl ColorMix {
             // Pass RESULT_IN_MODERN_SYNTAX here, because the result of the color-mix() function
             // should always be in the modern color syntax to allow for out of gamut results and
             // to preserve floating point precision.
-            Ok(ColorMix {
+            let mut color_mix = ColorMix {
                 interpolation,
                 items: OwnedSlice::from_slice(&finalized),
                 flags: ColorMixFlags::NORMALIZE_WEIGHTS | ColorMixFlags::RESULT_IN_MODERN_SYNTAX,
-            })
+            };
+
+            if !any_calc {
+                let omitted = Percentage::new(color_mix.omitted_weight().unwrap());
+                for item in color_mix.items.iter_mut() {
+                    if item.percentage.is_none() {
+                        item.percentage = Some(omitted.clone()).into();
+                    }
+                }
+            }
+
+            Ok(color_mix)
         })
     }
 }
@@ -192,6 +167,8 @@ pub enum Color {
     System(SystemColor),
     /// A color mix.
     ColorMix(Box<ColorMix>),
+    /// A color-layers() value.
+    ColorLayers(Box<ColorLayers<Self>>),
     /// A light-dark() color.
     LightDark(Box<GenericLightDark<Self>>),
     /// The contrast-color function.
@@ -589,6 +566,28 @@ impl Color {
                     return Ok(Color::ColorMix(Box::new(mix)));
                 }
 
+                if let Ok(layers) = input.try_parse(|i| {
+                    i.expect_function_matching("color-layers")?;
+                    i.parse_nested_block(|i| {
+                        let blend_mode = i
+                            .try_parse(|i| {
+                                let mode = BlendMode::parse(i)?;
+                                i.expect_comma()?;
+                                Ok::<_, ParseError>(mode)
+                            })
+                            .unwrap_or(BlendMode::Normal);
+                        let colors = i.parse_comma_separated(|i| {
+                            Self::parse_internal(context, i, preserve_authored)
+                        })?;
+                        Ok(ColorLayers {
+                            blend_mode,
+                            colors: colors.into(),
+                        })
+                    })
+                }) {
+                    return Ok(Color::ColorLayers(Box::new(layers)));
+                }
+
                 if let Ok(ld) = input.try_parse(|i| {
                     GenericLightDark::parse_with(i, |i| {
                         Self::parse_internal(context, i, preserve_authored)
@@ -651,6 +650,7 @@ impl ToCss for Color {
             Color::Absolute(ref absolute) => absolute.to_css(dest),
             Color::ColorFunction(ref color_function) => color_function.to_css(dest),
             Color::ColorMix(ref mix) => mix.to_css(dest),
+            Color::ColorLayers(ref layers) => layers.write_css(dest, false),
             Color::LightDark(ref ld) => ld.to_css(dest),
             Color::ContrastColor(ref c) => {
                 dest.write_str("contrast-color(")?;
@@ -710,6 +710,10 @@ impl Color {
                 item.color
                     .honored_in_forced_colors_mode(context, allow_transparent)
             }),
+            Self::ColorLayers(ref layers) => layers
+                .colors
+                .iter()
+                .all(|color| color.honored_in_forced_colors_mode(context, allow_transparent)),
             Self::ContrastColor(ref c) => {
                 c.honored_in_forced_colors_mode(context, allow_transparent)
             },
@@ -857,10 +861,18 @@ impl Color {
             Color::Absolute(ref absolute) => {
                 let mut color = absolute.color;
                 adjust_absolute_color!(color);
-                ComputedColor::Absolute(color)
+                ComputedColor::Absolute(color.with_normalized_lch_hue())
             },
             Color::ColorFunction(ref color_function) => {
-                color_function.to_computed_color(context)?
+                match color_function.to_computed_color(context)? {
+                    ComputedColor::Absolute(mut color) => {
+                        if !color_function.has_origin_color() {
+                            adjust_absolute_color!(color);
+                        }
+                        ComputedColor::Absolute(color.with_normalized_lch_hue())
+                    },
+                    color => color,
+                }
             },
             Color::LightDark(ref ld) => ld.compute(context.ok_or(())?),
             Color::ColorMix(ref mix) => {
@@ -884,6 +896,14 @@ impl Color {
                     flags: mix.flags,
                 })
             },
+            Color::ColorLayers(ref layers) => ComputedColor::from_color_layers(ColorLayers {
+                blend_mode: layers.blend_mode,
+                colors: layers
+                    .colors
+                    .iter()
+                    .map(|color| color.to_computed_color(context))
+                    .collect::<Result<_, _>>()?,
+            }),
             Color::ContrastColor(ref c) => {
                 let computed = c.to_computed_color(context)?;
                 if let Some(abs) = computed.as_absolute() {
@@ -925,6 +945,9 @@ impl ToComputedValue for Color {
             ComputedColor::CurrentColor => Color::CurrentColor,
             ComputedColor::ColorMix(ref mix) => {
                 Color::ColorMix(Box::new(ToComputedValue::from_computed_value(&**mix)))
+            },
+            ComputedColor::ColorLayers(ref layers) => {
+                Self::ColorLayers(Box::new(ToComputedValue::from_computed_value(&**layers)))
             },
             ComputedColor::ContrastColor(ref c) => {
                 Self::ContrastColor(Box::new(ToComputedValue::from_computed_value(&**c)))

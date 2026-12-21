@@ -416,12 +416,10 @@ impl NonCustomPropertyId {
 
         static MAP: [u32; property_counts::NON_CUSTOM] = [
             % for property in data.longhands + data.shorthands + data.all_aliases():
-            % for name in RULE_VALUES:
-            % if property.rule_types_allowed & RULE_VALUES[name] != 0:
-            CssRuleType::${to_camel_case(name)}.bit() |
-            % endif
-            % endfor
-            0,
+            ${" |\n            ".join(
+                "CssRuleType::{}.bit()".format(to_camel_case(name))
+                for name, flag in RULE_VALUES.items() if property.rule_types_allowed & flag
+            ) or "0"},
             % endfor
         ];
         MAP[self.0 as usize] & rule_types.bits() != 0
@@ -1340,6 +1338,7 @@ pub mod style_structs {
         impl ${style_struct.name} {
             % for longhand in style_struct.longhands:
                 % if not longhand.logical:
+                    <% clone_suffix = "" if longhand.keyword and not longhand.vector else ".clone()" %>
                     % if longhand.ident == "display":
                         /// Set `display`.
                         ///
@@ -1375,7 +1374,7 @@ pub mod style_structs {
                         #[allow(non_snake_case)]
                         #[inline]
                         pub fn copy_${longhand.ident}_from(&mut self, other: &Self) {
-                            self.${longhand.ident} = other.${longhand.ident}.clone();
+                            self.${longhand.ident} = other.${longhand.ident}${clone_suffix};
                         }
                     % endif
                     /// Reset ${longhand.name} from the initial struct.
@@ -1389,7 +1388,7 @@ pub mod style_structs {
                     #[allow(non_snake_case)]
                     #[inline]
                     pub fn clone_${longhand.ident}(&self) -> longhands::${longhand.ident}::computed_value::T {
-                        self.${longhand.ident}.clone()
+                        self.${longhand.ident}${clone_suffix}
                     }
 
                     /// Whether `self` and `other` have the same computed value for ${longhand.name}.
@@ -1794,6 +1793,19 @@ impl ComputedValues {
         if shorthand == ShorthandId::WhiteSpace {
             return self.computed_or_resolved_white_space_shorthand_value(context, dest);
         }
+        if shorthand == ShorthandId::VerticalAlign {
+            let PropertyDeclaration::BaselineShift(baseline_shift) =
+                self.computed_or_resolved_declaration(LonghandId::BaselineShift, context)
+            else {
+                unreachable!("baseline-shift declaration");
+            };
+            let value = shorthands::vertical_align::LonghandsToSerialize {
+                baseline_source: &self.clone_baseline_source(),
+                alignment_baseline: &self.clone_alignment_baseline(),
+                baseline_shift: &baseline_shift,
+            };
+            return value.to_css(&mut CssWriter::new(dest));
+        }
 
         let mut values = Vec::new();
         for longhand in shorthand.longhands() {
@@ -1910,10 +1922,42 @@ impl ComputedValues {
                     % endfor
                     _ => unsafe { debug_unreachable!() },
                 };
-                value.to_typed_value_list()
+                value.to_computed_typed_value_list()
             }
             % endfor
         }
+    }
+
+    /// Reify a computed shorthand whose serialization has a single component.
+    pub fn shorthand_value_to_typed_value_list(
+        &self,
+        shorthand: ShorthandId,
+    ) -> Option<TypedValueList> {
+        if shorthand != ShorthandId::VerticalAlign {
+            return None;
+        }
+        let components = [
+            (
+                self.clone_baseline_source() != computed::BaselineSource::Auto,
+                LonghandId::BaselineSource,
+            ),
+            (
+                self.clone_alignment_baseline() != computed::AlignmentBaseline::Baseline,
+                LonghandId::AlignmentBaseline,
+            ),
+            (
+                self.clone_baseline_shift() != computed::BaselineShift::zero(),
+                LonghandId::BaselineShift,
+            ),
+        ];
+        let mut components = components.into_iter().filter_map(|(present, id)| present.then_some(id));
+        // With all three longhands at their initial values, the shorthand
+        // serializes as the alignment keyword "baseline".
+        let id = components.next().unwrap_or(LonghandId::AlignmentBaseline);
+        if components.next().is_some() {
+            return None;
+        }
+        self.property_value_to_typed_value_list(id)
     }
 
     /// Returns the given longhand's resolved value as a property declaration.
@@ -2626,6 +2670,30 @@ impl<'a> StyleBuilder<'a> {
             ),
             % endfor
         }
+    }
+
+    /// Begin a function-local computation with the caller's current property values.
+    pub(crate) fn for_custom_function(&self) -> StyleBuilder<'_> {
+        let mut builder = StyleBuilder::new(
+            self.device,
+            self.stylist,
+            Some(self.inherited_style),
+            self.pseudo,
+            None,
+            self.is_root_element,
+        );
+        builder.writing_mode = self.writing_mode;
+        builder.effective_zoom = self.effective_zoom;
+        builder.effective_zoom_for_inheritance = self.effective_zoom_for_inheritance;
+        builder.color_scheme = self.color_scheme;
+        % for style_struct in data.active_style_structs():
+        builder.${style_struct.ident} = match &self.${style_struct.ident} {
+            StyleStructRef::Borrowed(value) => StyleStructRef::Borrowed(value),
+            StyleStructRef::Owned(value) => StyleStructRef::Owned(UniqueArc::new((**value).clone())),
+            StyleStructRef::Vacated => unreachable!(),
+        };
+        % endfor
+        builder
     }
 
     /// Copy the reset properties from `style`.

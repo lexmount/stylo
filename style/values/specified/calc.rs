@@ -1487,12 +1487,6 @@ impl CalcNode {
                         right: &CalcNode,
                         in_place_operations: CalcNodeParseInPlaceOperations,
                     ) -> InPlaceDivisionResult {
-                        // Keep the web-exposed grammar's number denominator
-                        // restriction. NumericType still owns internal unit
-                        // algebra, including typed AST cancellation.
-                        if !matches!(right.numeric_type(), Ok(ty) if ty.is_number()) {
-                            return InPlaceDivisionResult::Invalid;
-                        }
                         if in_place_operations == CalcNodeParseInPlaceOperations::No {
                             return InPlaceDivisionResult::Unchanged;
                         }
@@ -1664,33 +1658,8 @@ impl CalcNode {
 
     /// Resolves a number expression against computed length context.
     pub fn to_number_with_context(&self, context: &computed::Context) -> Result<CSSFloat, ()> {
-        use crate::values::computed::calc::ComputedLeaf;
-
-        let mut unsupported = false;
-        let node = self.map_leaves(|leaf| match leaf {
-            Leaf::Number(number) => ComputedLeaf::Number(number.value()),
-            Leaf::Percentage(percentage) => {
-                ComputedLeaf::Percentage(crate::values::computed::calc::CalcPercentageLeaf::new(
-                    percentage.get(),
-                    percentage.hint,
-                ))
-            },
-            Leaf::Length(length) => ComputedLeaf::Length(length.to_computed_value(context)),
-            Leaf::Angle(..)
-            | Leaf::Time(..)
-            | Leaf::Resolution(..)
-            | Leaf::ColorComponent(..)
-            | Leaf::Random(_)
-            | Leaf::TreeCountingFunction(..) => {
-                unsupported = true;
-                ComputedLeaf::Number(0.0)
-            },
-        });
-        if unsupported {
-            return Err(());
-        }
-        match node.resolve()? {
-            ComputedLeaf::Number(number) => Ok(number),
+        match self.to_computed_value(Some(context), None).resolve()? {
+            Leaf::Number(number) => Ok(number.value()),
             _ => Err(()),
         }
     }
@@ -1743,14 +1712,27 @@ impl CalcNode {
         clamping_mode: AllowedNumericType,
         function: MathFunction,
     ) -> Result<CalcNumeric, ParseError> {
+        Self::parse_percentage_with_context(
+            context,
+            input,
+            clamping_mode,
+            function,
+            PercentageContext::allowed(),
+        )
+    }
+
+    pub(super) fn parse_percentage_with_context(
+        context: &ParserContext,
+        input: &mut Parser,
+        clamping_mode: AllowedNumericType,
+        function: MathFunction,
+        percentage_context: PercentageContext,
+    ) -> Result<CalcNumeric, ParseError> {
         Self::parse(
             context,
             input,
             function,
-            // Preserve percentage math at specified-value time. Its comparison
-            // basis is supplied during computed-value resolution, so CSSOM keeps
-            // e.g. clamp(50%, 80%, 70%) instead of prematurely emitting calc(70%).
-            CalcParseFlags::new(PercentageContext::allowed()),
+            CalcParseFlags::new(percentage_context),
         )?
         .into_percentage(clamping_mode)
         .map_err(|()| ParseError::custom(StyleParseErrorKind::UnspecifiedError))
