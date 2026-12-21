@@ -1645,6 +1645,54 @@ mod tests {
     }
 
     #[test]
+    fn block_step_preserves_its_components_and_omits_defaults() {
+        let mut block =
+            parse_declaration_block("block-step: down start 2em padding-box !important");
+        for (name, value) in [
+            ("block-step", "2em padding-box start down"),
+            ("block-step-size", "2em"),
+            ("block-step-insert", "padding-box"),
+            ("block-step-align", "start"),
+            ("block-step-round", "down"),
+        ] {
+            assert_eq!(block.property_value(name).as_deref(), Some(value), "{name}");
+            assert!(block.property_priority(name), "{name}");
+        }
+        for invalid in [
+            "auto end",
+            "0 none",
+            "2em 3em",
+            "content-box margin-box",
+            "down up",
+            "10%",
+        ] {
+            assert_eq!(
+                block.set_property("block-step", invalid, false),
+                CssSetResult::ParseError,
+                "{invalid}"
+            );
+        }
+        assert_eq!(
+            block.property_value("block-step").as_deref(),
+            Some("2em padding-box start down")
+        );
+
+        for (source, expected) in [
+            ("0", "0px"),
+            ("nearest none", "nearest"),
+            ("up none margin-box auto", "none"),
+            ("end content-box", "content-box end"),
+        ] {
+            block.set_property("block-step", source, false);
+            assert_eq!(
+                block.property_value("block-step").as_deref(),
+                Some(expected)
+            );
+            assert!(!block.property_priority("block-step"));
+        }
+    }
+
+    #[test]
     fn declaration_block_uses_stylo_parser_and_cssom_serialization() {
         let block = parse_declaration_block(
             "width: 0; color: invalid; margin: 1px 2px; --token: a b; color: red !important;",
