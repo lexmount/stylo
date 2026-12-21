@@ -655,6 +655,7 @@ impl LonghandId {
     pub fn cssom_name(self) -> &'static str {
         #[cfg(feature = "servo")]
         match self {
+            #[cfg(not(feature = "moli"))]
             Self::FontWidth => return "font-stretch",
             #[cfg(feature = "moli")]
             Self::MaskPositionX => return "-webkit-mask-position-x",
