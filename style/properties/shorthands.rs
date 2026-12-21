@@ -773,6 +773,64 @@ pub mod offset {
     }
 }
 
+#[cfg(feature = "servo")]
+pub mod block_step {
+    pub use crate::properties::generated::shorthands::block_step::*;
+
+    use super::*;
+    use crate::properties::longhands::{
+        block_step_align, block_step_insert, block_step_round, block_step_size,
+    };
+
+    pub fn parse_value(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Longhands, ParseError> {
+        let mut size = None;
+        let mut insert = None;
+        let mut align = None;
+        let mut round = None;
+        loop {
+            try_parse_one!(context, input, size, block_step_size::parse);
+            try_parse_one!(context, input, insert, block_step_insert::parse);
+            try_parse_one!(context, input, align, block_step_align::parse);
+            try_parse_one!(context, input, round, block_step_round::parse);
+            break;
+        }
+        if size.is_none() && insert.is_none() && align.is_none() && round.is_none() {
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
+        Ok(expanded! {
+            block_step_size: unwrap_or_initial!(block_step_size, size),
+            block_step_insert: unwrap_or_initial!(block_step_insert, insert),
+            block_step_align: unwrap_or_initial!(block_step_align, align),
+            block_step_round: unwrap_or_initial!(block_step_round, round),
+        })
+    }
+
+    impl ToCss for LonghandsToSerialize<'_> {
+        fn to_css<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
+            let mut writer = SequenceWriter::new(dest, " ");
+            if *self.block_step_size != block_step_size::get_initial_specified_value() {
+                writer.item(self.block_step_size)?;
+            }
+            if *self.block_step_insert != block_step_insert::get_initial_specified_value() {
+                writer.item(self.block_step_insert)?;
+            }
+            if *self.block_step_align != block_step_align::get_initial_specified_value() {
+                writer.item(self.block_step_align)?;
+            }
+            if *self.block_step_round != block_step_round::get_initial_specified_value() {
+                writer.item(self.block_step_round)?;
+            }
+            if !writer.has_written() {
+                writer.item(self.block_step_size)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 pub mod columns {
     pub use crate::properties::generated::shorthands::columns::*;
 
