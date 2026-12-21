@@ -103,8 +103,11 @@ impl ContainIntrinsicSize {
 /// A computed value for the `line-clamp` property.
 pub type LineClamp = GenericLineClamp<GreaterThanOrEqualToOne<Integer>>;
 
+/// A computed `none | <length [0,∞]>` value shared by block-step-size and perspective.
+pub type NonNegativeLengthOrNone = GenericPerspective<NonNegativeLength>;
+
 /// A computed value for the `perspective` property.
-pub type Perspective = GenericPerspective<NonNegativeLength>;
+pub type Perspective = NonNegativeLengthOrNone;
 
 /// A computed value for the `resize` property.
 #[allow(missing_docs)]
