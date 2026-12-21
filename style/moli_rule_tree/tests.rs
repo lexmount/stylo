@@ -880,3 +880,26 @@ fn named_supports_conditions_gate_imports_in_source_order() {
     assert_eq!(imports, [true, false, false]);
     assert!(matches!(rules.0.last(), Some(CssRule::Namespace(_))));
 }
+
+#[cfg(feature = "moli")]
+#[test]
+fn font_face_width_alias_uses_one_descriptor() {
+    with_font_face_context(|context| {
+        for name in ["font-width", "font-stretch"] {
+            let id = DescriptorId::from_ident(name).unwrap();
+            assert_eq!(id, DescriptorId::FontWidth);
+            let mut descriptors = crate::font_face::Descriptors::default();
+            descriptors
+                .set(id, context, &mut Parser::new("75% 125%"))
+                .unwrap();
+            let mut text = CssStringWriter::new();
+            descriptors.get(id, &mut text).unwrap();
+            assert_eq!(text, "75% 125%");
+        }
+        assert_eq!(
+            parse_font_face_cssom_style(context, "font-width: 90%; font-stretch: 110% !important;")
+                .style_css_text(),
+            "font-width: 110% !important;"
+        );
+    });
+}
