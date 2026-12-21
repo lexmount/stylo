@@ -257,7 +257,7 @@ impl FontFaceRule {
             let mut value = CssStringWriter::new();
             self.descriptors.get(id, &mut value)?;
             dest.write_str(match id.name() {
-                "font-width" => "font-stretch",
+                "font-width" if !cfg!(feature = "moli") => "font-stretch",
                 name => name,
             })?;
             dest.write_str(": ")?;
