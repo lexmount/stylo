@@ -1237,17 +1237,22 @@ fn change_bits_for_longhand(longhand: LonghandId) -> WillChangeBits {
         LonghandId::ViewTransitionName => {
             WillChangeBits::VIEW_TRANSITION_NAME | WillChangeBits::BACKDROP_ROOT
         },
-        LonghandId::MixBlendMode => {
+        LonghandId::MixBlendMode | LonghandId::MaskImage | LonghandId::ClipPath => {
             WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL | WillChangeBits::BACKDROP_ROOT
         },
-        LonghandId::Isolation | LonghandId::MaskImage => {
-            WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
-        },
-        LonghandId::ClipPath => {
-            WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL | WillChangeBits::BACKDROP_ROOT
-        },
+        LonghandId::Isolation => WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL,
         _ => WillChangeBits::empty(),
     }
+}
+
+#[test]
+fn mask_and_isolation_have_distinct_backdrop_roots() {
+    let mask = change_bits_for_longhand(LonghandId::MaskImage);
+    let isolation = change_bits_for_longhand(LonghandId::Isolation);
+    assert!(mask.contains(WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL));
+    assert!(isolation.contains(WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL));
+    assert!(mask.contains(WillChangeBits::BACKDROP_ROOT));
+    assert!(!isolation.contains(WillChangeBits::BACKDROP_ROOT));
 }
 
 fn change_bits_for_maybe_property(ident: &str, context: &ParserContext) -> WillChangeBits {
