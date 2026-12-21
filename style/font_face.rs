@@ -205,7 +205,7 @@ impl DescriptorId {
     /// The CSSOM spelling used for indexed names and declaration text.
     pub fn cssom_name(self) -> &'static str {
         match self {
-            Self::FontWidth => "font-stretch",
+            Self::FontWidth if !cfg!(feature = "moli") => "font-stretch",
             _ => self.name(),
         }
     }
