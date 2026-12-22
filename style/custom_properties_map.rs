@@ -30,6 +30,7 @@ pub type OwnMap =
 static EMPTY: LazyLock<Arc<Inner>> = LazyLock::new(|| {
     Arc::new_leaked(Inner {
         own_properties: Default::default(),
+        mixin_values: None,
         parent: None,
         len: 0,
         ancestor_count: 0,
@@ -39,6 +40,9 @@ static EMPTY: LazyLock<Arc<Inner>> = LazyLock::new(|| {
 #[derive(Debug, Clone)]
 struct Inner {
     own_properties: OwnMap,
+    /// Separate inherited storage, invisible to property enumeration and
+    /// allocated only on elements which actually bind a mixin parameter.
+    mixin_values: Option<CustomPropertiesMap>,
     parent: Option<Arc<Inner>>,
     /// The number of custom properties we store. Note that this is different from the sum of our
     /// own and our parent's length, since we might store duplicate entries.
@@ -85,7 +89,7 @@ impl<'a> Iterator for Iter<'a> {
 
 impl PartialEq for Inner {
     fn eq(&self, other: &Self) -> bool {
-        if self.len != other.len {
+        if self.len != other.len || self.mixin_values != other.mixin_values {
             return false;
         }
         // NOTE(emilio): In order to speed up custom property comparison when tons of custom
@@ -149,6 +153,16 @@ impl Inner {
 }
 
 impl CustomPropertiesMap {
+    pub(crate) fn mixin_values(&self) -> Option<&Self> {
+        self.0.mixin_values.as_ref()
+    }
+
+    pub(crate) fn mixin_values_mut(&mut self) -> &mut Self {
+        Arc::make_mut(&mut self.0)
+            .mixin_values
+            .get_or_insert_with(Default::default)
+    }
+
     /// Returns whether the map has no properties in it.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -188,6 +202,7 @@ impl CustomPropertiesMap {
         let mut new_inner = Inner {
             own_properties: Default::default(),
             // FIXME: Would be nice to avoid this clone.
+            mixin_values: self.0.mixin_values.clone(),
             parent: Some(self.0.clone()),
             len,
             ancestor_count,
