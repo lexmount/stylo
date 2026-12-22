@@ -15,21 +15,27 @@ use crate::values::DashedIdent;
 use servo_arc::Arc;
 use std::cell::Cell;
 
+type Definitions = LayerOrderedMap<Arc<MixinRule>>;
+
 /// The caller of an @apply owns the block used by @contents. Keep the chain
 /// on the rule walk, never on a stylesheet shared by documents or tree scopes.
 #[derive(Clone, Copy)]
 pub(super) struct Expansion<'a> {
-    definitions: &'a LayerOrderedMap<Arc<MixinRule>>,
+    // Nearest tree scope first. Layer order applies only within a scope.
+    scopes: &'a [&'a Definitions],
+    used_outer: &'a Cell<bool>,
     caller: Option<(&'a MixinRule, &'a Self)>,
     remaining: &'a Cell<usize>,
     depth: usize,
 }
 
 impl<'a> Expansion<'a> {
-    fn active(&self, name: &DashedIdent) -> bool {
+    fn active(&self, name: &DashedIdent, scope: &Definitions) -> bool {
         let mut frame = self;
         while let Some((invocation, caller)) = frame.caller {
-            if matches!(&invocation.prelude, MixinPrelude::Apply(n, _) if n == name) {
+            if std::ptr::eq(frame.scopes[0], scope)
+                && matches!(&invocation.prelude, MixinPrelude::Apply(n, _) if n == name)
+            {
                 return true;
             }
             frame = caller;
@@ -46,27 +52,42 @@ impl<'a> Expansion<'a> {
         if self.depth >= 32 {
             return None;
         }
-        let (body, caller) = match &rule.prelude {
+        let (body, caller, scopes) = match &rule.prelude {
             MixinPrelude::Definition(..) => return None,
             MixinPrelude::Apply(name, arguments) => {
-                let definition = self.definitions.get(&name.0)?;
+                let (index, definition) = self
+                    .scopes
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, scope)| Some((i, scope.get(&name.0)?)))?;
                 let MixinPrelude::Definition(_, parameters) = &definition.prelude else {
                     unreachable!()
                 };
                 // A parameterized body needs its own variable environment.
                 // Never let its unbound variables resolve against the element.
-                if !parameters.is_empty() || !arguments.is_empty() || self.active(name) {
+                if !parameters.is_empty()
+                    || !arguments.is_empty()
+                    || self.active(name, self.scopes[index])
+                {
                     return None;
                 }
-                (definition.rules.as_ref()?, Some((rule, self)))
+                if index != 0 {
+                    self.used_outer.set(true);
+                }
+                // References in the body start in the definition's tree.
+                (
+                    definition.rules.as_ref()?,
+                    Some((rule, self)),
+                    &self.scopes[index..],
+                )
             },
             MixinPrelude::Contents => {
                 let (invocation, parent) = self.caller?;
                 match &invocation.rules {
                     // Even an empty block suppresses the fallback. Nested
                     // @contents in the supplied block belongs to its caller.
-                    Some(block) => (block, parent.caller),
-                    None => (rule.rules.as_ref()?, self.caller),
+                    Some(block) => (block, parent.caller, parent.scopes),
+                    None => (rule.rules.as_ref()?, self.caller, self.scopes),
                 }
             },
         };
@@ -77,6 +98,7 @@ impl<'a> Expansion<'a> {
             rules,
             Self {
                 caller,
+                scopes,
                 depth: self.depth + 1,
                 ..*self
             },
@@ -109,13 +131,35 @@ impl CascadeData {
         if let Some(decls) = precomputed.as_deref_mut() {
             *decls = Default::default();
         }
+        self.replay_mixins(
+            sheets.sheets(),
+            &[&definitions],
+            device,
+            quirks_mode,
+            guard,
+            precomputed,
+        )?;
+        Ok(())
+    }
+
+    fn replay_mixins<'s, S: StylesheetInDocument + 'static>(
+        &mut self,
+        sheets: impl Iterator<Item = &'s S>,
+        scopes: &[&Definitions],
+        device: &Device,
+        quirks_mode: QuirksMode,
+        guard: &SharedRwLockReadGuard,
+        mut precomputed: Option<&mut PrecomputedPseudoElementDeclarations>,
+    ) -> Result<bool, AllocErr> {
+        let used_outer = Cell::new(false);
         let expansion = Expansion {
-            definitions: &definitions,
+            scopes,
+            used_outer: &used_outer,
             caller: None,
             remaining: &Cell::new(1 << 16),
             depth: 0,
         };
-        for (index, sheet) in sheets.sheets().enumerate() {
+        for (index, sheet) in sheets.enumerate() {
             self.add_stylesheet(
                 device,
                 quirks_mode,
@@ -129,7 +173,44 @@ impl CascadeData {
             )?;
         }
         self.did_finish_rebuild();
-        Ok(())
+        Ok(used_outer.get())
+    }
+}
+
+#[cfg(feature = "moli")]
+impl<S: StylesheetInDocument + PartialEq + 'static> crate::author_styles::AuthorStyles<S> {
+    /// Resolve shadow @apply rules against the enclosing trees, nearest first.
+    /// The author cache is keyed by local stylesheets. Keep its entry local and
+    /// return separate cascade data only for roots that used an outer mixin.
+    pub fn cascade_with_outer_mixins<'a>(
+        &self,
+        stylist: &super::Stylist,
+        guard: &SharedRwLockReadGuard,
+        ancestors: impl Iterator<Item = &'a CascadeData>,
+    ) -> Result<Option<Arc<CascadeData>>, AllocErr> {
+        if !self.data.extra_data.has_mixin_applications {
+            return Ok(None);
+        }
+        let mut scopes: smallvec::SmallVec<[&Definitions; 4]> =
+            smallvec::smallvec![&self.data.extra_data.mixin_rules];
+        scopes.extend(
+            ancestors
+                .map(|data| &data.extra_data.mixin_rules)
+                .filter(|map| !map.is_empty()),
+        );
+        if scopes.len() == 1 {
+            return Ok(None);
+        }
+        let mut data = CascadeData::new();
+        let used_outer = data.replay_mixins(
+            self.stylesheets.iter(),
+            &scopes,
+            stylist.device(),
+            stylist.quirks_mode(),
+            guard,
+            None,
+        )?;
+        Ok(used_outer.then(|| Arc::new(data)))
     }
 }
 
@@ -138,6 +219,50 @@ mod tests {
     use super::*;
     use crate::moli_rule_tree::parse_stylesheet_rule_tree;
     use crate::stylist::LayerId;
+
+    #[test]
+    fn outer_bodies_and_supplied_contents_keep_their_own_tree_scope() {
+        let sheet = parse_stylesheet_rule_tree(
+            "@mixin --frame { @apply --tone; @contents; }
+             @mixin --tone { color: red; }
+             @mixin --tone { color: green; }
+             div { @apply --frame { @apply --tone; } }",
+        );
+        let guard = sheet.shared_lock.read();
+        let rules = &sheet.contents.read_with(&guard).rules.read_with(&guard).0;
+        let mut local = Definitions::default();
+        let mut outer = Definitions::default();
+        for (i, rule) in rules[..3].iter().enumerate() {
+            let rule = mixin(rule);
+            let MixinPrelude::Definition(name, _) = &rule.prelude else {
+                panic!()
+            };
+            let scope = if i == 2 { &mut local } else { &mut outer };
+            scope
+                .try_insert(name.0.clone(), rule.clone(), LayerId::root())
+                .unwrap();
+        }
+        let root = Expansion {
+            scopes: &[&local, &outer],
+            used_outer: &Cell::new(false),
+            caller: None,
+            remaining: &Cell::new(32),
+            depth: 0,
+        };
+        let apply = mixin(&rules[3].children(&guard)[0]);
+        let (body, frame) = root.expand(apply, &guard).unwrap();
+        assert!(root.used_outer.get());
+        let (inside, _) = frame.expand(mixin(&body[0]), &guard).unwrap();
+        assert!(std::ptr::eq(inside, rules[1].children(&guard)));
+        let (block, caller) = frame.expand(mixin(&body[1]), &guard).unwrap();
+        let (outside, _) = caller.expand(mixin(&block[0]), &guard).unwrap();
+        assert!(std::ptr::eq(outside, rules[2].children(&guard)));
+    }
+
+    fn mixin(rule: &CssRule) -> &Arc<MixinRule> {
+        let CssRule::Mixin(rule) = rule else { panic!() };
+        rule
+    }
 
     #[test]
     fn contents_use_the_callers_block_and_cycles_stop_at_the_repeated_invocation() {
@@ -161,15 +286,12 @@ mod tests {
                 .unwrap();
         }
         let root = Expansion {
-            definitions: &definitions,
+            scopes: &[&definitions],
+            used_outer: &Cell::new(false),
             caller: None,
             remaining: &Cell::new(32),
             depth: 0,
         };
-        fn mixin(rule: &CssRule) -> &MixinRule {
-            let CssRule::Mixin(rule) = rule else { panic!() };
-            rule
-        }
         let applications = rules[2].children(&guard);
         let outer = mixin(&applications[0]);
         let (body, first) = root.expand(outer, &guard).unwrap();
