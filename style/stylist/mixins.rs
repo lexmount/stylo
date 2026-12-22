@@ -22,6 +22,7 @@ type Definitions = LayerOrderedMap<Arc<MixinRule>>;
 
 /// The caller of an @apply owns the block used by @contents. Keep the chain
 /// on the rule walk, never on a stylesheet shared by documents or tree scopes.
+#[derive(Clone)]
 pub(super) struct Expansion<'a> {
     pub(super) bindings: Option<Bindings>,
     pub(super) arguments: Option<Arc<Locked<PropertyDeclarationBlock>>>,
@@ -34,6 +35,35 @@ pub(super) struct Expansion<'a> {
 }
 
 impl<'a> Expansion<'a> {
+    pub(super) fn new(
+        scopes: &'a [&'a Definitions],
+        used_outer: &'a Cell<bool>,
+        remaining: &'a Cell<usize>,
+    ) -> Self {
+        Self {
+            scopes,
+            used_outer,
+            remaining,
+            caller: None,
+            bindings: None,
+            arguments: None,
+            depth: 0,
+        }
+    }
+
+    pub(super) fn enter_style(
+        &self,
+        rules: &[CssRule],
+        guard: &SharedRwLockReadGuard,
+    ) -> Option<Self> {
+        let bindings = Bindings::private_scope(self.bindings.as_ref(), rules, guard)?;
+        Some(Self {
+            bindings: Some(bindings),
+            arguments: None,
+            ..self.clone()
+        })
+    }
+
     fn active(&self, name: &DashedIdent, scope: &Definitions) -> bool {
         let mut frame = self;
         while let Some((invocation, caller)) = frame.caller {
@@ -106,6 +136,9 @@ impl<'a> Expansion<'a> {
         let rules = body.read_with(guard).0.as_slice();
         self.remaining
             .set(self.remaining.get().checked_sub(rules.len())?);
+        // Defaults and arguments are bound before private names in the body
+        // become visible. An explicit @contents starts in its caller's scope.
+        bindings = Bindings::private_scope(bindings.as_ref(), rules, guard).or(bindings);
         Some((
             rules,
             Self {
@@ -167,15 +200,8 @@ impl CascadeData {
         mut precomputed: Option<&mut PrecomputedPseudoElementDeclarations>,
     ) -> Result<bool, AllocErr> {
         let used_outer = Cell::new(false);
-        let expansion = Expansion {
-            scopes,
-            used_outer: &used_outer,
-            caller: None,
-            bindings: None,
-            arguments: None,
-            remaining: &Cell::new(1 << 16),
-            depth: 0,
-        };
+        let remaining = Cell::new(1 << 16);
+        let expansion = Expansion::new(scopes, &used_outer, &remaining);
         for (index, sheet) in sheets.enumerate() {
             self.add_stylesheet(
                 device,

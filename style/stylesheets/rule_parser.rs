@@ -285,6 +285,7 @@ pub enum AtRuleType {
     Property,
     Function,
     Mixin,
+    Private,
     Apply,
     Contents,
     Document,
@@ -318,6 +319,7 @@ impl AtRuleType {
             "property" if crate::pref!("layout.css.properties-and-values.enabled") => Self::Property,
             "function" if cfg!(feature = "moli") => Self::Function,
             "mixin" if cfg!(feature = "moli") => Self::Mixin,
+            "private" if cfg!(feature = "moli") => Self::Private,
             "apply" if cfg!(feature = "moli") => Self::Apply,
             "contents" if cfg!(feature = "moli") => Self::Contents,
             "-moz-document" if cfg!(feature = "gecko") => Self::Document,
@@ -383,6 +385,8 @@ pub enum AtRulePrelude {
     Function(FunctionSignature),
     /// A mixin definition, application or contents placeholder.
     Mixin(MixinPrelude),
+    /// A selectorless block of private declarations.
+    Private,
     /// A @document rule, with its conditional.
     Document(DocumentCondition),
     /// A @import rule prelude.
@@ -695,6 +699,16 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
                     .map_err(|_| ParseError::custom(StyleParseErrorKind::UnexpectedIdent))?;
                 AtRulePrelude::Property(PropertyRuleName(Atom::from(name)))
             },
+            AtRuleType::Private => {
+                // Outside a style block @private has no grammar. Reject it as
+                // syntax before insertRule checks the order of valid rules.
+                if !self.in_style_rule() {
+                    return Err(ParseError::from_basic_kind(
+                        BasicParseErrorKind::AtRuleInvalid,
+                    ));
+                }
+                AtRulePrelude::Private
+            },
             AtRuleType::Mixin => {
                 AtRulePrelude::Mixin(MixinPrelude::definition(&self.context, input)?)
             },
@@ -768,6 +782,7 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
             | AtRulePrelude::AppearanceBase => true,
 
             AtRulePrelude::Layer(..) => !self.in_specified_rule(CssRuleType::Mixin.bit()),
+            AtRulePrelude::Private => true,
             AtRulePrelude::Mixin(MixinPrelude::Apply(..)) => self.in_style_rule(),
             AtRulePrelude::Mixin(MixinPrelude::Contents) => {
                 self.in_specified_rule(CssRuleType::Mixin.bit())
@@ -1072,6 +1087,16 @@ impl<'a, 'i> AtRuleParser<'i> for NestedRuleParser<'a, 'i> {
                 let rule_data = parse_property_block(&p.context, input, name, source_location)?;
                 Ok::<CssRule, ParseError>(CssRule::Property(Arc::new(rule_data)))
             })?,
+            AtRulePrelude::Private => {
+                let declarations =
+                    crate::stylesheets::private_rule::parse_declarations(&self.context, input);
+                CssRule::Private(Arc::new(self.shared_lock.wrap(StyleRule {
+                    selectors: SelectorList::from_iter(std::iter::empty()),
+                    block: Arc::new(self.shared_lock.wrap(declarations)),
+                    rules: None,
+                    source_location,
+                })))
+            },
             AtRulePrelude::Mixin(prelude) => {
                 // All declarations, including the first run, have their own
                 // CSSNestedDeclarations rule. Keep the definition in the

@@ -409,12 +409,13 @@ fn iter_declarations<'c, 'cx, 'decls: 'c + 'cx>(
         if let PropertyDeclaration::Custom(ref declaration) = *declaration {
             if let Some((ref mut cascade, ref mut context)) = custom {
                 if let CustomDeclarationValue::Unparsed(value) = &declaration.value
-                    && let Some(registration) = value.references.parameter_registration.as_deref()
+                    && let Some(registration) = value.references.local_registration.as_deref()
                 {
                     context
-                        .mixin_registrations
+                        .local_registrations
                         .get_or_insert_with(Default::default)
-                        .insert(declaration.name.clone(), registration);
+                        .entry(declaration.name.clone())
+                        .or_insert(registration);
                 }
                 cascade.cascade_custom_property(context, declaration, priority);
             }
