@@ -4153,7 +4153,7 @@ impl CascadeData {
         containing_rule_state: &mut ContainingRuleState,
         mut precomputed_pseudo_element_decls: Option<&mut PrecomputedPseudoElementDeclarations>,
         mut difference: Option<&mut CascadeDataDifference>,
-        mixins: Option<&mixins::Expansion>,
+        mixins: &mixins::Expansion,
     ) -> Result<(), AllocErr>
     where
         C: NestedRuleIterationCondition + 'static,
@@ -4165,11 +4165,20 @@ impl CascadeData {
             let mut handled = true;
             let mut list_for_nested_rules = None;
             let mut expansion = None;
-            let bindings = mixins.and_then(|m| m.bindings.as_ref());
+            let local_scope;
+            let mut mixins = mixins;
+            let mut bindings = mixins.bindings.as_ref();
             match *rule {
                 CssRule::Style(ref locked) => {
                     let style_rule = locked.read_with(guard);
                     let has_nested_rules = style_rule.rules.is_some();
+                    if let Some(nested) = &style_rule.rules {
+                        local_scope = mixins.enter_style(&nested.read_with(guard).0, guard);
+                        if let Some(inner) = &local_scope {
+                            mixins = inner;
+                            bindings = inner.bindings.as_ref();
+                        }
+                    }
                     let mut replaced_selectors = ReplacedSelectors::new();
                     let ancestor_selectors = containing_rule_state.ancestor_selector_lists.last();
                     let collect_replaced_selectors =
@@ -4208,11 +4217,19 @@ impl CascadeData {
                         });
                     }
                 },
-                CssRule::NestedDeclarations(ref rule) => {
+                CssRule::NestedDeclarations(_) | CssRule::Private(_) => {
                     if let Some(ancestor_selectors) =
                         containing_rule_state.ancestor_selector_lists.last()
                     {
-                        let decls = &rule.read_with(guard).block;
+                        let decls = match rule {
+                            CssRule::NestedDeclarations(lock) => &lock.read_with(guard).block,
+                            CssRule::Private(lock) => {
+                                let private = lock.read_with(guard);
+                                handled = private.rules.is_none();
+                                &private.block
+                            },
+                            _ => unreachable!(),
+                        };
                         let bound = bindings.map(|scope| scope.block(decls, guard));
                         let decls = bound.as_ref().unwrap_or(decls);
                         let selectors = match containing_rule_state.nested_declarations_context {
@@ -4278,7 +4295,7 @@ impl CascadeData {
                         },
                         MixinPrelude::Apply(..) | MixinPrelude::Contents => {
                             self.extra_data.has_mixin_applications = true;
-                            expansion = mixins.and_then(|m| m.expand(rule, guard));
+                            expansion = mixins.expand(rule, guard);
                             // Parameters are inherited from the applying element. Do not
                             // attach them to a selector nested in the mixin body.
                             if let Some((_, frame)) = &expansion
@@ -4384,7 +4401,7 @@ impl CascadeData {
             }
 
             let (children, mixins) = if let Some((rules, ref context)) = expansion {
-                (rules, Some(context))
+                (rules, context)
             } else {
                 let mut effective = false;
                 let children = RulesIterator::<C, &CustomMediaMap>::children(
@@ -4718,6 +4735,11 @@ impl CascadeData {
         }
 
         let mut state = ContainingRuleState::default();
+        // The first pass collects definitions and cascades ordinary style
+        // blocks, including private names even on sheets without mixins.
+        let used_outer = std::cell::Cell::new(false);
+        let remaining = std::cell::Cell::new(0);
+        let initial = mixins::Expansion::new(&[], &used_outer, &remaining);
         self.add_rule_list::<EffectiveRules, S>(
             contents.rules(guard).iter(),
             device,
@@ -4729,7 +4751,7 @@ impl CascadeData {
             &mut state,
             precomputed_pseudo_element_decls,
             difference,
-            mixins,
+            mixins.unwrap_or(&initial),
         )?;
 
         Ok(())
@@ -4776,6 +4798,7 @@ impl CascadeData {
             match *rule {
                 CssRule::Style(..)
                 | CssRule::NestedDeclarations(..)
+                | CssRule::Private(..)
                 | CssRule::Namespace(..)
                 | CssRule::FontFace(..)
                 | CssRule::Container(..)
