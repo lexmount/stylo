@@ -1802,6 +1802,19 @@ impl UnparsedValue {
         css
     }
 
+    /// Bind parsed references without changing the source text or shorthand grammar.
+    pub(crate) fn with_mixin_bindings(
+        &self,
+        bindings: &custom_properties::mixins::Bindings,
+    ) -> Self {
+        Self {
+            variable_value: bindings.bind(&self.variable_value),
+            eof_open_var: self.eof_open_var,
+            from_shorthand: self.from_shorthand,
+            legacy_mask_composite: self.legacy_mask_composite,
+        }
+    }
+
     /// Retain deferred shorthand/alias parsing while adopting the cascade's URL context.
     pub(crate) fn with_url_data(&self, url_data: &crate::stylesheets::UrlExtraData) -> Self {
         let mut variable_value = self.variable_value.clone();
