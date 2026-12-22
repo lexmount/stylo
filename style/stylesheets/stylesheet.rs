@@ -412,6 +412,7 @@ impl SanitizationKind {
             CssRule::Namespace(..) |
             CssRule::Style(..) |
             CssRule::NestedDeclarations(..) |
+            CssRule::Private(..) |
             CssRule::PositionTry(..) => true,
 
             CssRule::Keyframes(..) |

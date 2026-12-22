@@ -635,7 +635,7 @@ impl StylesheetInvalidationSet {
                     }
                 }
             },
-            NestedDeclarations(..) => {
+            NestedDeclarations(..) | Private(..) => {
                 if ancestors.iter().any(|r| matches!(r, CssRuleRef::Scope(_))) {
                     self.invalidate_fully();
                 }
