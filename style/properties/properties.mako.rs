@@ -494,7 +494,7 @@ impl NonCustomPropertyId {
             "Given rule type does not allow declarations."
         );
 
-        static MAP: [u32; property_counts::NON_CUSTOM] = [
+        static MAP: [u64; property_counts::NON_CUSTOM] = [
             % for property in data.longhands + data.shorthands + data.all_aliases():
             ${" |\n            ".join(
                 "CssRuleType::{}.bit()".format(to_camel_case(name))
