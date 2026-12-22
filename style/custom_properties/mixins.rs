@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Lexical parameter bindings for @apply. The application rule cascades the
+//! Lexical bindings for @apply and @private. The enclosing rule cascades the
 //! values and the body reads them through normal var() dependency tracking.
 //! Only the references in a private copy are rebound, never the CSSOM or CSS text.
 
@@ -17,8 +17,8 @@ use crate::properties::{
     PropertyDeclarationBlock,
 };
 use crate::shared_lock::{Locked, SharedRwLock, SharedRwLockReadGuard};
-use crate::stylesheets::UrlExtraData;
 use crate::stylesheets::function_rule::FunctionParameter;
+use crate::stylesheets::{CssRule, UrlExtraData};
 use servo_arc::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,6 +38,9 @@ pub(super) fn is_slot(name: &Name) -> bool {
 #[derive(Debug, PartialEq, ToShmem)]
 struct Scope {
     names: Vec<(Name, Name)>,
+    // Ordinary declarations may override a visible private name, but a
+    // parameter only redirects references in values.
+    private: bool,
     caller: Option<Bindings>,
 }
 
@@ -47,12 +50,66 @@ pub(crate) struct Bindings(Arc<Scope>);
 type Block = Arc<Locked<PropertyDeclarationBlock>>;
 
 impl Bindings {
-    fn lookup(&self, name: &Name) -> Option<&Name> {
-        let names = &self.0.names;
-        match names.binary_search_by(|(key, _)| str::cmp(key.as_ref(), name.as_ref())) {
-            Ok(index) => Some(&names[index].1),
-            Err(_) => self.0.caller.as_ref()?.lookup(name),
+    fn resolve(&self, name: &Name) -> Option<(&Name, bool)> {
+        let mut scope = self;
+        loop {
+            let names = &scope.0.names;
+            if let Ok(index) =
+                names.binary_search_by(|(key, _)| str::cmp(key.as_ref(), name.as_ref()))
+            {
+                return Some((&names[index].1, scope.0.private));
+            }
+            scope = scope.0.caller.as_ref()?;
         }
+    }
+
+    fn lookup(&self, name: &Name) -> Option<&Name> {
+        self.resolve(name).map(|(slot, _)| slot)
+    }
+
+    /// Collect all lexical names before cascading even the first declaration.
+    /// Group rules share their source block's names even when they don't match.
+    /// A nested selector or mixin body opens its own scope when it is visited.
+    pub(crate) fn private_scope(
+        caller: Option<&Self>,
+        rules: &[CssRule],
+        guard: &SharedRwLockReadGuard,
+    ) -> Option<Self> {
+        fn collect(names: &mut Vec<Name>, rules: &[CssRule], guard: &SharedRwLockReadGuard) {
+            for rule in rules {
+                match rule {
+                    CssRule::Private(lock) => {
+                        let block = lock.read_with(guard).block.read_with(guard);
+                        for declaration in block.declarations() {
+                            if let PropertyDeclaration::Custom(custom) = declaration {
+                                names.push(custom.name.clone());
+                            }
+                        }
+                    },
+                    CssRule::Media(_)
+                    | CssRule::Supports(_)
+                    | CssRule::Container(_)
+                    | CssRule::LayerBlock(_)
+                    | CssRule::StartingStyle(_)
+                    | CssRule::Scope(_) => {
+                        collect(names, rule.children(guard), guard);
+                    },
+                    _ => {},
+                }
+            }
+        }
+        let mut names = Vec::new();
+        collect(&mut names, rules, guard);
+        if names.is_empty() {
+            return None;
+        }
+        names.sort_unstable_by(|a, b| str::cmp(a.as_ref(), b.as_ref()));
+        names.dedup();
+        Some(Self(Arc::new(Scope {
+            names: names.into_iter().map(|name| (name, slot())).collect(),
+            private: true,
+            caller: caller.cloned(),
+        })))
     }
 
     /// Attribute text is parsed later, on the element. Keep a distinct dependency
@@ -82,29 +139,23 @@ impl Bindings {
         sorted.sort_unstable_by(|a, b| str::cmp(a.0.as_ref(), b.0.as_ref()));
         let scope = Self(Arc::new(Scope {
             names: sorted,
+            private: false,
             caller: caller.cloned(),
         }));
         for (index, (parameter, (name, target))) in parameters.iter().zip(&names).enumerate() {
-            let registration = (!parameter.syntax.is_universal()).then(|| {
-                Arc::new(PropertyDescriptors {
-                    syntax: Some(parameter.syntax.clone()),
-                    inherits: None,
-                    initial_value: None,
-                })
+            let registration = parameter.local_registration();
+            let argument = arguments.get(index).and_then(Option::as_ref).map(|value| {
+                caller.map_or_else(|| value.clone(), |outer| Arc::new(outer.bind(value)))
             });
-            let argument = arguments
-                .get(index)
-                .and_then(Option::as_deref)
-                .map(|value| caller.map_or_else(|| value.clone(), |outer| outer.bind(value)));
             let default = parameter.default_value.as_deref().map(|value| {
                 let mut input = crate::values::Parser::new(value.css_text());
                 if input.try_parse(CSSWideKeyword::parse) == Ok(CSSWideKeyword::Inherit)
                     && input.is_exhausted()
                 {
                     let source = caller.and_then(|outer| outer.lookup(name)).unwrap_or(name);
-                    Self::reference(&value.url_data, source, None)
+                    Arc::new(Self::reference(&value.url_data, source, None))
                 } else {
-                    scope.bind(value)
+                    Arc::new(scope.bind(value))
                 }
             });
             match (argument, default) {
@@ -115,7 +166,7 @@ impl Bindings {
                     let result = Self::reference(&argument.url_data, &supplied, Some(&fallback));
                     Self::declare(&mut block, &supplied, Some(argument), registration.clone());
                     Self::declare(&mut block, &fallback, Some(default), registration);
-                    Self::declare(&mut block, target, Some(result), None);
+                    Self::declare(&mut block, target, Some(Arc::new(result)), None);
                 },
                 (argument, default) => {
                     Self::declare(&mut block, target, argument.or(default), registration)
@@ -125,16 +176,18 @@ impl Bindings {
         (scope, Arc::new(SharedRwLock::read_only().wrap(block)))
     }
 
-    fn declare(
+    pub(crate) fn declare(
         block: &mut PropertyDeclarationBlock,
         name: &Name,
-        value: Option<VariableValue>,
+        value: Option<Arc<VariableValue>>,
         registration: Option<Arc<PropertyDescriptors>>,
     ) {
         let value = match value {
             Some(mut value) => {
-                value.references.parameter_registration = registration;
-                CustomDeclarationValue::Unparsed(Arc::new(value))
+                if registration.is_some() {
+                    Arc::make_mut(&mut value).references.local_registration = registration;
+                }
+                CustomDeclarationValue::Unparsed(value)
             },
             None => CustomDeclarationValue::CSSWideKeyword(CSSWideKeyword::Initial),
         };
@@ -206,8 +259,8 @@ impl Bindings {
         let source = original.read_with(guard);
         if !source.declarations().iter().any(|decl| match decl {
             PropertyDeclaration::WithVariables(_) => true,
-            PropertyDeclaration::Custom(custom) => matches!(&custom.value,
-                CustomDeclarationValue::Unparsed(value) if value.has_references()),
+            PropertyDeclaration::Custom(custom) => matches!(self.resolve(&custom.name), Some((_, true)))
+                || matches!(&custom.value, CustomDeclarationValue::Unparsed(value) if value.has_references()),
             _ => false,
         }) {
             return original.clone();
@@ -220,8 +273,20 @@ impl Bindings {
                     variable.value = Arc::new(variable.value.with_mixin_bindings(self));
                 },
                 PropertyDeclaration::Custom(custom) => {
+                    if let Some((bound, true)) = self.resolve(&custom.name) {
+                        custom.name = bound.clone();
+                    }
                     if let CustomDeclarationValue::Unparsed(value) = &mut custom.value {
-                        *value = Arc::new(self.bind(value));
+                        if value.has_references() {
+                            *value = Arc::new(self.bind(value));
+                        } else if is_slot(&custom.name)
+                            && let Ok(keyword) = {
+                                let mut input = crate::values::Parser::new(value.css_text());
+                                CSSWideKeyword::parse(&mut input)
+                            }
+                        {
+                            custom.value = CustomDeclarationValue::CSSWideKeyword(keyword);
+                        }
                     }
                 },
                 _ => {},

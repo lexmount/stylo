@@ -1154,9 +1154,9 @@ impl SubstitutionFunctionReference {
 /// have.
 #[derive(Clone, Debug, Default, MallocSizeOf, PartialEq, ToShmem)]
 pub struct References {
-    /// Syntax of a typed @apply argument, for the element that binds it.
+    /// Inline type of a mixin parameter or private property.
     #[ignore_malloc_size_of = "Arc"]
-    pub(crate) parameter_registration: Option<Arc<PropertyDescriptors>>,
+    pub(crate) local_registration: Option<Arc<PropertyDescriptors>>,
     /// The actual list of references that we end up with.
     pub(crate) refs: Vec<SubstitutionFunctionReference>,
     /// Various flags about the kind of references we hold. Note that these include data about our
