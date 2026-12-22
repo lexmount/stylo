@@ -4724,6 +4724,7 @@ impl CascadeData {
                 | CssRule::SupportsCondition(..)
                 | CssRule::PositionTry(..)
                 | CssRule::Function(..)
+                | CssRule::Mixin(..)
                 | CssRule::FunctionDeclarations(..)
                 | CssRule::ViewTransition(..) => {
                     // Not affected by device changes. @custom-media is handled by the potential
