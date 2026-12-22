@@ -48,6 +48,7 @@ use style_traits::{CssString, CssWriter, ParseError, ParsingMode, StyleParseErro
 use thin_vec::ThinVec;
 
 pub(crate) mod conditional;
+pub(crate) mod mixins;
 
 use self::conditional::IfFunction;
 
@@ -579,7 +580,12 @@ pub struct ComputedCustomProperties {
 impl ComputedCustomProperties {
     /// Return whether the inherited and non_inherited maps are none.
     pub fn is_empty(&self) -> bool {
-        self.inherited.is_empty() && self.non_inherited.is_empty()
+        self.inherited.is_empty()
+            && self.non_inherited.is_empty()
+            && self
+                .inherited
+                .mixin_values()
+                .is_none_or(CustomPropertiesMap::is_empty)
     }
 
     /// Return the name and value of the property at specified index, if any.
@@ -599,13 +605,13 @@ impl ComputedCustomProperties {
         name: &Name,
         value: ComputedRegisteredValue,
     ) {
-        self.map_mut(registration).insert(name, value)
+        self.map_mut(registration, name).insert(name, value)
     }
 
     /// Remove a custom property from the corresponding inherited/non_inherited
     /// map, depending on whether the inherit flag is set or unset.
     pub fn remove(&mut self, registration: &PropertyDescriptors, name: &Name) {
-        self.map_mut(registration).remove(name);
+        self.map_mut(registration, name).remove(name);
     }
 
     /// Shrink the capacity of the inherited maps as much as possible.
@@ -614,8 +620,14 @@ impl ComputedCustomProperties {
         self.non_inherited.shrink_to_fit();
     }
 
-    fn map_mut(&mut self, registration: &PropertyDescriptors) -> &mut CustomPropertiesMap {
-        if registration.inherits() {
+    fn map_mut(
+        &mut self,
+        registration: &PropertyDescriptors,
+        name: &Name,
+    ) -> &mut CustomPropertiesMap {
+        if mixins::is_slot(name) {
+            self.inherited.mixin_values_mut()
+        } else if registration.inherits() {
             &mut self.inherited
         } else {
             &mut self.non_inherited
@@ -628,7 +640,11 @@ impl ComputedCustomProperties {
         registration: &PropertyDescriptors,
         name: &Name,
     ) -> Option<&ComputedRegisteredValue> {
-        if registration.inherits() {
+        if let Some(values) = self.inherited.mixin_values()
+            && mixins::is_slot(name)
+        {
+            values.get(name)
+        } else if registration.inherits() {
             self.inherited.get(name)
         } else {
             self.non_inherited.get(name)
@@ -947,9 +963,18 @@ enum AttributeType {
 pub struct AttributeData {
     kind: AttributeType,
     namespace: ParsedNamespace,
+    #[ignore_malloc_size_of = "shared mixin scope"]
+    bindings: Option<mixins::Bindings>,
 }
 
 impl AttributeData {
+    pub(crate) fn cache_key<'a>(&self, name: &'a Name) -> Cow<'a, Name> {
+        match &self.bindings {
+            Some(scope) => Cow::Owned(scope.attribute_key(name)),
+            None => Cow::Borrowed(name),
+        }
+    }
+
     pub(crate) fn is_typed(&self) -> bool {
         matches!(self.kind, AttributeType::Type(..))
     }
@@ -1116,7 +1141,8 @@ impl SubstitutionFunctionReference {
                 )
             })
             .ok()
-            .and_then(|(name, data)| {
+            .and_then(|(name, mut data)| {
+                data.bindings = self.attribute_data.bindings.clone();
                 Some((name.computed_name(computed_context)?, Cow::Owned(data)))
             });
         (parsed, substituted.attr_tainted)
@@ -1127,6 +1153,9 @@ impl SubstitutionFunctionReference {
 /// have.
 #[derive(Clone, Debug, Default, MallocSizeOf, PartialEq, ToShmem)]
 pub struct References {
+    /// Syntax of a typed @apply argument, for the element that binds it.
+    #[ignore_malloc_size_of = "Arc"]
+    pub(crate) parameter_registration: Option<Arc<PropertyDescriptors>>,
     /// The actual list of references that we end up with.
     pub(crate) refs: Vec<SubstitutionFunctionReference>,
     /// Various flags about the kind of references we hold. Note that these include data about our
@@ -1509,7 +1538,14 @@ fn parse_attr_arguments(
     }
     let name = Atom::from(input.expect_ident()?.as_ref());
     let kind = parse_attr_type(input);
-    Ok((name, AttributeData { kind, namespace }))
+    Ok((
+        name,
+        AttributeData {
+            kind,
+            namespace,
+            bindings: None,
+        },
+    ))
 }
 
 struct DeclarationValueTokens {
@@ -2082,12 +2118,15 @@ pub fn get_attr_value_for_cycle_resolution(
     // TODO(Bug 2021110): Support namespaced attributes in chained references.
     // Typed attribute contents participate in function substitution and cycle
     // detection just like a custom property in the same scope.
-    let value = if cfg!(feature = "moli") {
+    let mut value = if cfg!(feature = "moli") {
         VariableValue::parse_function_value(&mut parser, None, url_data)
     } else {
         VariableValue::parse(&mut parser, None, url_data)
     }
     .map_err(|_| ())?;
+    if let Some(scope) = &attribute_data.bindings {
+        scope.bind_references(&mut value.references);
+    }
     Ok(ComputedRegisteredValue::universal(Arc::new(value)))
 }
 
@@ -2915,7 +2954,7 @@ fn substitute_one_reference<'a>(
                                 attr
                             } else {
                                 substitution_functions
-                                    .get_attr(&name)
+                                    .get_attr(&attribute_data.cache_key(&name))
                                     .map(|v| v.to_variable_value())?
                                     .css
                             }
