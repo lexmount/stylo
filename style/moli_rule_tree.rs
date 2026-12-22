@@ -667,7 +667,7 @@ pub fn insert_nested_rule(
     existing_rule_texts: &[String],
     rule_text: &str,
     index: usize,
-    containing_rule_type_bits: u32,
+    containing_rule_type_bits: u64,
     parse_relative_rule_type: Option<CssRuleType>,
 ) -> Result<CssStylesheetMutationResult, CssRuleInsertError> {
     let parsed = parse_nested_rules_for_mutation(
@@ -689,7 +689,7 @@ pub fn delete_nested_rule(
     parent_stylesheet_rule_texts: &[String],
     existing_rule_texts: &[String],
     index: usize,
-    containing_rule_type_bits: u32,
+    containing_rule_type_bits: u64,
     parse_relative_rule_type: Option<CssRuleType>,
 ) -> Result<CssStylesheetMutationResult, CssRuleInsertError> {
     let parsed = parse_nested_rules_for_mutation(
@@ -707,7 +707,7 @@ pub fn parse_nested_rule_block_views(
     parent_stylesheet_rule_texts: &[String],
     block_text: &str,
     rule_type: CssRuleType,
-    containing_rule_type_bits: u32,
+    containing_rule_type_bits: u64,
     parse_relative_rule_type: Option<CssRuleType>,
     wants_first_declaration_block: bool,
 ) -> Result<CssStylesheetMutationResult, CssRuleInsertError> {
@@ -1115,7 +1115,7 @@ fn existing_child_rules_for_rule(
 fn parse_nested_rules_for_mutation(
     parent_stylesheet_rule_texts: &[String],
     existing_rule_texts: &[String],
-    containing_rule_type_bits: u32,
+    containing_rule_type_bits: u64,
     parse_relative_rule_type: Option<CssRuleType>,
 ) -> Result<ParsedNestedRulesForMutation, CssRuleInsertError> {
     ensure_moli_rule_tree_prefs();
@@ -1911,6 +1911,85 @@ mod tests {
             rules[2].css_text,
             "@media screen {\n  .two { margin: 0px; }\n}"
         );
+    }
+
+    #[test]
+    fn mixin_bodies_preserve_nested_declarations_and_argument_blocks() {
+        use crate::shared_lock::ToCssWithGuard;
+        let sheet = parse_stylesheet_rule_tree(
+            "@apply --theme; @contents; @mixin invalid {} \
+             @mixin --bad(--x, --x) {} @mixin --bad(--x <color>: 1em) {} \
+             @mixin --bad() returns <color> {} \
+             @mixin --theme(--x type(<color>): red, --y,) { \
+               color: green; @layer reject {} > strong { color: red } \
+               @media screen { @layer reject; @contents { display: block } } \
+               @apply --other({red, blue}, var(--accent, red)); color: blue; \
+             } \
+             .target { @mixin --bad {} @contents; @apply --theme {} }",
+        );
+        let guard = sheet.shared_lock.read();
+        let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
+        assert_eq!(rules.0.len(), 2);
+        let CssRule::Mixin(definition) = &rules.0[0] else {
+            panic!("expected mixin")
+        };
+        assert_eq!(definition.rule_type(), CssRuleType::Mixin);
+        assert!(definition.has_contents(&guard));
+        let body = rules.0[0].children(&guard);
+        assert!(matches!(
+            body,
+            [
+                CssRule::NestedDeclarations(_),
+                CssRule::Style(_),
+                CssRule::Media(_),
+                CssRule::Mixin(_),
+                CssRule::NestedDeclarations(_)
+            ]
+        ));
+        assert_eq!(body[2].children(&guard).len(), 1);
+        assert_eq!(
+            body[2].children(&guard)[0].rule_type(),
+            CssRuleType::ContentsBlock
+        );
+        assert_eq!(body[3].rule_type(), CssRuleType::ApplyStatement);
+        assert_eq!(
+            body[3].to_css_string(&guard),
+            "@apply --other({ red, blue }, var(--accent, red));"
+        );
+        let applied = rules.0[1].children(&guard);
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].rule_type(), CssRuleType::ApplyBlock);
+        assert_eq!(applied[0].to_css_string(&guard), "@apply --theme { }");
+    }
+
+    #[test]
+    fn mixin_arguments_keep_token_boundaries_at_eof() {
+        let cases = [
+            ("{--x: red}", "{ --x: red }"),
+            ("{{color: red", "{ {color: red} }"),
+            ("var(--shade, [red", "var(--shade, [red])"),
+            ("'red", "\"red\""),
+            ("'red\\", "\"red\""),
+            ("\"red\\\"", "\"red\\\"\""),
+            (
+                "url(https://example.test/a",
+                "url(https\\:\\/\\/example\\.test\\/a)",
+            ),
+            ("red/* trailing", "red"),
+            ("var(--a, red/* open", "var(--a, red/* open*/)"),
+            ("red\\", "red\u{fffd}"),
+        ];
+        let mut errors = Vec::new();
+        for (input, expected) in cases {
+            let rule = &parse_stylesheet_rule_texts(&format!("a {{ @apply --m({input}"))[0];
+            let text = format!("a {{\n  @apply --m({expected});\n}}");
+            if rule.css_text != text {
+                errors.push((input, rule.css_text.clone(), text));
+            } else {
+                assert_eq!(parse_stylesheet_rule_texts(&text)[0].css_text, text);
+            }
+        }
+        assert!(errors.is_empty(), "{errors:#?}");
     }
 
     #[test]
