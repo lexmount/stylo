@@ -4165,6 +4165,7 @@ impl CascadeData {
             let mut handled = true;
             let mut list_for_nested_rules = None;
             let mut expansion = None;
+            let bindings = mixins.and_then(|m| m.bindings.as_ref());
             match *rule {
                 CssRule::Style(ref locked) => {
                     let style_rule = locked.read_with(guard);
@@ -4175,9 +4176,10 @@ impl CascadeData {
                         has_nested_rules && ancestor_selectors.is_some();
                     let mut inner_dependencies: Option<Vec<Dependency>> =
                         containing_rule_state.scope_is_effective().then(Vec::new);
+                    let bound = bindings.map(|scope| scope.block(&style_rule.block, guard));
                     self.add_styles(
                         &style_rule.selectors,
-                        &style_rule.block,
+                        bound.as_ref().unwrap_or(&style_rule.block),
                         ancestor_selectors,
                         containing_rule_state,
                         if collect_replaced_selectors {
@@ -4211,6 +4213,8 @@ impl CascadeData {
                         containing_rule_state.ancestor_selector_lists.last()
                     {
                         let decls = &rule.read_with(guard).block;
+                        let bound = bindings.map(|scope| scope.block(decls, guard));
+                        let decls = bound.as_ref().unwrap_or(decls);
                         let selectors = match containing_rule_state.nested_declarations_context {
                             NestedDeclarationsContext::Style => ancestor_selectors,
                             NestedDeclarationsContext::Scope => &*IMPLICIT_SCOPE,
@@ -4275,6 +4279,26 @@ impl CascadeData {
                         MixinPrelude::Apply(..) | MixinPrelude::Contents => {
                             self.extra_data.has_mixin_applications = true;
                             expansion = mixins.and_then(|m| m.expand(rule, guard));
+                            // Parameters are inherited from the applying element. Do not
+                            // attach them to a selector nested in the mixin body.
+                            if let Some((_, frame)) = &expansion
+                                && let Some(arguments) = &frame.arguments
+                                && let Some(selectors) =
+                                    containing_rule_state.ancestor_selector_lists.last()
+                            {
+                                self.add_styles(
+                                    selectors,
+                                    arguments,
+                                    None,
+                                    containing_rule_state,
+                                    None,
+                                    guard,
+                                    SheetRebuildKind::CascadeOnly,
+                                    precomputed_pseudo_element_decls.as_deref_mut(),
+                                    quirks_mode,
+                                    None,
+                                )?;
+                            }
                             handled = expansion.is_none();
                         },
                     }

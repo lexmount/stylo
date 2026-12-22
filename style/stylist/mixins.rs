@@ -7,7 +7,10 @@
 use super::{CascadeData, LayerOrderedMap, PrecomputedPseudoElementDeclarations};
 use crate::AllocErr;
 use crate::context::QuirksMode;
+use crate::custom_properties::mixins::Bindings;
 use crate::device::Device;
+use crate::properties::PropertyDeclarationBlock;
+use crate::shared_lock::Locked;
 use crate::shared_lock::SharedRwLockReadGuard;
 use crate::stylesheet_set::{SheetCollectionFlusher, SheetRebuildKind};
 use crate::stylesheets::{CssRule, MixinPrelude, MixinRule, StylesheetInDocument};
@@ -19,8 +22,9 @@ type Definitions = LayerOrderedMap<Arc<MixinRule>>;
 
 /// The caller of an @apply owns the block used by @contents. Keep the chain
 /// on the rule walk, never on a stylesheet shared by documents or tree scopes.
-#[derive(Clone, Copy)]
 pub(super) struct Expansion<'a> {
+    pub(super) bindings: Option<Bindings>,
+    pub(super) arguments: Option<Arc<Locked<PropertyDeclarationBlock>>>,
     // Nearest tree scope first. Layer order applies only within a scope.
     scopes: &'a [&'a Definitions],
     used_outer: &'a Cell<bool>,
@@ -52,6 +56,8 @@ impl<'a> Expansion<'a> {
         if self.depth >= 32 {
             return None;
         }
+        let mut bindings = self.bindings.clone();
+        let mut argument_block = None;
         let (body, caller, scopes) = match &rule.prelude {
             MixinPrelude::Definition(..) => return None,
             MixinPrelude::Apply(name, arguments) => {
@@ -63,13 +69,16 @@ impl<'a> Expansion<'a> {
                 let MixinPrelude::Definition(_, parameters) = &definition.prelude else {
                     unreachable!()
                 };
-                // A parameterized body needs its own variable environment.
-                // Never let its unbound variables resolve against the element.
-                if !parameters.is_empty()
-                    || !arguments.is_empty()
-                    || self.active(name, self.scopes[index])
-                {
+                if arguments.len() > parameters.len() || self.active(name, self.scopes[index]) {
                     return None;
+                }
+                if !parameters.is_empty() {
+                    self.remaining
+                        .set(self.remaining.get().checked_sub(parameters.len())?);
+                    let (scope, block) =
+                        Bindings::parameters(self.bindings.as_ref(), parameters, arguments);
+                    bindings = Some(scope);
+                    argument_block = Some(block);
                 }
                 if index != 0 {
                     self.used_outer.set(true);
@@ -86,7 +95,10 @@ impl<'a> Expansion<'a> {
                 match &invocation.rules {
                     // Even an empty block suppresses the fallback. Nested
                     // @contents in the supplied block belongs to its caller.
-                    Some(block) => (block, parent.caller, parent.scopes),
+                    Some(block) => {
+                        bindings = parent.bindings.clone();
+                        (block, parent.caller, parent.scopes)
+                    },
                     None => (rule.rules.as_ref()?, self.caller, self.scopes),
                 }
             },
@@ -100,7 +112,10 @@ impl<'a> Expansion<'a> {
                 caller,
                 scopes,
                 depth: self.depth + 1,
-                ..*self
+                bindings,
+                arguments: argument_block,
+                remaining: self.remaining,
+                used_outer: self.used_outer,
             },
         ))
     }
@@ -156,6 +171,8 @@ impl CascadeData {
             scopes,
             used_outer: &used_outer,
             caller: None,
+            bindings: None,
+            arguments: None,
             remaining: &Cell::new(1 << 16),
             depth: 0,
         };
@@ -246,6 +263,8 @@ mod tests {
             scopes: &[&local, &outer],
             used_outer: &Cell::new(false),
             caller: None,
+            bindings: None,
+            arguments: None,
             remaining: &Cell::new(32),
             depth: 0,
         };
@@ -289,6 +308,8 @@ mod tests {
             scopes: &[&definitions],
             used_outer: &Cell::new(false),
             caller: None,
+            bindings: None,
+            arguments: None,
             remaining: &Cell::new(32),
             depth: 0,
         };
