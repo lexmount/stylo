@@ -18,6 +18,7 @@ pub mod layer_rule;
 mod loader;
 mod margin_rule;
 mod media_rule;
+pub mod mixin_rule;
 mod namespace_rule;
 mod nested_declarations_rule;
 pub mod origin;
@@ -70,6 +71,7 @@ pub use self::margin_rule::{MarginRule, MarginRuleType};
 pub use self::media_rule::{
     CustomMediaCondition, CustomMediaEvaluator, CustomMediaMap, CustomMediaRule, MediaRule,
 };
+pub use self::mixin_rule::{MixinPrelude, MixinRule};
 pub use self::namespace_rule::NamespaceRule;
 pub use self::nested_declarations_rule::NestedDeclarationsRule;
 pub use self::origin::{Origin, OriginSet, OriginSetIterator, PerOrigin, PerOriginIter};
@@ -364,6 +366,7 @@ pub enum CssRule {
     NestedDeclarations(Arc<Locked<NestedDeclarationsRule>>),
     ViewTransition(Arc<ViewTransitionRule>),
     Function(Arc<FunctionRule>),
+    Mixin(Arc<MixinRule>),
     FunctionDeclarations(Arc<Locked<FunctionDeclarations>>),
 }
 
@@ -441,6 +444,7 @@ impl CssRule {
                 rule.unconditional_shallow_size_of(ops) + rule.size_of(ops)
             },
             CssRule::Function(ref rule) => rule.unconditional_shallow_size_of(ops),
+            CssRule::Mixin(ref rule) => rule.unconditional_shallow_size_of(ops),
             CssRule::FunctionDeclarations(ref rule) => rule.unconditional_shallow_size_of(ops),
         }
     }
@@ -490,6 +494,10 @@ impl CssRule {
             },
             CssRule::Document(ref doc_rule) => doc_rule.rules.read_with(guard).0.as_slice(),
             CssRule::Function(ref rule) => rule.rules.read_with(guard).0.as_slice(),
+            CssRule::Mixin(ref rule) => rule
+                .rules
+                .as_ref()
+                .map_or(&[], |rules| &rules.read_with(guard).0),
             CssRule::Container(ref container_rule) => {
                 container_rule.rules.read_with(guard).0.as_slice()
             },
@@ -554,6 +562,7 @@ pub enum CssRuleRef<'a> {
     NestedDeclarations(&'a LockedNestedDeclarationsRule),
     ViewTransition(&'a ViewTransitionRule),
     Function(&'a FunctionRule),
+    Mixin(&'a MixinRule),
     FunctionDeclarations(&'a Locked<FunctionDeclarations>),
 }
 
@@ -586,6 +595,7 @@ impl<'a> From<&'a CssRule> for CssRuleRef<'a> {
             CssRule::NestedDeclarations(r) => CssRuleRef::NestedDeclarations(r.as_ref()),
             CssRule::ViewTransition(r) => CssRuleRef::ViewTransition(r.as_ref()),
             CssRule::Function(r) => CssRuleRef::Function(r.as_ref()),
+            CssRule::Mixin(r) => CssRuleRef::Mixin(r.as_ref()),
             CssRule::FunctionDeclarations(r) => CssRuleRef::FunctionDeclarations(r.as_ref()),
         }
     }
@@ -640,19 +650,24 @@ pub enum CssRuleType {
     Function = 28,
     FunctionDeclarations = 29,
     SupportsCondition = 30,
+    Mixin = 31,
+    ApplyStatement = 32,
+    ApplyBlock = 33,
+    ContentsStatement = 34,
+    ContentsBlock = 35,
 }
 
 impl CssRuleType {
     /// Returns a bit that identifies this rule type.
     #[inline]
-    pub const fn bit(self) -> u32 {
+    pub const fn bit(self) -> u64 {
         1 << self as u32
     }
 }
 
 /// Set of rule types.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CssRuleTypes(u32);
+pub struct CssRuleTypes(u64);
 
 impl From<CssRuleType> for CssRuleTypes {
     fn from(ty: CssRuleType) -> Self {
@@ -681,13 +696,13 @@ impl CssRuleTypes {
 
     /// Returns all the rules specified in the set.
     #[inline]
-    pub fn bits(self) -> u32 {
+    pub fn bits(self) -> u64 {
         self.0
     }
 
     /// Creates a raw CssRuleTypes bitfield.
     #[inline]
-    pub fn from_bits(bits: u32) -> Self {
+    pub fn from_bits(bits: u64) -> Self {
         Self(bits)
     }
 
@@ -749,6 +764,7 @@ impl CssRule {
             CssRule::NestedDeclarations(_) => CssRuleType::NestedDeclarations,
             CssRule::ViewTransition(_) => CssRuleType::ViewTransition,
             CssRule::Function(_) => CssRuleType::Function,
+            CssRule::Mixin(ref rule) => rule.rule_type(),
             CssRule::FunctionDeclarations(_) => CssRuleType::FunctionDeclarations,
         }
     }
@@ -921,6 +937,9 @@ impl DeepCloneWithLock for CssRule {
             CssRule::ViewTransition(ref arc) => {
                 CssRule::ViewTransition(Arc::new(arc.deep_clone_with_lock(lock, guard)))
             },
+            CssRule::Mixin(ref arc) => {
+                CssRule::Mixin(Arc::new(arc.deep_clone_with_lock(lock, guard)))
+            },
             CssRule::Function(ref arc) => {
                 CssRule::Function(Arc::new(arc.deep_clone_with_lock(lock, guard)))
             },
@@ -961,6 +980,7 @@ impl ToCssWithGuard for CssRule {
             CssRule::NestedDeclarations(ref lock) => lock.read_with(guard).to_css(guard, dest),
             CssRule::ViewTransition(ref rule) => rule.to_css(guard, dest),
             CssRule::Function(ref rule) => rule.to_css(guard, dest),
+            CssRule::Mixin(ref rule) => rule.to_css(guard, dest),
             CssRule::FunctionDeclarations(ref rule) => rule.read_with(guard).to_css(guard, dest),
         }
     }
