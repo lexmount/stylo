@@ -24,6 +24,7 @@ mod nested_declarations_rule;
 pub mod origin;
 mod page_rule;
 pub mod position_try_rule;
+pub mod private_rule;
 mod property_rule;
 mod rule_list;
 mod rule_parser;
@@ -340,6 +341,8 @@ fn style_or_page_rule_to_css(
 #[allow(missing_docs)]
 pub enum CssRule {
     Style(Arc<Locked<StyleRule>>),
+    /// A selectorless style rule declaring private properties in its containing block.
+    Private(Arc<Locked<StyleRule>>),
     // No Charset here, CSSCharsetRule has been removed from CSSOM
     // https://drafts.csswg.org/cssom/#changes-from-5-december-2013
     Namespace(Arc<NamespaceRule>),
@@ -384,7 +387,7 @@ impl CssRule {
             // it on the C++ side in the child list of the ServoStyleSheet.
             CssRule::Import(_) => 0,
 
-            CssRule::Style(ref lock) => {
+            CssRule::Style(ref lock) | CssRule::Private(ref lock) => {
                 lock.unconditional_shallow_size_of(ops) + lock.read_with(guard).size_of(guard, ops)
             },
             CssRule::Media(ref arc) => {
@@ -482,7 +485,7 @@ impl CssRule {
                 let rules = page_rule.rules.read_with(guard);
                 rules.0.as_slice()
             },
-            CssRule::Style(ref style_rule) => {
+            CssRule::Style(ref style_rule) | CssRule::Private(ref style_rule) => {
                 let style_rule = style_rule.read_with(guard);
                 match style_rule.rules.as_ref() {
                     Some(r) => r.read_with(guard).0.as_slice(),
@@ -538,6 +541,7 @@ pub type LockedNestedDeclarationsRule = Locked<NestedDeclarationsRule>;
 #[allow(missing_docs)]
 pub enum CssRuleRef<'a> {
     Style(&'a LockedStyleRule),
+    Private(&'a LockedStyleRule),
     Namespace(&'a NamespaceRule),
     Import(&'a LockedImportRule),
     Media(&'a MediaRule),
@@ -571,6 +575,7 @@ impl<'a> From<&'a CssRule> for CssRuleRef<'a> {
     fn from(value: &'a CssRule) -> Self {
         match value {
             CssRule::Style(r) => CssRuleRef::Style(r.as_ref()),
+            CssRule::Private(r) => CssRuleRef::Private(r.as_ref()),
             CssRule::Namespace(r) => CssRuleRef::Namespace(r.as_ref()),
             CssRule::Import(r) => CssRuleRef::Import(r.as_ref()),
             CssRule::Media(r) => CssRuleRef::Media(r.as_ref()),
@@ -656,6 +661,7 @@ pub enum CssRuleType {
     ApplyBlock = 33,
     ContentsStatement = 34,
     ContentsBlock = 35,
+    Private = 36,
 }
 
 impl CssRuleType {
@@ -739,6 +745,7 @@ impl CssRule {
     pub fn rule_type(&self) -> CssRuleType {
         match *self {
             CssRule::Style(_) => CssRuleType::Style,
+            CssRule::Private(_) => CssRuleType::Private,
             CssRule::Import(_) => CssRuleType::Import,
             CssRule::Media(_) => CssRuleType::Media,
             CssRule::CustomMedia(_) => CssRuleType::CustomMedia,
@@ -865,6 +872,10 @@ impl DeepCloneWithLock for CssRule {
                 let rule = arc.read_with(guard).deep_clone_with_lock(lock, guard);
                 CssRule::Import(Arc::new(lock.wrap(rule)))
             },
+            CssRule::Private(ref arc) => {
+                let rule = arc.read_with(guard);
+                CssRule::Private(Arc::new(lock.wrap(rule.deep_clone_with_lock(lock, guard))))
+            },
             CssRule::Style(ref arc) => {
                 let rule = arc.read_with(guard);
                 CssRule::Style(Arc::new(lock.wrap(rule.deep_clone_with_lock(lock, guard))))
@@ -957,6 +968,11 @@ impl ToCssWithGuard for CssRule {
             CssRule::Namespace(ref rule) => rule.to_css(guard, dest),
             CssRule::Import(ref lock) => lock.read_with(guard).to_css(guard, dest),
             CssRule::Style(ref lock) => lock.read_with(guard).to_css(guard, dest),
+            CssRule::Private(ref lock) => {
+                let rule = lock.read_with(guard);
+                dest.write_str("@private ")?;
+                style_or_page_rule_to_css(rule.rules.as_ref(), &rule.block, guard, dest)
+            },
             CssRule::FontFace(ref lock) => lock.read_with(guard).to_css(guard, dest),
             CssRule::FontFeatureValues(ref rule) => rule.to_css(guard, dest),
             CssRule::FontPaletteValues(ref rule) => rule.to_css(guard, dest),
