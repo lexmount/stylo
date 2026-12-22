@@ -35,6 +35,7 @@ use crate::stylesheets::{
     NestedDeclarationsRule, PageRule, PageSelectors, PositionTryRule, RulesMutateError,
     StartingStyleRule, StyleRule, StylesheetLoader, SupportsRule, ViewTransitionRule,
 };
+use crate::stylesheets::{MixinPrelude, MixinRule};
 use crate::values::computed::font::FamilyName;
 use crate::values::{CssUrl, CustomIdent, DashedIdent, KeyframesName};
 use crate::{Atom, Namespace, Prefix};
@@ -187,7 +188,7 @@ impl<'a, 'i> TopLevelRuleParser<'a, 'i> {
     }
 
     #[inline]
-    fn in_specified_rule(&self, bits: u32) -> bool {
+    fn in_specified_rule(&self, bits: u64) -> bool {
         let types = CssRuleTypes::from_bits(bits);
         self.context.nesting_context.rule_types.intersects(types)
     }
@@ -283,6 +284,9 @@ pub enum AtRuleType {
     Page,
     Property,
     Function,
+    Mixin,
+    Apply,
+    Contents,
     Document,
     Import,
     Namespace,
@@ -313,6 +317,9 @@ impl AtRuleType {
             "page" => Self::Page,
             "property" if crate::pref!("layout.css.properties-and-values.enabled") => Self::Property,
             "function" if cfg!(feature = "moli") => Self::Function,
+            "mixin" if cfg!(feature = "moli") => Self::Mixin,
+            "apply" if cfg!(feature = "moli") => Self::Apply,
+            "contents" if cfg!(feature = "moli") => Self::Contents,
             "-moz-document" if cfg!(feature = "gecko") => Self::Document,
             "import" => Self::Import,
             "namespace" => Self::Namespace,
@@ -374,6 +381,8 @@ pub enum AtRulePrelude {
     Property(PropertyRuleName),
     /// An @function rule prelude, with its typed signature.
     Function(FunctionSignature),
+    /// A mixin definition, application or contents placeholder.
+    Mixin(MixinPrelude),
     /// A @document rule, with its conditional.
     Document(DocumentCondition),
     /// A @import rule prelude.
@@ -686,6 +695,13 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
                     .map_err(|_| ParseError::custom(StyleParseErrorKind::UnexpectedIdent))?;
                 AtRulePrelude::Property(PropertyRuleName(Atom::from(name)))
             },
+            AtRuleType::Mixin => {
+                AtRulePrelude::Mixin(MixinPrelude::definition(&self.context, input)?)
+            },
+            AtRuleType::Apply => {
+                AtRulePrelude::Mixin(MixinPrelude::application(&self.context, input)?)
+            },
+            AtRuleType::Contents => AtRulePrelude::Mixin(MixinPrelude::Contents),
             AtRuleType::Function => {
                 AtRulePrelude::Function(FunctionSignature::parse(&self.context, input)?)
             },
@@ -746,13 +762,18 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
             | AtRulePrelude::Supports(..)
             | AtRulePrelude::Container(..)
             | AtRulePrelude::Document(..)
-            | AtRulePrelude::Layer(..)
             | AtRulePrelude::CustomMedia(..)
             | AtRulePrelude::Scope(..)
             | AtRulePrelude::StartingStyle
             | AtRulePrelude::AppearanceBase => true,
 
-            AtRulePrelude::Namespace(..)
+            AtRulePrelude::Layer(..) => !self.in_specified_rule(CssRuleType::Mixin.bit()),
+            AtRulePrelude::Mixin(MixinPrelude::Apply(..)) => self.in_style_rule(),
+            AtRulePrelude::Mixin(MixinPrelude::Contents) => {
+                self.in_specified_rule(CssRuleType::Mixin.bit())
+            },
+            AtRulePrelude::Mixin(MixinPrelude::Definition(..))
+            | AtRulePrelude::Namespace(..)
             | AtRulePrelude::FontFace
             | AtRulePrelude::FontFeatureValues(..)
             | AtRulePrelude::FontPaletteValues(..)
@@ -1051,6 +1072,23 @@ impl<'a, 'i> AtRuleParser<'i> for NestedRuleParser<'a, 'i> {
                 let rule_data = parse_property_block(&p.context, input, name, source_location)?;
                 Ok::<CssRule, ParseError>(CssRule::Property(Arc::new(rule_data)))
             })?,
+            AtRulePrelude::Mixin(prelude) => {
+                // All declarations, including the first run, have their own
+                // CSSNestedDeclarations rule. Keep the definition in the
+                // ancestry so nested conditional rules enforce its grammar.
+                let rules = if matches!(prelude, MixinPrelude::Definition(..)) {
+                    self.nest_for_rule(CssRuleType::Mixin, |parser| {
+                        parser.parse_nested_rules(input, CssRuleType::Style)
+                    })
+                } else {
+                    self.parse_nested_rules(input, CssRuleType::Style)
+                };
+                CssRule::Mixin(Arc::new(MixinRule {
+                    prelude,
+                    rules: Some(rules),
+                    source_location,
+                }))
+            },
             AtRulePrelude::Function(signature) => {
                 let lock = self.shared_lock;
                 let rules = self.nest_for_rule(CssRuleType::Function, |p| {
@@ -1154,11 +1192,20 @@ impl<'a, 'i> AtRuleParser<'i> for NestedRuleParser<'a, 'i> {
         prelude: AtRulePrelude,
         start: &ParserState,
     ) -> Result<(), ()> {
-        if self.in_style_rule() {
+        let invocation = matches!(
+            prelude,
+            AtRulePrelude::Mixin(MixinPrelude::Apply(..) | MixinPrelude::Contents)
+        );
+        if !self.at_rule_allowed(&prelude) || (self.in_style_rule() && !invocation) {
             return Err(());
         }
         let source_location = start.source_location();
         let rule = match prelude {
+            AtRulePrelude::Mixin(prelude) if invocation => CssRule::Mixin(Arc::new(MixinRule {
+                prelude,
+                rules: None,
+                source_location,
+            })),
             AtRulePrelude::CustomMedia(name, condition) => {
                 CssRule::CustomMedia(Arc::new(CustomMediaRule {
                     name,
