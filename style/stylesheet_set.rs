@@ -141,7 +141,16 @@ where
     ///
     /// Since we don't have a good use-case for partial iteration, this does the
     /// trick for now.
-    pub fn each(self, mut callback: impl FnMut(usize, &S, SheetRebuildKind) -> bool) {
+    pub fn each(mut self, callback: impl FnMut(usize, &S, SheetRebuildKind) -> bool) {
+        self.each_pending(callback)
+    }
+
+    /// Commit pending sheets while keeping the full collection available for
+    /// cascade features with forward references across stylesheets.
+    pub(crate) fn each_pending(
+        &mut self,
+        mut callback: impl FnMut(usize, &S, SheetRebuildKind) -> bool,
+    ) {
         for (index, potential_sheet) in self.entries.iter_mut().enumerate() {
             let committed = mem::replace(&mut potential_sheet.committed, true);
             let rebuild_kind = if !committed {
