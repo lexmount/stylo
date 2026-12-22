@@ -4,6 +4,8 @@
 
 //! Selector matching.
 
+mod mixins;
+
 use crate::AllocErr;
 use crate::ArcSlice;
 use crate::applicable_declarations::{
@@ -383,10 +385,19 @@ impl CascadeDataCacheEntry for UserAgentCascadeData {
                 SheetRebuildKind::Full,
                 Some(&mut new_data.precomputed_pseudo_element_decls),
                 None,
+                None,
             )?;
         }
 
-        new_data.cascade_data.did_finish_rebuild();
+        let data = &mut *new_data;
+        data.cascade_data.did_finish_rebuild();
+        data.cascade_data.expand_mixins(
+            &collection,
+            device,
+            quirks_mode,
+            guard,
+            Some(&mut data.precomputed_pseudo_element_decls),
+        )?;
         difference.update(
             &old.cascade_data.extra_data.position_try_rules,
             &new_data.cascade_data.extra_data.position_try_rules,
@@ -2433,6 +2444,10 @@ pub struct ExtraStyleData {
     /// Effective custom function definitions, ordered by cascade layer.
     function_rules: LayerOrderedMap<Arc<FunctionRule>>,
 
+    /// Winning definitions are local to the same origin and tree scope.
+    mixin_rules: LayerOrderedMap<Arc<crate::stylesheets::MixinRule>>,
+    has_mixin_applications: bool,
+
     /// A map of effective page rules.
     pub pages: PageRuleMap,
 
@@ -2513,6 +2528,7 @@ impl ExtraStyleData {
         self.counter_styles.sort(layers);
         self.position_try_rules.sort(layers);
         self.function_rules.sort(layers);
+        self.mixin_rules.sort(layers);
         self.view_transitions.sort(layers);
     }
 
@@ -2523,6 +2539,8 @@ impl ExtraStyleData {
         self.counter_styles.clear();
         self.position_try_rules.clear();
         self.function_rules.clear();
+        self.mixin_rules.clear();
+        self.has_mixin_applications = false;
         self.pages.clear();
     }
 }
@@ -2560,6 +2578,7 @@ impl MallocSizeOf for ExtraStyleData {
         n += self.counter_styles.shallow_size_of(ops);
         n += self.position_try_rules.shallow_size_of(ops);
         n += self.function_rules.shallow_size_of(ops);
+        n += self.mixin_rules.shallow_size_of(ops);
         n += self.pages.shallow_size_of(ops);
         n
     }
@@ -3518,7 +3537,7 @@ impl CascadeData {
         &mut self,
         device: &Device,
         quirks_mode: QuirksMode,
-        collection: SheetCollectionFlusher<S>,
+        mut collection: SheetCollectionFlusher<S>,
         guard: &SharedRwLockReadGuard,
         difference: &mut CascadeDataDifference,
     ) -> Result<(), AllocErr>
@@ -3542,7 +3561,7 @@ impl CascadeData {
 
         let mut result = Ok(());
 
-        collection.each(|index, stylesheet, rebuild_kind| {
+        collection.each_pending(|index, stylesheet, rebuild_kind| {
             result = self.add_stylesheet(
                 device,
                 quirks_mode,
@@ -3556,11 +3575,14 @@ impl CascadeData {
                 } else {
                     None
                 },
+                None,
             );
             result.is_ok()
         });
 
+        result?;
         self.did_finish_rebuild();
+        self.expand_mixins(&collection, device, quirks_mode, guard, None)?;
 
         // For DataValidity::Valid, we pass the difference down to `add_stylesheet` so that we
         // populate it with new data. Otherwise we need to diff with the old data.
@@ -3568,7 +3590,7 @@ impl CascadeData {
             difference.update(&old_position_try_data, &self.extra_data.position_try_rules);
         }
 
-        result
+        Ok(())
     }
 
     /// Returns the custom media query map.
@@ -4131,6 +4153,7 @@ impl CascadeData {
         containing_rule_state: &mut ContainingRuleState,
         mut precomputed_pseudo_element_decls: Option<&mut PrecomputedPseudoElementDeclarations>,
         mut difference: Option<&mut CascadeDataDifference>,
+        mixins: Option<&mixins::Expansion>,
     ) -> Result<(), AllocErr>
     where
         C: NestedRuleIterationCondition + 'static,
@@ -4141,6 +4164,7 @@ impl CascadeData {
             // ones, and are always effective, so we can skip some checks.
             let mut handled = true;
             let mut list_for_nested_rules = None;
+            let mut expansion = None;
             match *rule {
                 CssRule::Style(ref locked) => {
                     let style_rule = locked.read_with(guard);
@@ -4238,6 +4262,23 @@ impl CascadeData {
                         containing_rule_state.layer_id,
                     )?;
                 },
+                CssRule::Mixin(ref rule) => {
+                    use crate::stylesheets::MixinPrelude;
+                    match &rule.prelude {
+                        MixinPrelude::Definition(name, _) => {
+                            self.extra_data.mixin_rules.try_insert(
+                                name.0.clone(),
+                                Arc::clone(rule),
+                                containing_rule_state.layer_id,
+                            )?;
+                        },
+                        MixinPrelude::Apply(..) | MixinPrelude::Contents => {
+                            self.extra_data.has_mixin_applications = true;
+                            expansion = mixins.and_then(|m| m.expand(rule, guard));
+                            handled = expansion.is_none();
+                        },
+                    }
+                },
                 CssRule::Function(ref rule) => {
                     self.extra_data.function_rules.try_insert(
                         rule.signature.name.0.clone(),
@@ -4318,18 +4359,23 @@ impl CascadeData {
                 continue;
             }
 
-            let mut effective = false;
-            let children = RulesIterator::<C, &CustomMediaMap>::children(
-                rule,
-                device,
-                quirks_mode,
-                &self.custom_media,
-                guard,
-                &mut effective,
-            );
-            if !effective {
-                continue;
-            }
+            let (children, mixins) = if let Some((rules, ref context)) = expansion {
+                (rules, Some(context))
+            } else {
+                let mut effective = false;
+                let children = RulesIterator::<C, &CustomMediaMap>::children(
+                    rule,
+                    device,
+                    quirks_mode,
+                    &self.custom_media,
+                    guard,
+                    &mut effective,
+                );
+                if !effective {
+                    continue;
+                }
+                (children, mixins)
+            };
 
             fn maybe_register_layer(data: &mut CascadeData, layer: &LayerName) -> LayerId {
                 // TODO: Measure what's more common / expensive, if
@@ -4568,6 +4614,7 @@ impl CascadeData {
                     containing_rule_state,
                     precomputed_pseudo_element_decls.as_deref_mut(),
                     difference.as_deref_mut(),
+                    mixins,
                 )?;
             }
 
@@ -4628,6 +4675,7 @@ impl CascadeData {
         rebuild_kind: SheetRebuildKind,
         precomputed_pseudo_element_decls: Option<&mut PrecomputedPseudoElementDeclarations>,
         difference: Option<&mut CascadeDataDifference>,
+        mixins: Option<&mixins::Expansion>,
     ) -> Result<(), AllocErr>
     where
         S: StylesheetInDocument + 'static,
@@ -4657,6 +4705,7 @@ impl CascadeData {
             &mut state,
             precomputed_pseudo_element_decls,
             difference,
+            mixins,
         )?;
 
         Ok(())
