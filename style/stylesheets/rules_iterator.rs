@@ -104,7 +104,7 @@ where
                 let rules = page_rule.rules.read_with(guard);
                 rules.0.as_slice()
             },
-            CssRule::Style(ref style_rule) => {
+            CssRule::Style(ref style_rule) | CssRule::Private(ref style_rule) => {
                 let style_rule = style_rule.read_with(guard);
                 match style_rule.rules.as_ref() {
                     Some(r) => r.read_with(guard).0.as_slice(),
