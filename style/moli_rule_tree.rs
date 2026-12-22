@@ -1097,7 +1097,7 @@ fn existing_child_rules_for_rule(
     guard: &crate::shared_lock::SharedRwLockReadGuard,
 ) -> Option<Arc<crate::shared_lock::Locked<CssRules>>> {
     match rule {
-        CssRule::Style(rule) => rule.read_with(guard).rules.clone(),
+        CssRule::Style(rule) | CssRule::Private(rule) => rule.read_with(guard).rules.clone(),
         CssRule::Media(rule) => Some(rule.rules.clone()),
         CssRule::Container(rule) => Some(rule.rules.clone()),
         CssRule::Supports(rule) => Some(rule.rules.clone()),
@@ -1395,7 +1395,7 @@ fn stylesheet_rule_selector_text(
     guard: &crate::shared_lock::SharedRwLockReadGuard,
 ) -> Option<String> {
     match rule {
-        CssRule::Style(rule) => {
+        CssRule::Style(rule) | CssRule::Private(rule) => {
             let rule = rule.read_with(guard);
             Some(rule.selectors.to_css_string())
         },
@@ -1412,7 +1412,7 @@ fn stylesheet_rule_declaration_text(
     guard: &crate::shared_lock::SharedRwLockReadGuard,
 ) -> Option<String> {
     match rule {
-        CssRule::Style(rule) => {
+        CssRule::Style(rule) | CssRule::Private(rule) => {
             let rule = rule.read_with(guard);
             Some(declaration_block_css_text(&rule.block.read_with(guard)))
         },

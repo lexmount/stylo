@@ -1584,6 +1584,14 @@ where
     handle_first_serialization(dest, is_first_serialization)?;
 
     property_name.to_css(&mut CssWriter::new(dest))?;
+    if let AppendableValue::Declaration(PropertyDeclaration::Custom(custom)) = &appendable_value
+        && let super::CustomDeclarationValue::Unparsed(value) = &custom.value
+        && let Some(registration) = &value.references.local_registration
+        && let Some(syntax) = &registration.syntax
+    {
+        dest.write_char(' ')?;
+        crate::stylesheets::function_rule::write_css_type(syntax, &mut CssWriter::new(dest))?;
+    }
     dest.write_str(": ")?;
 
     append_declaration_value(dest, appendable_value)?;

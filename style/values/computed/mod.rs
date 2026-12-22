@@ -272,8 +272,8 @@ pub struct Context<'a> {
     /// The variables and local registrations of a custom function invocation.
     pub(crate) function_scope: Option<FunctionScope<'a>>,
 
-    /// Typed mixin arguments on the applying element only.
-    pub(crate) mixin_registrations: Option<Box<PrecomputedHashMap<Name, &'a PropertyDescriptors>>>,
+    /// Inline types of private properties and mixin parameters on this element.
+    pub(crate) local_registrations: Option<Box<PrecomputedHashMap<Name, &'a PropertyDescriptors>>>,
 
     /// An inherited binding needed to evaluate a function during this cascade.
     pub(crate) pending_function_binding: Option<FunctionDependencyProbe>,
@@ -363,7 +363,7 @@ impl<'a> Context<'a> {
                 .get(name)
                 .unwrap_or_else(|| PropertyDescriptors::unregistered())
         } else if let Some(registration) = self
-            .mixin_registrations
+            .local_registrations
             .as_ref()
             .and_then(|map| map.get(name))
         {
@@ -385,7 +385,7 @@ impl<'a> Context<'a> {
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, None, None, None),
             function_scope: None,
-            mixin_registrations: None,
+            local_registrations: None,
             pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
@@ -431,7 +431,7 @@ impl<'a> Context<'a> {
         let context = Context {
             builder: StyleBuilder::for_inheritance(device, stylist, style, None),
             function_scope: None,
-            mixin_registrations: None,
+            local_registrations: None,
             pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
@@ -471,7 +471,7 @@ impl<'a> Context<'a> {
         Self {
             builder,
             function_scope: None,
-            mixin_registrations: None,
+            local_registrations: None,
             pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
@@ -502,7 +502,7 @@ impl<'a> Context<'a> {
         Self {
             builder,
             function_scope: None,
-            mixin_registrations: None,
+            local_registrations: None,
             pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
@@ -530,7 +530,7 @@ impl<'a> Context<'a> {
         Self {
             builder: StyleBuilder::new(stylist.device(), Some(stylist), None, None, None, false),
             function_scope: None,
-            mixin_registrations: None,
+            local_registrations: None,
             pending_function_binding: None,
             resolve_style_function: None,
             cached_system_font: None,
