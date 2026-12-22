@@ -404,6 +404,7 @@ impl SanitizationKind {
             CssRule::Scope(..) |
             CssRule::StartingStyle(..) |
             CssRule::Function(..) |
+            CssRule::Mixin(..) |
             CssRule::FunctionDeclarations(..) |
             CssRule::AppearanceBase(..) => false,
 
