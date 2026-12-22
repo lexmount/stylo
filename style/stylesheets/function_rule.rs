@@ -135,23 +135,7 @@ pub struct FunctionSignature {
 impl FunctionSignature {
     pub(crate) fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         let name = DashedIdent::from_ident(input.expect_function()?)?;
-        let parameters = input.parse_nested_block(|input| {
-            let mut parameters = Vec::new();
-            let mut names = PrecomputedHashSet::default();
-            while !input.is_exhausted() {
-                let parameter = input.parse_until_before(Delimiter::Comma, |input| {
-                    FunctionParameter::parse(context, input)
-                })?;
-                if !names.insert(parameter.name.0.clone()) {
-                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                }
-                parameters.push(parameter);
-                if !input.is_exhausted() {
-                    input.expect_comma()?;
-                }
-            }
-            Ok(parameters)
-        })?;
+        let parameters = parse_parameters(context, input)?;
         let return_type = if input
             .try_parse(|input| input.expect_ident_matching("returns"))
             .is_ok()
@@ -171,20 +155,50 @@ impl FunctionSignature {
 impl ToCss for FunctionSignature {
     fn to_css<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
         self.name.to_css(dest)?;
-        dest.write_char('(')?;
-        for (index, parameter) in self.parameters.iter().enumerate() {
-            if index != 0 {
-                dest.write_str(", ")?;
-            }
-            parameter.to_css(dest)?;
-        }
-        dest.write_char(')')?;
+        write_parameters(&self.parameters, dest)?;
         if !self.return_type.is_universal() {
             dest.write_str(" returns ")?;
             write_css_type(&self.return_type, dest)?;
         }
         Ok(())
     }
+}
+
+pub(super) fn parse_parameters(
+    context: &ParserContext,
+    input: &mut Parser,
+) -> Result<Vec<FunctionParameter>, ParseError> {
+    input.parse_nested_block(|input| {
+        let mut parameters = Vec::new();
+        let mut names = PrecomputedHashSet::default();
+        while !input.is_exhausted() {
+            let parameter = input.parse_until_before(Delimiter::Comma, |input| {
+                FunctionParameter::parse(context, input)
+            })?;
+            if !names.insert(parameter.name.0.clone()) {
+                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+            }
+            parameters.push(parameter);
+            if !input.is_exhausted() {
+                input.expect_comma()?;
+            }
+        }
+        Ok(parameters)
+    })
+}
+
+pub(super) fn write_parameters<W: Write>(
+    parameters: &[FunctionParameter],
+    dest: &mut CssWriter<W>,
+) -> fmt::Result {
+    dest.write_char('(')?;
+    for (index, parameter) in parameters.iter().enumerate() {
+        if index != 0 {
+            dest.write_str(", ")?;
+        }
+        parameter.to_css(dest)?;
+    }
+    dest.write_char(')')
 }
 
 /// An argument accepted by a custom function.
@@ -239,11 +253,8 @@ impl ToCss for FunctionParameter {
             write_css_type(&self.syntax, dest)?;
         }
         if let Some(value) = &self.default_value {
-            dest.write_char(':')?;
-            if !value.css_text().is_empty() {
-                dest.write_char(' ')?;
-                dest.write_str(value.css_text())?;
-            }
+            dest.write_str(": ")?;
+            dest.write_str(value.css_text())?;
         }
         Ok(())
     }
@@ -273,7 +284,10 @@ fn write_css_type<W: Write>(syntax: &Descriptor, dest: &mut CssWriter<W>) -> fmt
     dest.write_char(')')
 }
 
-fn parse_value(context: &ParserContext, input: &mut Parser) -> Result<VariableValue, ParseError> {
+pub(super) fn parse_value(
+    context: &ParserContext,
+    input: &mut Parser,
+) -> Result<VariableValue, ParseError> {
     input.skip_whitespace();
     input.parse_entirely(|input| {
         VariableValue::parse_function_value(
