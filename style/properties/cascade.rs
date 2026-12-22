@@ -399,15 +399,23 @@ pub enum CascadeMode<'a, 'b> {
     },
 }
 
-fn iter_declarations<'c, 'decls: 'c>(
+fn iter_declarations<'c, 'cx, 'decls: 'c + 'cx>(
     iter: impl Iterator<Item = (&'decls PropertyDeclaration, CascadePriority)>,
     declarations: &mut Declarations<'decls>,
-    mut custom: Option<(&mut Cascade<'c>, &mut computed::Context)>,
+    mut custom: Option<(&mut Cascade<'c>, &mut computed::Context<'cx>)>,
     attribute_tracker: &mut AttributeTracker,
 ) {
     for (declaration, priority) in iter {
         if let PropertyDeclaration::Custom(ref declaration) = *declaration {
             if let Some((ref mut cascade, ref mut context)) = custom {
+                if let CustomDeclarationValue::Unparsed(value) = &declaration.value
+                    && let Some(registration) = value.references.parameter_registration.as_deref()
+                {
+                    context
+                        .mixin_registrations
+                        .get_or_insert_with(Default::default)
+                        .insert(declaration.name.clone(), registration);
+                }
                 cascade.cascade_custom_property(context, declaration, priority);
             }
         } else {
@@ -907,7 +915,7 @@ struct SeenSubstitutionFunctions<'a> {
     /// The boolean means whether the value may have references. If false, we don't need to bother
     /// performing lookups for cycle detection.
     var: PrecomputedHashMap<&'a Name, bool>,
-    attr: PrecomputedHashSet<&'a Name>,
+    attr: PrecomputedHashSet<Name>,
     /// Declaration roots whose attribute names depend on substitution.
     attr_values: Vec<&'a VariableValue>,
 }
@@ -2941,9 +2949,13 @@ impl<'a> Cascade<'a> {
                 let Some(name) = next.name.as_static_name() else {
                     continue;
                 };
-                if !next.is_attr_with_type() || !self.seen.custom.attr.insert(name) {
+                if !next.is_attr_with_type() {
                     // Only type() can have nested references, so we don't need to eagerly look at
                     // others.
+                    continue;
+                }
+                let key = next.attribute_data.cache_key(name);
+                if !self.seen.custom.attr.insert(key.as_ref().clone()) {
                     continue;
                 }
                 if let Ok(v) = get_attr_value_for_cycle_resolution(
@@ -2952,7 +2964,7 @@ impl<'a> Cascade<'a> {
                     &value.url_data,
                     attribute_tracker,
                 ) {
-                    context.builder.substitution_functions.insert_attr(name, v);
+                    context.builder.substitution_functions.insert_attr(&key, v);
                 }
             }
         }
@@ -3295,17 +3307,18 @@ fn substitute_all(
                         break 'primary !attribute_data
                             .untyped_value_is_valid(&resolved_name, attribute_tracker);
                     }
-                    if context.map().get_attr(&resolved_name).is_none() {
+                    let key = attribute_data.cache_key(&resolved_name);
+                    if context.map().get_attr(&key).is_none() {
                         if let Ok(val) = get_attr_value_for_cycle_resolution(
                             &resolved_name,
                             &attribute_data,
                             url_data,
                             attribute_tracker,
                         ) {
-                            context.map_mut().insert_attr(&resolved_name, val);
+                            context.map_mut().insert_attr(&key, val);
                         }
                     }
-                    VarType::Attr(resolved_name.clone())
+                    VarType::Attr(key.into_owned())
                 } else {
                     VarType::Custom(resolved_name.clone())
                 };
@@ -3333,7 +3346,9 @@ fn substitute_all(
                             .custom_property_registration(context.stylist, &resolved_name);
                         context.map().get_var(registration, &resolved_name)
                     },
-                    SubstitutionFunctionKind::Attr => context.map().get_attr(&resolved_name),
+                    SubstitutionFunctionKind::Attr => context
+                        .map()
+                        .get_attr(&attribute_data.cache_key(&resolved_name)),
                     SubstitutionFunctionKind::Env
                     | SubstitutionFunctionKind::Inherit
                     | SubstitutionFunctionKind::Ident
@@ -3920,7 +3935,7 @@ fn substitute_all(
     // Traverse potentially untraversed chained references from `attr(type())` in non-custom
     // properties.
     for attr in &seen.attr {
-        run_one(VarType::Attr((*attr).clone()));
+        run_one(VarType::Attr(attr.clone()));
     }
     for index in 0..seen.attr_values.len() {
         run_one(VarType::Value(index));
