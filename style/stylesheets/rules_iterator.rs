@@ -95,6 +95,7 @@ where
             | CssRule::FontPaletteValues(_)
             | CssRule::NestedDeclarations(_)
             | CssRule::Function(_)
+            | CssRule::Mixin(_)
             | CssRule::FunctionDeclarations(_)
             | CssRule::PositionTry(_)
             | CssRule::ViewTransition(_) => &[],
