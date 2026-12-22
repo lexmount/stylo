@@ -10,6 +10,7 @@ use crate::derives::*;
 use crate::media_queries::MediaList;
 use crate::parser::ParserContext;
 use crate::properties::CSSWideKeyword;
+use crate::properties_and_values::rule::Descriptors;
 use crate::properties_and_values::syntax::Descriptor;
 use crate::properties_and_values::value::{AllowComputationallyDependent, SpecifiedValue};
 use crate::selector_map::PrecomputedHashSet;
@@ -213,7 +214,17 @@ pub struct FunctionParameter {
 }
 
 impl FunctionParameter {
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+    pub(crate) fn local_registration(&self) -> Option<Arc<Descriptors>> {
+        (!self.syntax.is_universal()).then(|| {
+            Arc::new(Descriptors {
+                syntax: Some(self.syntax.clone()),
+                inherits: None,
+                initial_value: None,
+            })
+        })
+    }
+
+    pub(super) fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         let ident = input.expect_ident_cloned()?;
         let name = parse_function_variable_name(&ident)?;
         let mut syntax = Descriptor::universal();
@@ -275,7 +286,10 @@ fn parse_css_type(input: &mut Parser) -> Result<Descriptor, ParseError> {
     Descriptor::from_single_component(input)
 }
 
-fn write_css_type<W: Write>(syntax: &Descriptor, dest: &mut CssWriter<W>) -> fmt::Result {
+pub(crate) fn write_css_type<W: Write>(
+    syntax: &Descriptor,
+    dest: &mut CssWriter<W>,
+) -> fmt::Result {
     if syntax.components.len() == 1 && syntax.specified_string().is_none() {
         return syntax.to_css(dest);
     }
