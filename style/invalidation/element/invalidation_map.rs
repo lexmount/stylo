@@ -324,6 +324,8 @@ pub struct InvalidationMap {
     pub id_to_selector: IdOrClassDependencyMap,
     /// A map of all the state dependencies.
     pub state_affecting_selectors: StateDependencyMap,
+    /// Union of the states tested by entries in state_affecting_selectors.
+    pub(super) state_mask: ElementState,
     /// A list of document state dependencies in the rules we represent.
     pub document_state_selectors: Vec<DocumentStateDependency>,
     /// A map of other attribute affecting selectors.
@@ -446,6 +448,7 @@ impl InvalidationMap {
             class_to_selector: IdOrClassDependencyMap::new(),
             id_to_selector: IdOrClassDependencyMap::new(),
             state_affecting_selectors: StateDependencyMap::new(),
+            state_mask: ElementState::empty(),
             document_state_selectors: Vec::new(),
             other_attribute_affecting_selectors: LocalNameDependencyMap::default(),
             custom_state_affecting_selectors: CustomStateDependencyMap::default(),
@@ -479,6 +482,7 @@ impl InvalidationMap {
         self.class_to_selector.clear();
         self.id_to_selector.clear();
         self.state_affecting_selectors.clear();
+        self.state_mask = ElementState::empty();
         self.document_state_selectors.clear();
         self.other_attribute_affecting_selectors.clear();
         self.custom_state_affecting_selectors.clear();
@@ -593,7 +597,7 @@ trait Collector {
     fn dependency(&mut self) -> Dependency;
     fn id_map(&mut self) -> &mut IdOrClassDependencyMap;
     fn class_map(&mut self) -> &mut IdOrClassDependencyMap;
-    fn state_map(&mut self) -> &mut StateDependencyMap;
+    fn state_map(&mut self) -> &mut InvalidationMap;
     fn attribute_map(&mut self) -> &mut LocalNameDependencyMap;
     fn custom_state_map(&mut self) -> &mut CustomStateDependencyMap;
     fn inner_scope_dependencies(&self) -> Option<ThinArc<(), Dependency>>;
@@ -730,7 +734,9 @@ fn add_pseudo_class_dependency<C: Collector>(
         return Ok(());
     }
     let dependency = collector.dependency();
-    collector.state_map().insert(
+    let map = collector.state_map();
+    map.state_mask |= element_state;
+    map.state_affecting_selectors.insert(
         StateDependency {
             dep: dependency,
             state: element_state,
@@ -912,13 +918,11 @@ impl<'a, 'b, 'c> Collector for SelectorDependencyCollector<'a, 'b, 'c> {
         }
     }
 
-    fn state_map(&mut self) -> &mut StateDependencyMap {
+    fn state_map(&mut self) -> &mut InvalidationMap {
         if self.relative_inner_collector.is_none() {
-            &mut self.map.state_affecting_selectors
+            self.map
         } else {
-            &mut self
-                .relative_selector_invalidation_map
-                .state_affecting_selectors
+            self.relative_selector_invalidation_map
         }
     }
 
@@ -1435,10 +1439,8 @@ impl<'a, 'b> Collector for RelativeSelectorDependencyCollector<'a, 'b> {
         &mut self.relative_selector_invalidation_map.class_to_selector
     }
 
-    fn state_map(&mut self) -> &mut StateDependencyMap {
-        &mut self
-            .relative_selector_invalidation_map
-            .state_affecting_selectors
+    fn state_map(&mut self) -> &mut InvalidationMap {
+        self.relative_selector_invalidation_map
     }
 
     fn attribute_map(&mut self) -> &mut LocalNameDependencyMap {
@@ -1630,4 +1632,55 @@ impl<'a, 'b> SelectorVisitor for RelativeSelectorDependencyCollector<'a, 'b> {
         }
         true
     }
+}
+
+#[test]
+fn lookup_masks_follow_relative_dependencies_and_clear_with_the_map() {
+    let url =
+        crate::stylesheets::UrlExtraData::from(url::Url::parse("https://example.test/").unwrap());
+    let mut normal = InvalidationMap::new();
+    let mut relative = InvalidationMap::new();
+    let mut extra = AdditionalRelativeSelectorInvalidationMap::new();
+    for text in [":hover:has(.x:checked)", ":has(:focus)"] {
+        let selectors =
+            crate::selector_parser::SelectorParser::parse_author_origin_no_namespace(text, &url)
+                .unwrap();
+        note_selector_for_invalidation(
+            &selectors.slice()[0],
+            QuirksMode::NoQuirks,
+            &mut normal,
+            &mut relative,
+            &mut extra,
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    assert_eq!(normal.state_mask, ElementState::HOVER);
+    assert!(
+        normal
+            .state_affecting_selectors
+            .lookup_state_mask()
+            .is_empty()
+    );
+    assert!(
+        relative
+            .state_mask
+            .contains(ElementState::CHECKED | ElementState::FOCUS)
+    );
+    assert!(!relative.state_mask.contains(ElementState::HOVER));
+    assert!(
+        relative
+            .state_affecting_selectors
+            .lookup_state_mask()
+            .contains(ElementState::FOCUS)
+    );
+    relative.clear();
+    assert!(relative.state_mask.is_empty());
+    assert!(
+        relative
+            .state_affecting_selectors
+            .lookup_state_mask()
+            .is_empty()
+    );
 }

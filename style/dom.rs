@@ -568,6 +568,13 @@ pub trait TElement:
     /// Get this element's state, for non-tree-structural pseudos.
     fn state(&self) -> ElementState;
 
+    /// Read only the state bits needed by a selector lookup. Hosts that derive
+    /// states on demand can avoid computing unrelated, potentially inherited bits.
+    #[inline]
+    fn state_for_selector(&self, mask: ElementState) -> ElementState {
+        self.state() & mask
+    }
+
     /// Returns whether this element has a `part` attribute.
     fn has_part_attr(&self) -> bool;
 

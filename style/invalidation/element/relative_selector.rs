@@ -625,13 +625,22 @@ where
                 }
             }
         });
-        let state = element.state();
-        map.state_affecting_selectors.lookup_with_additional(
+        // Both maps describe the same element. Use one read for dependency
+        // tests and bucket selection, and none when no state is relevant.
+        let structural = &additional_relative_selector_invalidation_map.ts_state_to_selector;
+        let mask = map.state_mask
+            | map.state_affecting_selectors.lookup_state_mask()
+            | structural.lookup_state_mask();
+        let state = if mask.is_empty() {
+            ElementState::empty()
+        } else {
+            element.state_for_selector(mask)
+        };
+        map.state_affecting_selectors.lookup_with_state(
             element,
+            state,
             quirks_mode,
             None,
-            &[],
-            ElementState::empty(),
             |dependency| {
                 if !dependency.state.intersects(state) {
                     return true;
@@ -644,61 +653,52 @@ where
             },
         );
 
-        additional_relative_selector_invalidation_map
-            .ts_state_to_selector
-            .lookup_with_additional(
-                element,
-                quirks_mode,
-                None,
-                &[],
-                ElementState::empty(),
-                |dependency| {
-                    if !operation.accept(&dependency.dep, element) {
-                        return true;
-                    }
-                    // This section contain potential optimization for not running full invalidation -
-                    // consult documentation in `TSStateForInvalidation`.
-                    if dependency.state.may_be_optimized() {
-                        if operation.is_side_effect() {
-                            // Side effect operations act on element not being mutated, so they can't
-                            // change the match outcome of these optimizable pseudoclasses.
-                            return true;
-                        }
-                        debug_assert!(
-                            self.optimization_context.is_some(),
-                            "Optimization context not available for DOM mutation?"
-                        );
-                        if dependency.state.contains(TSStateForInvalidation::EMPTY)
-                            && element.first_element_child().is_some()
-                        {
-                            return true;
-                        }
+        structural.lookup_with_state(element, state, quirks_mode, None, |dependency| {
+            if !operation.accept(&dependency.dep, element) {
+                return true;
+            }
+            // This section contain potential optimization for not running full invalidation -
+            // consult documentation in `TSStateForInvalidation`.
+            if dependency.state.may_be_optimized() {
+                if operation.is_side_effect() {
+                    // Side effect operations act on element not being mutated, so they can't
+                    // change the match outcome of these optimizable pseudoclasses.
+                    return true;
+                }
+                debug_assert!(
+                    self.optimization_context.is_some(),
+                    "Optimization context not available for DOM mutation?"
+                );
+                if dependency.state.contains(TSStateForInvalidation::EMPTY)
+                    && element.first_element_child().is_some()
+                {
+                    return true;
+                }
 
-                        let sibling_traversal_map = self
-                            .optimization_context
-                            .as_ref()
-                            .unwrap()
-                            .sibling_traversal_map;
-                        if dependency
-                            .state
-                            .contains(TSStateForInvalidation::NTH_EDGE_FIRST)
-                            && sibling_traversal_map.prev_sibling_for(&element).is_some()
-                        {
-                            return true;
-                        }
+                let sibling_traversal_map = self
+                    .optimization_context
+                    .as_ref()
+                    .unwrap()
+                    .sibling_traversal_map;
+                if dependency
+                    .state
+                    .contains(TSStateForInvalidation::NTH_EDGE_FIRST)
+                    && sibling_traversal_map.prev_sibling_for(&element).is_some()
+                {
+                    return true;
+                }
 
-                        if dependency
-                            .state
-                            .contains(TSStateForInvalidation::NTH_EDGE_LAST)
-                            && sibling_traversal_map.next_sibling_for(&element).is_some()
-                        {
-                            return true;
-                        }
-                    }
-                    self.add_dependency(&dependency.dep, element, scope);
-                    true
-                },
-            );
+                if dependency
+                    .state
+                    .contains(TSStateForInvalidation::NTH_EDGE_LAST)
+                    && sibling_traversal_map.next_sibling_for(&element).is_some()
+                {
+                    return true;
+                }
+            }
+            self.add_dependency(&dependency.dep, element, scope);
+            true
+        });
 
         if let Some(v) = additional_relative_selector_invalidation_map
             .type_to_selector

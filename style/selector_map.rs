@@ -205,6 +205,25 @@ impl<T> SelectorMap<T> {
         self.count = 0;
     }
 
+    /// Only the rare pseudo-class bucket is keyed by element state.
+    #[inline]
+    pub(crate) fn lookup_state_mask(&self) -> ElementState {
+        if self.rare_pseudo_classes.is_empty() {
+            ElementState::empty()
+        } else {
+            RARE_PSEUDO_CLASS_STATES
+        }
+    }
+
+    #[inline]
+    fn lookup_state<E: TElement>(&self, element: E) -> ElementState {
+        let mask = self.lookup_state_mask();
+        if mask.is_empty() {
+            return mask;
+        }
+        element.state_for_selector(mask)
+    }
+
     /// Returns whether there are any entries in the map.
     pub fn is_empty(&self) -> bool {
         self.count == 0
@@ -305,10 +324,7 @@ impl SelectorMap<Rule> {
             )
         }
 
-        if rule_hash_target
-            .state()
-            .intersects(RARE_PSEUDO_CLASS_STATES)
-        {
+        if !self.lookup_state(rule_hash_target).is_empty() {
             SelectorMap::get_matching_rules(
                 element,
                 &self.rare_pseudo_classes,
@@ -522,7 +538,7 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
     {
         self.lookup_with_state(
             element,
-            element.state(),
+            self.lookup_state(element),
             quirks_mode,
             relevant_attributes,
             f,
@@ -530,7 +546,7 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
     }
 
     #[inline]
-    fn lookup_with_state<'a, E, F>(
+    pub(crate) fn lookup_with_state<'a, E, F>(
         &'a self,
         element: E,
         element_state: ElementState,
@@ -542,6 +558,10 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
         E: TElement,
         F: FnMut(&'a T) -> bool,
     {
+        if self.is_empty() {
+            return true;
+        }
+
         if element.is_root() {
             for entry in self.root.iter() {
                 if !f(entry) {
@@ -657,7 +677,7 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
         // Do the normal lookup.
         if !self.lookup_with_state(
             element,
-            element.state() | additional_states,
+            self.lookup_state(element) | additional_states,
             quirks_mode,
             /* relevant_attributes = */ None,
             &mut f,
