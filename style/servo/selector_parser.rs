@@ -56,7 +56,9 @@ pub enum PseudoElement {
     GrammarError,
     Highlight(AtomIdent),
     Marker,
+    SearchText,
     SpellingError,
+    TargetText,
     ViewTransition,
     ViewTransitionGroup(AtomIdent),
     ViewTransitionImagePair(AtomIdent),
@@ -93,7 +95,7 @@ pub enum PseudoElement {
 }
 
 /// The count of all pseudo-elements.
-pub const PSEUDO_COUNT: usize = 35;
+pub const PSEUDO_COUNT: usize = 37;
 
 impl ToCss for PseudoElement {
     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
@@ -117,7 +119,9 @@ impl ToCss for PseudoElement {
                 dest.write_char(')')
             },
             Marker => dest.write_str("::marker"),
+            SearchText => dest.write_str("::search-text"),
             SpellingError => dest.write_str("::spelling-error"),
+            TargetText => dest.write_str("::target-text"),
             ViewTransition => dest.write_str("::view-transition"),
             ViewTransitionGroup(name) => {
                 dest.write_str("::view-transition-group(")?;
@@ -172,6 +176,10 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
             self,
             Self::DetailsContent | Self::Picker | Self::UnknownWebkit(_)
         )
+    }
+
+    fn is_search_text(&self) -> bool {
+        matches!(self, Self::SearchText)
     }
 
     // ::slotted() can be followed by a tree-abiding pseudo-element.
@@ -251,6 +259,8 @@ impl PseudoElement {
             PseudoElement::ServoTableWrapper => 32,
             PseudoElement::MozProgressBar => 33,
             PseudoElement::UnknownWebkit(_) => 34,
+            PseudoElement::SearchText => 35,
+            PseudoElement::TargetText => 36,
         }
     }
 
@@ -383,7 +393,9 @@ impl PseudoElement {
             | PseudoElement::PickerIcon
             | PseudoElement::Marker
             | PseudoElement::Placeholder
+            | PseudoElement::SearchText
             | PseudoElement::SpellingError
+            | PseudoElement::TargetText
             | PseudoElement::ViewTransition
             | PseudoElement::ViewTransitionGroup(_)
             | PseudoElement::ViewTransitionImagePair(_)
@@ -466,7 +478,7 @@ impl PseudoElement {
     /// Whether this pseudo-element is the ::target-text pseudo.
     #[inline]
     pub fn is_target_text(&self) -> bool {
-        false
+        matches!(self, Self::TargetText)
     }
 
     /// Whether this is a highlight pseudo-element that is styled lazily during
@@ -474,7 +486,10 @@ impl PseudoElement {
     /// explicit repaint triggering when their styles change.
     #[inline]
     pub fn is_lazy_painted_highlight_pseudo(&self) -> bool {
-        self.is_selection() || self.is_highlight() || self.is_target_text()
+        self.is_selection()
+            || self.is_highlight()
+            || self.is_target_text()
+            || matches!(self, Self::SearchText)
     }
 
     /// Whether this pseudo-element is "element-backed", which means that it inherits from its regular
@@ -574,6 +589,8 @@ pub enum NonTSPseudoClass {
     PopoverOpen,
     ReadOnly,
     ReadWrite,
+    /// The focused find-in-page result, only valid on ::search-text.
+    SearchTextCurrent,
     Required,
     ServoNonZeroBorder,
     Seeking,
@@ -588,6 +605,10 @@ pub enum NonTSPseudoClass {
 }
 
 impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
+    fn search_text_current() -> Option<Self> {
+        Some(Self::SearchTextCurrent)
+    }
+
     #[inline]
     fn is_active_or_hover(&self) -> bool {
         matches!(*self, NonTSPseudoClass::Active | NonTSPseudoClass::Hover)
@@ -677,6 +698,7 @@ impl ToCss for NonTSPseudoClass {
             Self::PopoverOpen => ":popover-open",
             Self::ReadOnly => ":read-only",
             Self::ReadWrite => ":read-write",
+            Self::SearchTextCurrent => ":current",
             Self::Required => ":required",
             Self::ServoNonZeroBorder => ":-servo-nonzero-border",
             Self::Seeking => ":seeking",
@@ -743,6 +765,7 @@ impl NonTSPseudoClass {
             Self::CustomState(_)
             | Self::Lang(_)
             | Self::ServoNonZeroBorder
+            | Self::SearchTextCurrent
             | Self::VolumeLocked => ElementState::empty(),
         }
     }
@@ -931,7 +954,9 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "color-swatch" => ColorSwatch,
             "picker-icon" => PickerIcon,
             "placeholder" => Placeholder,
+            "search-text" => SearchText,
             "spelling-error" => SpellingError,
+            "target-text" => TargetText,
             "view-transition" => ViewTransition,
             "-servo-text-control-inner-container" => {
                 if !self.in_user_agent_stylesheet() {
@@ -1337,4 +1362,38 @@ pub fn extended_filtering(tag: &str, range: &str) -> bool {
         // step 4
         true
     })
+}
+
+#[test]
+fn text_highlights_allow_current_only_on_search_results() {
+    use crate::stylesheets::UrlExtraData;
+
+    let url = UrlExtraData::from(url::Url::parse("about:blank").unwrap());
+    let parse = |s: &str| SelectorParser::parse_author_origin_no_namespace(s, &url);
+    for (selector, expected) in [
+        ("::TARGET-text", "::target-text"),
+        (
+            "::part(label)::search-text:CURRENT",
+            "::part(label)::search-text:current",
+        ),
+        (
+            "p::search-text:not(:current)",
+            "p::search-text:not(:current)",
+        ),
+    ] {
+        assert_eq!(parse(selector).unwrap().to_css_string(), expected);
+    }
+    for selector in [
+        ":current",
+        "::target-text:current",
+        "::search-text:current(*)",
+        "::search-text:hover",
+        "::search-text:not(:focus)",
+        "::search-text:past",
+        "::search-text:future",
+        "::before::search-text",
+        "::target-text::after",
+    ] {
+        assert!(parse(selector).is_err(), "{selector}");
+    }
 }

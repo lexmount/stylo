@@ -39,6 +39,11 @@ pub trait PseudoElement: Sized + ToCss {
         false
     }
 
+    /// Whether this pseudo-element represents matches in a find-in-page search.
+    fn is_search_text(&self) -> bool {
+        false
+    }
+
     /// Whether this pseudo-element is valid after a ::slotted(..) pseudo.
     fn valid_after_slotted(&self) -> bool {
         false
@@ -77,6 +82,11 @@ pub trait PseudoElement: Sized + ToCss {
 
 /// A trait that represents a pseudo-class.
 pub trait NonTSPseudoClass: Sized + ToCss {
+    /// The :current state of ::search-text, if supported.
+    fn search_text_current() -> Option<Self> {
+        None
+    }
+
     /// Whether this pseudo-class is :active or :hover.
     fn is_active_or_hover(&self) -> bool;
 
@@ -156,6 +166,9 @@ bitflags! {
         /// Whether we've parsed a pseudo-element which is in a pseudo-element tree (i.e. it is a
         /// descendant pseudo of a pseudo-element root).
         const IN_PSEUDO_ELEMENT_TREE = 1 << 9;
+
+        /// ::search-text permits :current but no user action pseudo-classes.
+        const AFTER_SEARCH_TEXT = 1 << 10;
     }
 }
 
@@ -2206,7 +2219,7 @@ impl<Impl: SelectorImpl> Component<Impl> {
     /// we still need to traverse nested selector lists.
     fn matches_for_stateless_pseudo_element(&self) -> bool {
         match *self {
-            Component::Negation(ref selectors) => !selectors.slice().iter().all(|selector| {
+            Component::Negation(ref selectors) => !selectors.slice().iter().any(|selector| {
                 selector
                     .iter_raw_match_order()
                     .all(|c| c.matches_for_stateless_pseudo_element())
@@ -3426,7 +3439,9 @@ where
                         state.insert(SelectorParsingState::AFTER_BEFORE_OR_AFTER_PSEUDO);
                     }
                 }
-                if !p.accepts_state_pseudo_classes() {
+                if p.is_search_text() {
+                    state.insert(SelectorParsingState::AFTER_SEARCH_TEXT);
+                } else if !p.accepts_state_pseudo_classes() {
                     state.insert(SelectorParsingState::AFTER_NON_STATEFUL_PSEUDO_ELEMENT);
                 }
                 if p.is_in_pseudo_element_tree() {
@@ -3757,6 +3772,17 @@ where
     P: Parser<'i, Impl = Impl>,
     Impl: SelectorImpl,
 {
+    // Keep :current local to ::search-text, including inside :not(), :is() and :where().
+    // https://drafts.csswg.org/css-pseudo-4/#highlight-selectors
+    if state.contains(SelectorParsingState::AFTER_SEARCH_TEXT) {
+        if name.eq_ignore_ascii_case("current")
+            && let Some(current) = Impl::NonTSPseudoClass::search_text_current()
+        {
+            return Ok(Component::NonTSPseudoClass(current));
+        }
+        return Err(ParseError::custom(SelectorParseErrorKind::InvalidState));
+    }
+
     if !state.allows_non_functional_pseudo_classes() {
         return Err(ParseError::custom(SelectorParseErrorKind::InvalidState));
     }
