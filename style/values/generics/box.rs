@@ -510,6 +510,30 @@ pub enum OverflowClipMarginBox {
     BorderBox,
 }
 
+// Both omitted components have defaults. Preserve which components were
+// supplied so Typed OM can distinguish padding-box, 0px and padding-box 0px.
+#[cfg(feature = "moli")]
+#[derive(
+    Clone,
+    ComputeSquaredDistance,
+    Copy,
+    Debug,
+    Eq,
+    MallocSizeOf,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToAnimatedValue,
+    ToComputedValue,
+    ToResolvedValue,
+    ToShmem,
+)]
+#[repr(u8)]
+pub(crate) enum ClipMarginComponents {
+    Box,
+    Length,
+    Both,
+}
+
 /// https://drafts.csswg.org/css-overflow-4/#overflow-clip-margin
 #[derive(
     Animate,
@@ -534,10 +558,14 @@ pub struct GenericOverflowClipMargin<L> {
     /// The box that we're clipping to.
     #[animation(constant)]
     pub visual_box: OverflowClipMarginBox,
+    #[cfg(feature = "moli")]
+    #[animation(constant)]
+    pub(crate) components: ClipMarginComponents,
 }
 
 pub use self::GenericOverflowClipMargin as OverflowClipMargin;
 
+#[cfg(not(feature = "moli"))]
 impl<L: Zero + crate::typed_om::ToTyped> crate::typed_om::ToTyped for GenericOverflowClipMargin<L> {
     fn to_typed(
         &self,
@@ -554,11 +582,40 @@ impl<L: Zero + crate::typed_om::ToTyped> crate::typed_om::ToTyped for GenericOve
 }
 
 impl<L: Zero> GenericOverflowClipMargin<L> {
-    /// Returns the `none` value.
+    /// Returns the initial `0px` value.
     pub fn zero() -> Self {
         Self {
             offset: Zero::zero(),
             visual_box: OverflowClipMarginBox::PaddingBox,
+            #[cfg(feature = "moli")]
+            components: ClipMarginComponents::Length,
+        }
+    }
+}
+
+#[cfg(feature = "moli")]
+impl<L: ToTyped> ToTyped for OverflowClipMargin<L> {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        match self.components {
+            ClipMarginComponents::Box => self.visual_box.to_typed(dest),
+            ClipMarginComponents::Length => self.offset.to_typed(dest),
+            ClipMarginComponents::Both => Err(()),
+        }
+    }
+}
+
+#[cfg(feature = "moli")]
+impl<L: ToCss> OverflowClipMargin<L> {
+    /// Preserve explicit defaults when copying a property-bound Typed OM value.
+    pub fn specified_components_to_css_string(&self) -> String {
+        match self.components {
+            ClipMarginComponents::Box => self.visual_box.to_css_string(),
+            ClipMarginComponents::Length => self.offset.to_css_string(),
+            ClipMarginComponents::Both => format!(
+                "{} {}",
+                self.visual_box.to_css_string(),
+                self.offset.to_css_string()
+            ),
         }
     }
 }

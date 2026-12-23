@@ -12,11 +12,17 @@ pub use crate::typed_om::{KeywordValue, ToTyped, TypedValue};
 use crate::values::CustomIdent;
 pub use crate::values::computed::Overflow;
 use crate::values::computed::{Context, ToComputedValue};
+#[cfg(feature = "moli")]
+use crate::values::generics::box_::ClipMarginComponents;
 use crate::values::generics::box_::{
     BaselineShiftKeyword, BlockEllipsis, GenericBaselineShift, GenericContainIntrinsicSize,
     GenericLineClamp, GenericOverflowClipMargin, GenericPerspective, GenericScrollbarInset,
     MaxLines, OverflowClipMarginBox,
 };
+#[cfg(feature = "moli")]
+use crate::values::specified::length::Length as ClipMarginLength;
+#[cfg(not(feature = "moli"))]
+use crate::values::specified::length::NonNegativeLength as ClipMarginLength;
 use crate::values::specified::length::{LengthPercentage, NonNegativeLength};
 use crate::values::specified::{AllowQuirks, NonNegativeNumberOrPercentage, PositiveInteger};
 use cssparser::Parser;
@@ -82,10 +88,10 @@ bitflags! {
 }
 
 /// The specified value of `overflow-clip-margin`.
-pub type OverflowClipMargin = GenericOverflowClipMargin<NonNegativeLength>;
+pub type OverflowClipMargin = GenericOverflowClipMargin<ClipMarginLength>;
 
 impl Parse for OverflowClipMargin {
-    // <visual-box> || <length [0,∞]>
+    // <visual-box> || <length>
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         use crate::Zero;
         let mut offset = None;
@@ -93,7 +99,7 @@ impl Parse for OverflowClipMargin {
         loop {
             if offset.is_none() {
                 offset = input
-                    .try_parse(|i| NonNegativeLength::parse(context, i))
+                    .try_parse(|i| ClipMarginLength::parse(context, i))
                     .ok();
             }
             if visual_box.is_none() {
@@ -108,10 +114,57 @@ impl Parse for OverflowClipMargin {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
         Ok(Self {
-            offset: offset.unwrap_or_else(NonNegativeLength::zero),
+            #[cfg(feature = "moli")]
+            components: match (&visual_box, &offset) {
+                (Some(_), Some(_)) => ClipMarginComponents::Both,
+                (Some(_), None) => ClipMarginComponents::Box,
+                _ => ClipMarginComponents::Length,
+            },
+            offset: offset.unwrap_or_else(ClipMarginLength::zero),
             visual_box: visual_box.unwrap_or(OverflowClipMarginBox::PaddingBox),
         })
     }
+}
+
+#[cfg(all(test, feature = "moli"))]
+#[test]
+fn overflow_clip_margin_preserves_typed_components() {
+    use crate::typed_om::NumericValue;
+
+    crate::moli_declaration_block::with_detached_style_context(|context| {
+        let parse = |css: &str| {
+            Parser::new(css)
+                .parse_entirely(|input| OverflowClipMargin::parse(context, input))
+                .ok()
+        };
+        let keyword = parse("padding-box").unwrap();
+        assert_eq!(keyword.to_css_string(), "0px");
+        assert!(matches!(
+            keyword.to_typed_value_list().unwrap().values.as_slice(),
+            [TypedValue::Keyword(k)] if k.0 == "padding-box"
+        ));
+        for css in ["0px", "-2em"] {
+            let length = parse(css).unwrap();
+            assert_eq!(length.to_css_string(), css);
+            assert!(matches!(
+                length.to_typed_value_list().unwrap().values.as_slice(),
+                [TypedValue::Numeric(NumericValue::Unit(_))]
+            ));
+        }
+        for (css, serialized, components) in [
+            ("padding-box 0px", "0px", "padding-box 0px"),
+            ("0px border-box", "border-box", "border-box 0px"),
+            ("-2em content-box", "content-box -2em", "content-box -2em"),
+        ] {
+            let pair = parse(css).unwrap();
+            assert_eq!(pair.to_css_string(), serialized);
+            assert_eq!(pair.specified_components_to_css_string(), components);
+            assert!(pair.to_typed_value_list().is_none());
+        }
+        for invalid in ["", "1%", "margin-box", "2px 3px", "border-box content-box"] {
+            assert!(parse(invalid).is_none());
+        }
+    });
 }
 
 /// The specified value of `-moz-scrollbar-inset-block` / `-inline`.
