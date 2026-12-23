@@ -6,6 +6,10 @@
 
 use crate::derives::*;
 use crate::values::animated::ToAnimatedValue;
+#[cfg(feature = "moli")]
+use crate::values::computed::length::Length as ClipMarginLength;
+#[cfg(not(feature = "moli"))]
+use crate::values::computed::length::NonNegativeLength as ClipMarginLength;
 use crate::values::computed::length::{LengthPercentage, NonNegativeLength};
 use crate::values::computed::{Context, Integer, Number, ToComputedValue};
 use crate::values::generics::GreaterThanOrEqualToOne;
@@ -81,7 +85,7 @@ impl Overflow {
 pub type BaselineShift = GenericBaselineShift<LengthPercentage>;
 
 /// A computed value for the `overflow-clip-margin` property.
-pub type OverflowClipMargin = GenericOverflowClipMargin<NonNegativeLength>;
+pub type OverflowClipMargin = GenericOverflowClipMargin<ClipMarginLength>;
 
 /// A computed value for the `-moz-scrollbar-inset-block` / `-inline` properties.
 pub type ScrollbarInset = GenericScrollbarInset<NonNegativeLength>;
