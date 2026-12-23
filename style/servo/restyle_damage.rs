@@ -206,6 +206,25 @@ mod tests {
     }
 
     #[test]
+    fn transform_boundary_keeps_simultaneous_layout_damage() {
+        let old = initial_style();
+        let mut new = old.clone();
+        let new = Arc::make_mut(&mut new);
+        new.mutate_box().set_scale(GenericScale::Scale(2., 2., 1.));
+        let expected = if cfg!(feature = "moli") {
+            ServoRestyleDamage::RECALCULATE_OVERFLOW
+        } else {
+            ServoRestyleDamage::RELAYOUT
+        };
+        assert_eq!(compute_damage(&old, new), expected);
+        assert_eq!(compute_damage(new, &old), expected);
+
+        new.mutate_border()
+            .set_border_top_style(crate::computed_values::border_top_style::T::Solid);
+        assert_eq!(compute_damage(&old, new), ServoRestyleDamage::RELAYOUT);
+    }
+
+    #[test]
     fn inherited_change_recascades_children() {
         let old = initial_style();
         let mut new = old.clone();
@@ -278,7 +297,10 @@ fn augmented_restyle_damage_rebuild_box(old: &ComputedValues, new: &ComputedValu
     let new_box = new.get_box();
     restyle_damage_rebuild_box(old, new)
         || old_box.original_display != new_box.original_display
-        || old_box.has_transform_or_perspective() != new_box.has_transform_or_perspective()
+        // Moli already requests an overflow projection for transforms. The
+        // retained box tree checks whether any containing block actually moves.
+        || (!cfg!(feature = "moli")
+            && old_box.has_transform_or_perspective() != new_box.has_transform_or_perspective())
         || old.get_effects().filter.0.is_empty() != new.get_effects().filter.0.is_empty()
 }
 

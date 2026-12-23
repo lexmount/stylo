@@ -2397,6 +2397,7 @@ spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-image"
 vector = {}
 extra_prefixes = ["webkit"]
 animation_type = "discrete"
+moli_restyle_damage = "rebuild_stacking_context"
 affects = "paint"
 
 [mask-position-x]
@@ -2438,6 +2439,7 @@ servo_pref = "layout.unimplemented"
 extra_prefixes = ["webkit"]
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-size"
 vector = { animation_type = "repeatable_list" }
+moli_restyle_damage = "rebuild_stacking_context"
 affects = "paint"
 
 [r]
