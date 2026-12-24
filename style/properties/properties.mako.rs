@@ -319,7 +319,11 @@ impl PropertyDeclaration {
     pub(crate) fn typed_list_len(&self) -> Option<usize> {
         match self {
             % for p in data.longhands:
-            % if p.typed_om_list:
+            % if p.camel_case in ("CounterIncrement", "CounterReset", "CounterSet"):
+            Self::${p.camel_case}(value) if !value.is_empty() => Some(value.len()),
+            % elif p.camel_case == "TransitionProperty":
+            Self::TransitionProperty(value) if !value.0.is_empty() && !value.0.iter().any(|item| item.is_none()) => Some(value.0.len()),
+            % elif p.vector:
             Self::${p.camel_case}(value) if !value.0.is_empty() => Some(value.0.len()),
             % endif
             % endfor
@@ -335,7 +339,16 @@ impl PropertyDeclaration {
         }
         match parts.first()? {
             % for p in data.longhands:
-            % if p.typed_om_list:
+            % if p.camel_case in ("CounterIncrement", "CounterReset", "CounterSet"):
+            Self::${p.camel_case}(_) => {
+                let mut items = Vec::with_capacity(parts.len());
+                for part in parts {
+                    let Self::${p.camel_case}(value) = part else { return None };
+                    items.extend_from_slice(&value);
+                }
+                Some(Self::${p.camel_case}(longhands::${p.ident}::SpecifiedValue::new(items).maybe_boxed()))
+            },
+            % elif p.vector:
             Self::${p.camel_case}(_) => {
                 let mut items = Vec::with_capacity(parts.len());
                 for part in parts {
@@ -890,6 +903,13 @@ impl LonghandId {
     }
     % endif
 
+    /// List writes can be supported even when the read API exposes one
+    /// compound value, as for shadows, transition properties and counters.
+    #[cfg(feature = "moli")]
+    pub fn accepts_typed_list(self) -> bool {
+        static LISTS: LonghandIdSet = ${longhand_id_set(lambda p: p.vector or p.camel_case in ("CounterIncrement", "CounterReset", "CounterSet"))};
+        LISTS.contains(self)
+    }
 
     /// Returns an iterator over all the shorthands that include this longhand.
     pub fn shorthands(self) -> NonCustomPropertyIterator<ShorthandId> {
