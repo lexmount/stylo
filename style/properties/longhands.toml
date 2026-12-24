@@ -367,6 +367,7 @@ gecko_ffi_name = "mBackdropFilters"
 gecko_pref = "layout.css.backdrop-filter.enabled"
 servo_pref = "layout.unimplemented"
 spec = "https://drafts.fxtf.org/filter-effects-2/#propdef-backdrop-filter"
+moli_restyle_damage = "repaint"
 affects = "overflow"
 
 [background-color]
@@ -3881,6 +3882,7 @@ keyword = { values = ["auto", "grayscale", "subpixel-antialiased"], gecko_aliase
 [visibility]
 struct = "inherited_box"
 spec = "https://drafts.csswg.org/css-box/#propdef-visibility"
+moli_restyle_damage = "repaint"
 affects = "paint"
 gecko_ffi_name = "mVisible"
 keyword = { values = ["visible", "hidden", "collapse"] }
