@@ -70,7 +70,7 @@ impl ParsedCssomProperty {
         if !append && rest.is_empty() {
             return Self::typed_item(&property, first, context, &remaining);
         }
-        let id = property.longhand_id().filter(|id| id.is_typed_om_list())?;
+        let id = property.longhand_id().filter(|id| id.accepts_typed_list())?;
         let mut parts = Vec::with_capacity(values.len());
         let mut units = Vec::new();
         let mut offset = 0;
