@@ -846,6 +846,20 @@ impl LonghandId {
     }
     % endif
 
+    /// The serialization separator for this longhand's list items, if it
+    /// uses a vector grammar. This is independent of the current value.
+    pub fn list_separator(self) -> Option<&'static str> {
+        use style_traits::Separator;
+
+        match self {
+            % for prop in data.longhands:
+            % if prop.vector:
+            LonghandId::${prop.camel_case} => Some(style_traits::${prop.vector.separator}::separator()),
+            % endif
+            % endfor
+            _ => None,
+        }
+    }
 
     /// Returns an iterator over all the shorthands that include this longhand.
     pub fn shorthands(self) -> NonCustomPropertyIterator<ShorthandId> {
