@@ -10,6 +10,7 @@ use bitflags::Flags;
 use crate::computed_values::isolation::T as Isolation;
 use crate::computed_values::mix_blend_mode::T as MixBlendMode;
 use crate::computed_values::transform_style::T as TransformStyle;
+use crate::computed_values::visibility::T as Visibility;
 use crate::dom::TElement;
 use crate::matching::{StyleChange, StyleDifference};
 use crate::properties::{
@@ -118,7 +119,6 @@ fn compute_style_change(old: &ComputedValues, new: &ComputedValues) -> StyleChan
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::computed_values::visibility::T as Visibility;
     use crate::invalidation::element::restyle_hints::RestyleHint;
     use crate::properties::longhands::transition_duration;
     use crate::values::computed::{TextDecorationLine, Time};
@@ -225,6 +225,50 @@ mod tests {
     }
 
     #[test]
+    fn filter_boundaries_preserve_containing_block_and_layout_checks() {
+        use crate::values::computed::Filter;
+        use crate::values::generics::NonNegative;
+
+        // Opacity already establishes stacking. Adding a filter can still
+        // change the containing block for positioned children.
+        let mut old = initial_style();
+        Arc::make_mut(&mut old).mutate_effects().set_opacity(0.5);
+        for backdrop in [false, true] {
+            let set_filter = |style: &mut Arc<ComputedValues>, value| {
+                let effects = Arc::make_mut(style).mutate_effects();
+                let filters = vec![Filter::Brightness(NonNegative(value))];
+                if backdrop {
+                    effects.backdrop_filter.0 = filters.into();
+                } else {
+                    effects.filter.0 = filters.into();
+                }
+            };
+            let mut new = old.clone();
+            set_filter(&mut new, 0.6);
+            let expected = if cfg!(feature = "moli") {
+                ServoRestyleDamage::REBUILD_STACKING_CONTEXT
+            } else {
+                ServoRestyleDamage::RELAYOUT
+            };
+            assert_eq!(compute_damage(&old, &new), expected);
+            assert_eq!(compute_damage(&new, &old), expected);
+
+            let previous = new.clone();
+            set_filter(&mut new, 0.8);
+            let expected = if backdrop && !cfg!(feature = "moli") {
+                ServoRestyleDamage::RELAYOUT
+            } else {
+                ServoRestyleDamage::REPAINT
+            };
+            assert_eq!(compute_damage(&previous, &new), expected);
+            Arc::make_mut(&mut new)
+                .mutate_border()
+                .set_border_top_style(crate::computed_values::border_top_style::T::Solid);
+            assert_eq!(compute_damage(&old, &new), ServoRestyleDamage::RELAYOUT);
+        }
+    }
+
+    #[test]
     fn inherited_change_recascades_children() {
         let old = initial_style();
         let mut new = old.clone();
@@ -236,6 +280,25 @@ mod tests {
             damage: compute_damage(&old, &new),
             change: compute_style_change(&old, &new),
         };
+        let expected = if cfg!(feature = "moli") {
+            ServoRestyleDamage::REPAINT
+        } else {
+            ServoRestyleDamage::RELAYOUT
+        };
+        assert_eq!(difference.damage, expected);
+        assert_eq!(compute_damage(&new, &old), expected);
+        let mut collapsed = new.clone();
+        Arc::make_mut(&mut collapsed)
+            .mutate_inherited_box()
+            .set_visibility(Visibility::Collapse);
+        assert_eq!(
+            compute_damage(&new, &collapsed),
+            ServoRestyleDamage::RELAYOUT
+        );
+        assert_eq!(
+            compute_damage(&collapsed, &old),
+            ServoRestyleDamage::RELAYOUT
+        );
         assert!(matches!(
             difference.change,
             StyleChange::Changed {
@@ -297,19 +360,30 @@ fn augmented_restyle_damage_rebuild_box(old: &ComputedValues, new: &ComputedValu
     let new_box = new.get_box();
     restyle_damage_rebuild_box(old, new)
         || old_box.original_display != new_box.original_display
-        // Moli already requests an overflow projection for transforms. The
-        // retained box tree checks whether any containing block actually moves.
-        || (!cfg!(feature = "moli")
-            && old_box.has_transform_or_perspective() != new_box.has_transform_or_perspective())
-        || old.get_effects().filter.0.is_empty() != new.get_effects().filter.0.is_empty()
+        || if cfg!(feature = "moli") {
+            // Ordinary visibility changes preserve geometry. Collapsing a
+            // table track or flex item can change the sizes of other boxes.
+            (old.clone_visibility() == Visibility::Collapse)
+                != (new.clone_visibility() == Visibility::Collapse)
+        } else {
+            old_box.has_transform_or_perspective() != new_box.has_transform_or_perspective()
+                || old.get_effects().filter.0.is_empty() != new.get_effects().filter.0.is_empty()
+        }
 }
 
 fn augmented_restyle_damage_rebuild_stacking_context(
     old: &ComputedValues,
     new: &ComputedValues,
 ) -> bool {
+    // Moli checks actual positioned descendants in the retained box tree.
+    // That check is needed even when another effect already forces stacking.
+    let has_filter = |style: &ComputedValues| {
+        let effects = style.get_effects();
+        !effects.filter.0.is_empty() || !effects.backdrop_filter.0.is_empty()
+    };
     restyle_damage_rebuild_stacking_context(old, new)
         || old.guarantees_stacking_context() != new.guarantees_stacking_context()
+        || (cfg!(feature = "moli") && has_filter(old) != has_filter(new))
 }
 
 fn compute_damage(old: &ComputedValues, new: &ComputedValues) -> ServoRestyleDamage {
