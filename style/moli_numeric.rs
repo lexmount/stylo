@@ -623,7 +623,10 @@ fn eval_calc_leaf(
         },
         CalcLeaf::Angle(angle) => Some(MathOperand::dimension(f64::from(angle.degrees()))),
         CalcLeaf::Time(time) => Some(MathOperand::dimension(f64::from(time.seconds()))),
-        CalcLeaf::Resolution(_) | CalcLeaf::ColorComponent(_) => None,
+        CalcLeaf::Resolution(_)
+        | CalcLeaf::ColorComponent(_)
+        | CalcLeaf::Frequency(_)
+        | CalcLeaf::Flex(_) => None,
     }
 }
 

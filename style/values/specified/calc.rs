@@ -18,10 +18,12 @@ use crate::values::generics::calc::{
     GenericCalcPercentageLeaf, MinMaxOp, ModRemOp, ProgressClampingMode, RoundingStrategy,
     SimplificationResult, SortKey,
 };
+use crate::values::generics::grid::{Flex, FlexUnit};
 use crate::values::generics::length::GenericAnchorSizeFunction;
 use crate::values::generics::position::{
     AnchorSideKeyword, GenericAnchorFunction, GenericAnchorSide, TreeScoped,
 };
+use crate::values::specified::frequency::{FrequencyUnit, Hertz};
 use crate::values::specified::length::NoCalcLength;
 use crate::values::specified::{
     NoCalcAngle, NoCalcNumber, NoCalcPercentage, NoCalcResolution, NoCalcTime, TreeCountingFunction,
@@ -119,6 +121,10 @@ pub enum Leaf {
     Time(NoCalcTime),
     /// `<resolution>`
     Resolution(NoCalcResolution),
+    /// A canonical frequency in CSSNumericValue.parse().
+    Frequency(Hertz),
+    /// A flex value in CSSNumericValue.parse().
+    Flex(Flex),
     /// A component of a color.
     ColorComponent(ChannelKeyword),
     /// `<percentage>`
@@ -194,6 +200,8 @@ impl ToTyped for Leaf {
             Self::Angle(ref a) => a.to_typed(dest),
             Self::Time(t) => t.to_typed(dest),
             Self::Resolution(r) => r.to_typed(dest),
+            Self::Frequency(value) => value.to_typed(dest),
+            Self::Flex(value) => value.to_typed(dest),
             _ => Err(()),
         }
     }
@@ -248,6 +256,8 @@ impl Leaf {
             Self::Angle(..)
             | Self::Time(..)
             | Self::Resolution(..)
+            | Self::Frequency(..)
+            | Self::Flex(..)
             | Self::Percentage(..)
             | Self::Number(..) => self.clone(),
         }
@@ -414,6 +424,9 @@ pub struct CalcParseFlags {
     /// Whether percentages are allowed in this context, and what numeric type they are relative
     /// to. Used both to control parsing as well as to type check calculation trees.
     pub percentage_context: PercentageContext,
+    /// Accept dimensions used by the standalone CSSNumericValue parser
+    /// without changing which tokens are valid in property calculations.
+    pub typed_om_dimensions: bool,
     /// Which relative color components, if any, are allowed.
     pub color_components: ChannelKeyword,
     /// Additional functions allowed to be parsed in this context.
@@ -438,6 +451,7 @@ impl Default for CalcParseFlags {
     fn default() -> Self {
         Self {
             percentage_context: PercentageContext::not_allowed(),
+            typed_om_dimensions: false,
             color_components: ChannelKeyword::empty(),
             additional_functions: AdditionalFunctions::empty(),
             in_place_operations: CalcNodeParseInPlaceOperations::Yes,
@@ -453,6 +467,8 @@ impl generic::CalcNodeLeaf for Leaf {
             Leaf::Angle(_) => NumericType::angle(),
             Leaf::Time(_) => NumericType::time(),
             Leaf::Resolution(_) => NumericType::resolution(),
+            Leaf::Frequency(_) => NumericType::frequency(),
+            Leaf::Flex(_) => NumericType::flex(),
             Leaf::Percentage(p) => p.numeric_type(),
             Leaf::ColorComponent(_) | Leaf::Number(_) | Leaf::TreeCountingFunction(_) => {
                 NumericType::number()
@@ -466,6 +482,7 @@ impl generic::CalcNodeLeaf for Leaf {
             Self::Percentage(ref p) => p.get(),
             Self::Number(ref n) => n.value(),
             Self::Resolution(ref r) => r.dppx(),
+            Self::Frequency(Hertz(value)) | Self::Flex(Flex(value)) => value,
             Self::Angle(ref a) => a.degrees(),
             Self::Time(ref t) => t.seconds(),
             Self::ColorComponent(_) | Self::TreeCountingFunction(_) | Self::Random(_) => {
@@ -486,6 +503,7 @@ impl generic::CalcNodeLeaf for Leaf {
             },
             Self::Number(ref n) => n.value(),
             Self::Resolution(ref r) => r.dppx(),
+            Self::Frequency(Hertz(value)) | Self::Flex(Flex(value)) => value,
             Self::Angle(ref a) => a.degrees(),
             Self::Time(ref t) => t.seconds(),
             Self::ColorComponent(_) | Self::TreeCountingFunction(_) | Self::Random(_) => {
@@ -506,6 +524,7 @@ impl generic::CalcNodeLeaf for Leaf {
             (Angle(a), Angle(b)) => a.angle_unit() == b.angle_unit(),
             (Time(a), Time(b)) => a.time_unit() == b.time_unit(),
             (Resolution(a), Resolution(b)) => a.resolution_unit() == b.resolution_unit(),
+            (Frequency(_), Frequency(_)) | (Flex(_), Flex(_)) => true,
             (ColorComponent(_), ColorComponent(_))
             | (Percentage(_), Percentage(_))
             | (Number(_), Number(_))
@@ -518,6 +537,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Angle(..)
                     | Time(..)
                     | Resolution(..)
+                    | Frequency(..)
+                    | Flex(..)
                     | Length(..)
                     | ColorComponent(..)
                     | Random(..)
@@ -593,6 +614,8 @@ impl generic::CalcNodeLeaf for Leaf {
             (Angle(one), Angle(other)) => one.degrees().partial_cmp(&other.degrees()),
             (Time(one), Time(other)) => one.seconds().partial_cmp(&other.seconds()),
             (Resolution(one), Resolution(other)) => one.dppx().partial_cmp(&other.dppx()),
+            (Frequency(one), Frequency(other)) => one.0.partial_cmp(&other.0),
+            (Flex(one), Flex(other)) => one.0.partial_cmp(&other.0),
             (Number(one), Number(other)) => one.partial_cmp(other),
             (ColorComponent(one), ColorComponent(other)) => one.partial_cmp(other),
             (Random(_), Random(_)) => None,
@@ -605,6 +628,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Time(..)
                     | Number(..)
                     | Resolution(..)
+                    | Frequency(..)
+                    | Flex(..)
                     | ColorComponent(..)
                     | Random(..)
                     | TreeCountingFunction(..) => {},
@@ -622,6 +647,8 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Angle(_)
             | Leaf::Time(_)
             | Leaf::Resolution(_)
+            | Leaf::Frequency(_)
+            | Leaf::Flex(_)
             | Leaf::Percentage(_)
             | Leaf::ColorComponent(_)
             | Leaf::Random(_)
@@ -636,6 +663,7 @@ impl generic::CalcNodeLeaf for Leaf {
             Self::Percentage(..) => SortKey::Percentage,
             Self::Time(..) => SortKey::S,
             Self::Resolution(..) => SortKey::Dppx,
+            Self::Frequency(..) | Self::Flex(..) => SortKey::Other,
             Self::Angle(..) => SortKey::Deg,
             Self::Length(ref l) => l.sort_key(),
             Self::ColorComponent(..) => SortKey::ColorComponent,
@@ -692,6 +720,8 @@ impl generic::CalcNodeLeaf for Leaf {
             (&mut Time(ref mut one), Time(other)) => {
                 *one = NoCalcTime::from_seconds(one.seconds() + other.seconds());
             },
+            (&mut Frequency(ref mut one), Frequency(other)) => one.0 += other.0,
+            (&mut Flex(ref mut one), Flex(other)) => one.0 += other.0,
             (&mut Resolution(ref mut one), Resolution(other)) => {
                 *one = NoCalcResolution::from_dppx(one.dppx() + other.dppx());
             },
@@ -714,6 +744,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Angle(..)
                     | Time(..)
                     | Resolution(..)
+                    | Frequency(..)
+                    | Flex(..)
                     | Length(..)
                     | ColorComponent(..)
                     | Random(..)
@@ -779,6 +811,10 @@ impl generic::CalcNodeLeaf for Leaf {
                 one.degrees(),
                 other.degrees(),
             )))),
+            (Frequency(a), Frequency(b)) => Ok(Leaf::Frequency(Hertz(op(a.0, b.0)))),
+            (Flex(a), Flex(b)) => Ok(Leaf::Flex(crate::values::generics::grid::Flex(op(
+                a.0, b.0,
+            )))),
             (Resolution(one), Resolution(other)) => Ok(Leaf::Resolution(
                 NoCalcResolution::from_dppx(op(one.dppx(), other.dppx())),
             )),
@@ -799,6 +835,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Time(..)
                     | Length(..)
                     | Resolution(..)
+                    | Frequency(..)
+                    | Flex(..)
                     | ColorComponent(..)
                     | Random(..)
                     | TreeCountingFunction(..) => {},
@@ -816,6 +854,7 @@ impl generic::CalcNodeLeaf for Leaf {
             Leaf::Angle(one) => *one = NoCalcAngle::from_degrees(op(one.degrees())),
             Leaf::Time(one) => *one = NoCalcTime::from_seconds(op(one.seconds())),
             Leaf::Resolution(one) => *one = NoCalcResolution::from_dppx(op(one.dppx())),
+            Leaf::Frequency(Hertz(value)) | Leaf::Flex(Flex(value)) => *value = op(*value),
             Leaf::Percentage(one) => *one = CalcPercentageLeaf::new(op(one.get()), one.hint),
             Leaf::Number(one) => *one = NoCalcNumber::new(op(one.value())),
             Leaf::ColorComponent(..) | Leaf::Random(_) | Leaf::TreeCountingFunction(..) => {
@@ -831,6 +870,8 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Angle(_)
             | Leaf::Time(_)
             | Leaf::Resolution(_)
+            | Leaf::Frequency(_)
+            | Leaf::Flex(_)
             | Leaf::ColorComponent(_)
             | Leaf::Percentage(_)
             | Leaf::Number(_) => true,
@@ -997,6 +1038,16 @@ impl CalcNode {
                 if let Ok(t) = NoCalcTime::parse_dimension(value, unit) {
                     return Ok(CalcNode::Leaf(Leaf::Time(t)));
                 }
+                if flags.typed_om_dimensions {
+                    if let Ok(unit) = FrequencyUnit::from_str(unit) {
+                        return Ok(CalcNode::Leaf(Leaf::Frequency(Hertz::from_dimension(
+                            value, unit,
+                        ))));
+                    }
+                    if FlexUnit::matches(unit) {
+                        return Ok(CalcNode::Leaf(Leaf::Flex(Flex(value))));
+                    }
+                }
                 if let Ok(t) = NoCalcResolution::parse_dimension(value, unit) {
                     return Ok(CalcNode::Leaf(Leaf::Resolution(t)));
                 }
@@ -1073,28 +1124,29 @@ impl CalcNode {
         flags: CalcParseFlags,
     ) -> Result<Self, ParseError> {
         input.parse_nested_block(|input| {
-            fn consistent_type(a: &CalcNode, b: &CalcNode) -> Result<CalcType, ()> {
-                let a_ty = a.numeric_type()?;
-                let b_ty = b.numeric_type()?;
-                NumericType::add_two_types(&a_ty, &b_ty).and_then(|ty| ty.as_calc_type())
-            }
-
-            fn consistent_type_multi(arguments: &[CalcNode]) -> Result<CalcType, ()> {
-                let mut ty = arguments.first().unwrap().numeric_type()?;
-                for arg in arguments.iter().skip(1) {
-                    let arg_ty = arg.numeric_type()?;
-                    ty = NumericType::add_two_types(&ty, &arg_ty)?;
+            fn consistent_type<'a>(
+                mut arguments: impl Iterator<Item = &'a CalcNode>,
+                flags: CalcParseFlags,
+            ) -> Result<(), ()> {
+                let mut ty = arguments.next().ok_or(())?.numeric_type()?;
+                for arg in arguments {
+                    ty = NumericType::add_two_types(&ty, &arg.numeric_type()?)?;
                 }
-                ty.as_calc_type()
+                // Standalone numeric values can also have dimensions such as
+                // flex, frequency, or products without a property CalcType.
+                if !flags.typed_om_dimensions {
+                    ty.as_calc_type()?;
+                }
+                Ok(())
             }
 
             macro_rules! require_consistent_type {
                 ($a:expr, $b:expr) => {{
-                    let _ = consistent_type(&$a, &$b)
+                    consistent_type([&$a, &$b].into_iter(), flags)
                         .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;
                 }};
                 ($nodes:expr) => {{
-                    let _ = consistent_type_multi(&$nodes)
+                    consistent_type($nodes.iter(), flags)
                         .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;
                 }};
             }
@@ -1679,6 +1731,8 @@ impl CalcNode {
             Leaf::Angle(..)
             | Leaf::Time(..)
             | Leaf::Resolution(..)
+            | Leaf::Frequency(..)
+            | Leaf::Flex(..)
             | Leaf::ColorComponent(..)
             | Leaf::Random(_)
             | Leaf::TreeCountingFunction(..) => {

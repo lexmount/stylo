@@ -87,7 +87,10 @@ impl Parse for NumericDeclaration {
                     context,
                     input,
                     function,
-                    CalcParseFlags::new(PercentageContext::allowed()),
+                    CalcParseFlags {
+                        typed_om_dimensions: true,
+                        ..CalcParseFlags::new(PercentageContext::allowed())
+                    },
                 )?;
 
                 // CSSNumericValue.parse accepts any consistent numeric type,
@@ -109,6 +112,32 @@ mod tests {
     use crate::typed_om::ToTyped;
 
     #[test]
+    fn typed_dimensions_stay_in_the_numeric_parser() {
+        use crate::moli_declaration_block::{ParsedCssomProperty, with_detached_style_context};
+        use crate::typed_om::MathValue;
+        with_detached_style_context(|context| {
+            for (css, unit, value) in [
+                ("calc(1kHz + 2Hz)", "hz", 1002.),
+                ("calc(2fr * 3)", "fr", 6.),
+            ] {
+                let parsed = Parser::new(css)
+                    .parse_entirely(|p| NumericDeclaration::parse(context, p))
+                    .unwrap();
+                let Some(NumericValue::Math(MathValue::Sum(sum))) = parsed.to_numeric_value()
+                else {
+                    panic!("expected a root calculation");
+                };
+                assert!(
+                    matches!(sum.values.as_slice(), [NumericValue::Unit(v)] if v.value == value && v.unit == unit)
+                );
+            }
+            for css in ["calc(2fr / 2fr)", "calc(1kHz / 2Hz)"] {
+                assert!(ParsedCssomProperty::parse("opacity", css, false, context).is_none());
+            }
+        });
+    }
+
+    #[test]
     fn numeric_calculations_do_not_require_a_length_context() {
         crate::moli_declaration_block::with_detached_style_context(|context| {
             let parse = |css| {
@@ -122,6 +151,12 @@ mod tests {
                 "2fr",
                 "1dpi",
                 "calc(96dpi + 1dppx)",
+                "calc(1kHz + 2Hz)",
+                "calc(2fr * 3)",
+                "min(2fr, 1fr)",
+                "max(1kHz, 2Hz)",
+                "clamp(1Hz, 2Hz, 3Hz)",
+                "min(2px * 3px, 4px * 2px)",
                 "calc(1 + 2)",
                 "calc(1s + 2ms)",
                 "calc(1deg + 2rad)",
@@ -130,6 +165,10 @@ mod tests {
                 assert!(parse(css).is_some(), "{css}");
             }
             for css in [
+                "calc(1fr + 2Hz)",
+                "min(2fr, 1Hz)",
+                "clamp(1Hz, 2s, 3Hz)",
+                "max(1px, 1px * 1px)",
                 "1number",
                 "1percent",
                 "1unknown",
