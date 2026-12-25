@@ -134,7 +134,6 @@ pub use self::GenericViewFunction as ViewFunction;
     ToTyped,
 )]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
 pub enum GenericAnimationTimeline<LengthPercent> {
     /// Use default timeline. The animation’s timeline is a DocumentTimeline.
     Auto,
@@ -145,9 +144,11 @@ pub enum GenericAnimationTimeline<LengthPercent> {
     Timeline(TimelineName),
     /// The scroll() notation.
     /// https://drafts.csswg.org/scroll-animations-1/#scroll-notation
+    #[typed(skip)]
     Scroll(ScrollFunction),
     /// The view() notation.
     /// https://drafts.csswg.org/scroll-animations-1/#view-notation
+    #[typed(skip)]
     View(#[css(field_bound)] GenericViewFunction<LengthPercent>),
 }
 
@@ -301,7 +302,8 @@ impl<LengthPercent> AnimationRangeValue<LengthPercent> {
     ToTyped,
 )]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
+// An offset is part of a range boundary, even when the range name is omitted.
+#[typed(skip_derive_fields)]
 pub struct GenericAnimationRangeStart<LengthPercent>(pub GenericAnimationRangeValue<LengthPercent>);
 
 pub use self::GenericAnimationRangeStart as AnimationRangeStart;
@@ -354,7 +356,8 @@ impl<LengthPercent: ToCss + EqualsPercentage> ToCss for AnimationRangeStart<Leng
     ToTyped,
 )]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
+// The end offset and its named range form a single boundary.
+#[typed(skip_derive_fields)]
 pub struct GenericAnimationRangeEnd<LengthPercent>(pub GenericAnimationRangeValue<LengthPercent>);
 
 pub use self::GenericAnimationRangeEnd as AnimationRangeEnd;

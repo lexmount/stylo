@@ -369,7 +369,8 @@ impl ToResolvedValue for FontSize {
 )]
 /// Specifies a prioritized list of font family names or generic family names.
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// Family names and system fonts are one property-bound font list.
+#[typed(skip_derive_fields)]
 pub struct FontFamily {
     /// The actual list of family names.
     pub families: FontFamilyList,

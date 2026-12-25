@@ -114,6 +114,7 @@ pub enum PageOrientation {
     ToCss,
     ToResolvedValue,
     ToShmem,
+    ToTyped,
 )]
 #[repr(u8)]
 pub enum PageSizeOrientation {
@@ -135,15 +136,16 @@ fn is_portrait(orientation: &PageSizeOrientation) -> bool {
     Clone, Copy, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped,
 )]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
 pub enum GenericPageSize<S> {
     /// `auto` value.
     Auto,
     /// Page dimensions.
+    #[typed(skip)]
     Size(S),
     /// An orientation with no size.
     Orientation(PageSizeOrientation),
     /// Paper size by name
+    #[typed(skip)]
     PaperSize(
         PaperSize,
         #[css(skip_if = "is_portrait")] PageSizeOrientation,

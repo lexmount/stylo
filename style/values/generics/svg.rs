@@ -61,7 +61,8 @@ pub use self::GenericSVGPaintFallback as SVGPaintFallback;
 )]
 #[animation(no_bound(Url))]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// Paint servers include a fallback paint.
+#[typed(skip_derive_fields)]
 pub struct GenericSVGPaint<Color, Url> {
     /// The paint source.
     pub kind: GenericSVGPaintKind<Color, Url>,
@@ -96,7 +97,8 @@ impl<C, U> Default for SVGPaint<C, U> {
     ToTyped,
 )]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
+// Keep the nested paint and its fallback together.
+#[typed(skip_derive_fields)]
 pub enum GenericTextDecorationPaint<C, U> {
     /// `match-text`
     MatchText,

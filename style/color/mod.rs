@@ -245,7 +245,8 @@ bitflags! {
 /// oklab(), oklch() or color().
 #[derive(Copy, Clone, Debug, Deserialize, MallocSizeOf, Serialize, ToShmem, ToTyped)]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// Color channels form a single property value.
+#[typed(skip_derive_fields)]
 pub struct AbsoluteColor {
     /// The 3 components that make up colors in any color space.
     pub components: ColorComponents,

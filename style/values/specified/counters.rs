@@ -137,7 +137,6 @@ pub type ContentItem = generics::GenericContentItem<Image>;
 /// A value for the `bookmark-level` property.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToShmem, ToTyped)]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
 pub enum BookmarkLevel {
     /// `none`
     None,
@@ -169,8 +168,11 @@ impl ToCss for BookmarkLevel {
 impl ToComputedValue for BookmarkLevel {
     type ComputedValue = Self;
 
-    fn to_computed_value(&self, _: &Context) -> Self::ComputedValue {
-        self.clone()
+    fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
+        match self {
+            Self::None => Self::None,
+            Self::Level(level) => Self::Level(Integer::new(level.to_computed_value(context))),
+        }
     }
 
     fn from_computed_value(computed: &Self::ComputedValue) -> Self {

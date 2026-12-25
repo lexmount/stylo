@@ -691,6 +691,12 @@ impl ToTyped for CustomIdent {
 )]
 pub struct DashedIdent(pub Atom);
 
+impl ToTyped for DashedIdent {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
+        CustomIdent(self.0.clone()).to_typed(dest)
+    }
+}
+
 impl DashedIdent {
     /// Parse an already-tokenizer identifier
     pub fn from_ident<'i>(ident: &CowRcStr<'i>) -> Result<Self, ParseError> {

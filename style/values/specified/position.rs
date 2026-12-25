@@ -53,13 +53,13 @@ pub type VerticalPosition = PositionComponent<VerticalPositionKeyword>;
 
 /// The specified value of a component of a CSS `<position>`.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]
-#[typed(todo_derive_fields)]
 pub enum PositionComponent<S> {
     /// `center`
     Center,
     /// `<length-percentage>`
     Length(LengthPercentage),
     /// `<side> <length-percentage>?`
+    #[typed(skip)]
     Side(S, Option<LengthPercentage>),
 }
 
@@ -356,7 +356,8 @@ impl<S: Side> PositionComponent<S> {
 )]
 #[css(comma)]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
+// A list of anchor names is one value. Only the empty list reifies to none.
+#[typed(skip_derive_fields)]
 pub struct AnchorNameIdent(
     #[css(iterable, if_empty = "none")]
     #[ignore_malloc_size_of = "Arc"]
@@ -521,7 +522,6 @@ impl ScopedName {
     ToTyped,
 )]
 #[repr(u8)]
-#[typed(todo_derive_fields)]
 pub enum PositionAnchorKeyword {
     /// `normal`
     Normal,
@@ -730,7 +730,8 @@ pub enum PositionTryFallbacksItem {
 )]
 #[css(comma)]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// Each fallback combines an area or name with optional tactics.
+#[typed(skip_derive_fields)]
 /// https://drafts.csswg.org/css-anchor-position-1/#position-try-fallbacks
 pub struct PositionTryFallbacksList(
     #[css(iterable, if_empty = "none")]
@@ -1683,7 +1684,8 @@ pub enum MasonryItemOrder {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// Order and placement are independent parts of one value.
+#[typed(skip_derive_fields)]
 /// Controls how the Masonry layout algorithm works
 /// specifying exactly how auto-placed items get flowed in the masonry axis.
 pub struct MasonryAutoFlow {
@@ -2098,11 +2100,11 @@ fn is_name_code_point(c: char) -> bool {
     ToShmem,
     ToTyped,
 )]
-#[typed(todo_derive_fields)]
 pub enum GridTemplateAreas {
     /// The `none` value.
     None,
     /// The actual value.
+    #[typed(skip)]
     Areas(TemplateAreasArc),
 }
 

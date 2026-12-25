@@ -82,11 +82,15 @@ impl SpecifiedValueInfo for CursorImage {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
 pub struct BoolInteger(pub bool);
+
+impl crate::typed_om::ToTyped for BoolInteger {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
+        i32::from(self.0).to_typed(dest)
+    }
+}
 
 impl BoolInteger {
     /// Returns 0

@@ -25,7 +25,8 @@ use crate::derives::*;
     ToTyped,
 )]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
+// Only image grammars may expose CSSImageValue for a URL.
+#[typed(skip_derive_fields)]
 pub enum GenericUrlOrNone<U> {
     /// `none`
     None,

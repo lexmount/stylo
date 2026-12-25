@@ -218,10 +218,8 @@ impl MaxLinesKeyword {
     ToCss,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct GenericMaxLines<I> {
     /// The maximum number of lines.
     pub lines: Optional<I>,

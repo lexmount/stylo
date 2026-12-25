@@ -190,12 +190,7 @@ where
 {
     fn collect_completion_keywords(f: style_traits::KeywordsCollectFn) {
         LengthPercent::collect_completion_keywords(f);
-        f(&[
-            "auto",
-            "fit-content",
-            "max-content",
-            "min-content",
-        ]);
+        f(&["auto", "fit-content", "max-content", "min-content"]);
         if crate::pref!("layout.css.anchor-positioning.enabled", gecko = true) {
             f(&["anchor-size"]);
         }
@@ -406,7 +401,8 @@ impl<LengthPercent> LengthPercentageOrNormal<LengthPercent> {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// The target, size and fallback belong to one anchor-size() function.
+#[typed(skip_derive_fields)]
 pub struct GenericAnchorSizeFunction<Fallback> {
     /// Anchor name of the element to anchor to.
     /// If omitted (i.e. empty), selects the implicit anchor element.

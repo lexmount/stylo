@@ -405,7 +405,8 @@ pub enum BorderImageRepeatKeyword {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// The two repeat axes form one item, including when equal.
+#[typed(skip_derive_fields)]
 pub struct BorderImageRepeat(pub BorderImageRepeatKeyword, pub BorderImageRepeatKeyword);
 
 impl ToCss for BorderImageRepeat {

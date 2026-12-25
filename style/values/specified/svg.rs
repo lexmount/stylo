@@ -370,10 +370,10 @@ impl Parse for MozContextProperties {
     ToTyped,
 )]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
 pub enum DProperty {
     /// Path value for path(<string>) or just a <string>.
     #[css(function)]
+    #[typed(skip)]
     Path(SVGPathData),
     /// None value.
     #[animation(error)]

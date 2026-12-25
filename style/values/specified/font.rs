@@ -668,7 +668,8 @@ pub enum FontSize {
 
 /// Specifies a prioritized list of font family names or generic family names.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, ToCss, ToShmem, ToTyped)]
-#[typed(todo_derive_fields)]
+// Family names and system fonts are one property-bound font list.
+#[typed(skip_derive_fields)]
 pub enum FontFamily {
     /// List of `font-family`
     #[css(comma)]
