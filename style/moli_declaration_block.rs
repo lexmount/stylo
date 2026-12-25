@@ -19,6 +19,38 @@ use crate::{
     stylesheets::{CssRuleType, Namespaces, Origin, UrlExtraData},
 };
 
+/// A borrowed specified declaration in the authored CSSOM list.
+#[derive(Clone, Copy)]
+pub enum CssomDeclaration<'a> {
+    /// A longhand or custom property.
+    Property(&'a PropertyDeclaration),
+    /// An unexpanded all shorthand.
+    All(&'a AllShorthand),
+}
+
+impl CssomDeclaration<'_> {
+    /// Name exposed to CSSOM.
+    pub fn name(self) -> Cow<'static, str> {
+        match self {
+            Self::Property(decl) => decl.id().name(),
+            Self::All(_) => Cow::Borrowed("all"),
+        }
+    }
+
+    /// Expose the same Typed OM items for stored and freshly parsed declarations.
+    pub fn visit_specified_items(
+        self,
+        visit: &mut crate::typed_om::StyleItemVisitor<'_>,
+    ) -> std::ops::ControlFlow<()> {
+        match self {
+            Self::Property(decl) => decl.visit_specified_items(visit),
+            Self::All(AllShorthand::CSSWideKeyword(keyword)) => visit(keyword),
+            Self::All(AllShorthand::WithVariables(value)) => visit(&value.variable_value),
+            Self::All(AllShorthand::NotSet) => std::ops::ControlFlow::Continue(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CssDeclarationEntry {
     pub name: String,
@@ -244,10 +276,9 @@ impl ParsedCssomProperty {
         &self,
         visit: &mut crate::typed_om::StyleItemVisitor<'_>,
     ) -> std::ops::ControlFlow<()> {
-        match &self.declarations.all_shorthand {
-            AllShorthand::CSSWideKeyword(keyword) => return visit(keyword),
-            AllShorthand::WithVariables(value) => return visit(&value.variable_value),
-            AllShorthand::NotSet => {},
+        let all = &self.declarations.all_shorthand;
+        if !matches!(all, AllShorthand::NotSet) {
+            return CssomDeclaration::All(all).visit_specified_items(visit);
         }
         match self.declarations.declarations.as_slice() {
             // A pending substitution is shared by the expanded longhands.
@@ -616,6 +647,46 @@ mod tests {
             assert!(
                 matches!(env.as_slice(), [UnparsedSegment::String(before), UnparsedSegment::VariableReference(_), UnparsedSegment::String(after)] if before == "env(safe-area-inset-left, " && after == ")")
             );
+        });
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn typed_declarations_keep_authored_order_and_list_metadata() {
+        use crate::properties::{LonghandId, PropertyId};
+        use crate::typed_om::TypedValue;
+        use std::ops::ControlFlow;
+        assert!(LonghandId::TransitionDuration.is_typed_om_list());
+        assert!(!LonghandId::TransitionProperty.is_typed_om_list());
+        assert!(!LonghandId::Width.is_typed_om_list());
+        with_detached_style_context(|context| {
+            let block = crate::properties::parse_cssom_declaration_list(
+                context,
+                &mut cssparser::Parser::new("--x: red; all: initial; transition-duration: 1s, 2s"),
+            );
+            let names = (0..block.cssom_len())
+                .map(|i| {
+                    let decl = block.cssom_declaration_at(i).unwrap();
+                    let name = decl.name();
+                    let id = PropertyId::parse_enabled_for_all_content(&name).unwrap();
+                    let by_id = block.cssom_declaration(&id).unwrap();
+                    assert_eq!(by_id.name(), name);
+                    let mut values = vec![];
+                    let _ = by_id.visit_specified_items(&mut |item| {
+                        values.push(item.reify().unwrap());
+                        ControlFlow::Continue(())
+                    });
+                    match &*name {
+                        "--x" => assert!(matches!(&values[..], [TypedValue::Unparsed(_)])),
+                        "all" => assert!(
+                            matches!(&values[..], [TypedValue::Keyword(k)] if k.0 == "initial")
+                        ),
+                        _ => assert_eq!(values.len(), 2),
+                    }
+                    name
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["--x", "all", "transition-duration"]);
         });
     }
 

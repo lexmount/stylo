@@ -294,7 +294,7 @@ impl PropertyDeclaration {
         visit: &mut crate::typed_om::StyleItemVisitor<'_>,
     ) -> std::ops::ControlFlow<()> {
         match *self {
-            <% lists = {p.camel_case for p in data.longhands if p.vector and not p.vector.typed_as_single} %>
+            <% lists = {p.camel_case for p in data.longhands if p.typed_om_list} %>
             % for variant in data.declaration_variants:
             % if variant["name"] in lists:
             Self::${variant["name"]}(ref value) => crate::typed_om::visit_list(value, &value.0, visit),
@@ -840,6 +840,15 @@ impl LogicalMappingData {
 }
 
 impl LonghandId {
+    % if engine == "servo":
+    /// Whether Typed OM exposes a list of separate values for this property.
+    pub fn is_typed_om_list(self) -> bool {
+        static LISTS: LonghandIdSet = ${longhand_id_set(lambda p: p.typed_om_list)};
+        LISTS.contains(self)
+    }
+    % endif
+
+
     /// Returns an iterator over all the shorthands that include this longhand.
     pub fn shorthands(self) -> NonCustomPropertyIterator<ShorthandId> {
         // first generate longhand to shorthands lookup map
@@ -1923,7 +1932,7 @@ impl ComputedValues {
             % for prop in data.longhands:
             % if not prop.logical:
             <% field = "self.get_{}().{}".format(prop.style_struct.name_lower, prop.ident) %>
-            % if prop.vector and not prop.vector.typed_as_single:
+            % if prop.typed_om_list:
             LonghandId::${prop.camel_case} => {
                 let value = &${field};
                 crate::typed_om::visit_list(value, &value.0, visit)

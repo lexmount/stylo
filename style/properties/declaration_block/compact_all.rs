@@ -5,6 +5,7 @@
 //! The authored "all" declaration and its derived cascade expansion.
 
 use super::*;
+use crate::moli_declaration_block::CssomDeclaration;
 use std::sync::OnceLock;
 use to_shmem::{SharedMemoryBuilder, ToShmem};
 
@@ -277,11 +278,28 @@ impl PropertyDeclarationBlock {
 
     /// The name at an index in the specified declaration list.
     pub fn cssom_item(&self, index: usize) -> Option<Cow<'static, str>> {
+        Some(self.cssom_declaration_at(index)?.name())
+    }
+
+    /// Look up a declared property without expanding a compact `all`.
+    /// Other shorthands are reconstructed with the CSSOM shorthand serializer.
+    pub fn cssom_declaration(&self, property: &PropertyId) -> Option<CssomDeclaration<'_>> {
+        match property.as_shorthand() {
+            Ok(ShorthandId::All) => Some(CssomDeclaration::All(&self.compact_all.as_ref()?.value)),
+            Ok(_) => None,
+            Err(id) => Some(CssomDeclaration::Property(self.get_explicit(id)?.0)),
+        }
+    }
+
+    /// The declaration at an index, in the same order as CSSStyleDeclaration.
+    pub fn cssom_declaration_at(&self, index: usize) -> Option<CssomDeclaration<'_>> {
         let offset = match &self.compact_all {
-            Some(all) if all.index == index => return Some(Cow::Borrowed("all")),
+            Some(all) if all.index == index => return Some(CssomDeclaration::All(&all.value)),
             Some(all) if all.index < index => 1,
             _ => 0,
         };
-        Some(self.declarations.get(index - offset)?.id().name())
+        Some(CssomDeclaration::Property(
+            self.declarations.get(index - offset)?,
+        ))
     }
 }
