@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::parser::Parse;
-use crate::properties::SpecifiedUnit;
+use crate::properties::{LonghandId, SpecifiedUnit};
 use crate::typed_om::numeric_declaration::NumericDeclaration;
 use crate::typed_om::{NumericValue, StyleItem, StyleItemVisitor, ToTyped, TypedValue, UnitValue};
 use cssparser::{Delimiter, Token};
@@ -14,6 +14,7 @@ pub enum StyleMapValue {
     Typed(TypedValue),
     SpecifiedCalculation(NumericValue),
     Specified(SpecifiedInput),
+    Component { text: String, declaration: String },
     TransformComponent(Box<crate::typed_om::TransformComponent>),
     Opaque(String),
 }
@@ -59,7 +60,7 @@ impl CssomDeclaration<'_> {
         block: &PropertyDeclarationBlock,
         visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
-        let units = match self {
+        let inputs = match self {
             Self::Property(decl) => decl
                 .id()
                 .as_longhand()
@@ -67,7 +68,11 @@ impl CssomDeclaration<'_> {
                 .unwrap_or_default(),
             _ => &[],
         };
-        visit_values(units, |f| self.visit_specified_items(f), visit, true)
+        let decl = match self {
+            Self::Property(decl) => Some(decl),
+            _ => None,
+        };
+        visit_values(inputs, decl, |f| self.visit_specified_items(f), visit, true)
     }
 }
 
@@ -85,6 +90,17 @@ impl ParsedCssomProperty {
         context: &ParserContext,
     ) -> Option<Self> {
         Parser::new(source).next().ok()?;
+        if let Some(longhand) = id.longhand_id().filter(|id| is_stroke_coordinate(*id))
+            && let Some(unit) = stroke_number(longhand, source, context)
+        {
+            let mut parsed = if unit.is_calculation() {
+                Self::parse_value(id, &format!("calc({source} * 1px)"), false, context)?
+            } else {
+                Self::parse_value(id, source, false, context)?
+            };
+            parsed.specified_items.push(SpecifiedItem::unit(0, unit));
+            return Some(parsed);
+        }
         let mut parsed = Self::parse_value(id, source, false, context)?;
         if parsed.is_removal() {
             return None;
@@ -150,6 +166,10 @@ impl ParsedCssomProperty {
     ) -> ControlFlow<()> {
         visit_values(
             &self.specified_items,
+            self.property
+                .as_shorthand()
+                .err()
+                .and_then(|id| self.find_declaration(id)),
             |f| self.visit_specified_items(f),
             visit,
             false,
@@ -158,16 +178,22 @@ impl ParsedCssomProperty {
 }
 
 fn visit_values(
-    units: &[SpecifiedItem],
+    inputs: &[SpecifiedItem],
+    declaration: Option<&PropertyDeclaration>,
     walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
     visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     retain_calculation: bool,
 ) -> ControlFlow<()> {
-    let mut units = units.iter().peekable();
+    let mut inputs = inputs.iter().peekable();
     let mut index = 0;
     walk(&mut |item| {
-        let value = if let Some(unit) = units.next_if(|unit| unit.index == index) {
-            StyleMapValue::Specified(unit.input.clone())
+        let value = if let Some(input) = inputs.next_if(|input| input.index == index) {
+            StyleMapValue::Specified(input.input.clone())
+        } else if matches!(
+            declaration,
+            Some(PropertyDeclaration::ColumnRuleStyle(_) | PropertyDeclaration::ColumnRuleWidth(_))
+        ) {
+            StyleMapValue::Opaque(item.css_text())
         } else {
             match StyleMapValue::from_item(item) {
                 StyleMapValue::Typed(TypedValue::Numeric(n @ NumericValue::Math(_)))
@@ -175,11 +201,60 @@ fn visit_values(
                 {
                     StyleMapValue::SpecifiedCalculation(n)
                 },
+                StyleMapValue::Opaque(text) => {
+                    // Preserve explicit defaults when copying a property-bound
+                    // value whose ordinary serialization omits components.
+                    let full = match declaration {
+                        Some(PropertyDeclaration::PaintOrder(v)) => {
+                            Some(v.specified_components_to_css_string())
+                        },
+                        Some(PropertyDeclaration::OverflowClipMargin(v)) => {
+                            Some(v.specified_components_to_css_string())
+                        },
+                        Some(PropertyDeclaration::ScrollSnapType(v)) => {
+                            Some(v.specified_components_to_css_string())
+                        },
+                        _ => None,
+                    };
+                    match full {
+                        Some(declaration) if declaration != text => {
+                            StyleMapValue::Component { text, declaration }
+                        },
+                        _ => StyleMapValue::Opaque(text),
+                    }
+                },
                 other => other,
             }
         };
         index += 1;
         visit(value)
+    })
+}
+
+fn stroke_number(id: LonghandId, source: &str, context: &ParserContext) -> Option<SpecifiedUnit> {
+    use crate::values::specified::Number;
+    let number = Parser::new(source)
+        .parse_entirely(|input| {
+            if id == LonghandId::StrokeDashoffset {
+                Number::parse(context, input)
+            } else {
+                Number::parse_non_negative(context, input)
+            }
+        })
+        .ok()?;
+    let value = if let Some(calc) = number.as_calc() {
+        f64::from(calc.as_number()?.get())
+    } else {
+        let mut input = Parser::new(source);
+        input.skip_whitespace();
+        let start = input.position();
+        input.next().ok()?;
+        input.slice_from(start).parse::<f64>().ok()?
+    };
+    Some(SpecifiedUnit {
+        value,
+        unit: "number".into(),
+        calculation: number.as_calc().is_some(),
     })
 }
 
