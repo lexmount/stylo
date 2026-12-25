@@ -1128,13 +1128,26 @@ pub enum ScrollSnapAlignKeyword {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct ScrollSnapAlign {
     block: ScrollSnapAlignKeyword,
     inline: ScrollSnapAlignKeyword,
+}
+
+impl crate::typed_om::ToTyped for ScrollSnapAlign {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if self.block != self.inline {
+            return Err(());
+        }
+        let keyword = self.block.to_css_cssstring();
+        dest.push(TypedValue::Keyword(KeywordValue(keyword)));
+        Ok(())
+    }
 }
 
 impl ScrollSnapAlign {

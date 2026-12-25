@@ -387,11 +387,24 @@ pub enum BorderImageRepeatKeyword {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct BorderImageRepeat(pub BorderImageRepeatKeyword, pub BorderImageRepeatKeyword);
+
+impl crate::typed_om::ToTyped for BorderImageRepeat {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if self.0 != self.1 {
+            return Err(());
+        }
+        let keyword = self.0.to_css_cssstring();
+        dest.push(TypedValue::Keyword(KeywordValue(keyword)));
+        Ok(())
+    }
+}
 
 impl ToCss for BorderImageRepeat {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result

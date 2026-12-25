@@ -322,10 +322,8 @@ pub enum TextOverflowSide {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 /// text-overflow.
 /// When the specified value only has one side, that's the "second"
 /// side, and the sides are logical, so "second" means "end".  The
@@ -341,6 +339,21 @@ pub struct TextOverflow {
     pub second: TextOverflowSide,
     /// True if the specified value only has one side.
     pub sides_are_logical: bool,
+}
+
+impl crate::typed_om::ToTyped for TextOverflow {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if !self.sides_are_logical || matches!(self.second, TextOverflowSide::String(_)) {
+            return Err(());
+        }
+        let keyword = self.second.to_css_cssstring();
+        dest.push(TypedValue::Keyword(KeywordValue(keyword)));
+        Ok(())
+    }
 }
 
 impl Parse for TextOverflow {
