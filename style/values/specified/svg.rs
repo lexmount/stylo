@@ -71,6 +71,13 @@ parse_svg_length!(SVGLength, LengthPercentage);
 parse_svg_length!(SVGWidth, NonNegativeLengthPercentage);
 
 impl Parse for SVGStrokeDashArray {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self::Values(
+            vec![input.get::<NonNegativeLengthPercentage>()?].into(),
+        ))
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(values) = input.try_parse(|i| {
             CommaWithSpace::parse(i, |i| {
