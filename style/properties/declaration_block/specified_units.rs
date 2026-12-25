@@ -17,6 +17,52 @@ pub struct SpecifiedUnit {
     pub value: f64,
     /// CSSUnitValue unit, including "number" and "percent".
     pub unit: String,
+    calculation: bool,
+}
+
+impl SpecifiedUnit {
+    /// An input before the target property's range check.
+    pub fn new(index: usize, value: f64, unit: String) -> Self {
+        Self {
+            index,
+            value,
+            unit,
+            calculation: false,
+        }
+    }
+
+    /// Whether the property required a calc wrapper to defer range checking.
+    pub fn is_calculation(&self) -> bool {
+        self.calculation
+    }
+
+    pub(crate) fn retained_for(&self, value: &crate::typed_om::NumericValue) -> Option<Self> {
+        use crate::typed_om::{MathValue, NumericValue};
+        let (parsed, calculation) = match value {
+            NumericValue::Unit(unit) => (unit, false),
+            NumericValue::Math(MathValue::Sum(sum)) => {
+                let [NumericValue::Unit(unit)] = sum.values.as_slice() else {
+                    return None;
+                };
+                (unit, true)
+            },
+            _ => return None,
+        };
+        let unit = if parsed.unit == "%" {
+            "percent"
+        } else {
+            parsed.unit.as_str()
+        };
+        let normalized = unit == "number" && self.unit == "percent";
+        if normalized || (unit == self.unit && f64::from(parsed.value) != self.value) {
+            Some(Self {
+                calculation,
+                ..self.clone()
+            })
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, ToShmem)]
@@ -94,11 +140,22 @@ mod tests {
     }
 
     fn unit(index: usize, value: f64, unit: &str) -> SpecifiedUnit {
-        SpecifiedUnit {
-            index,
-            value,
-            unit: unit.into(),
-        }
+        SpecifiedUnit::new(index, value, unit.into())
+    }
+
+    #[test]
+    fn range_restricted_units_keep_their_root_calculation() {
+        let mut block = PropertyDeclarationBlock::new();
+        let n = -1.1234567891234567;
+        assert!(set(
+            &mut block,
+            "width",
+            &format!("calc({n}px)"),
+            &[unit(0, n, "px")]
+        ));
+        let saved = &block.specified_units(LonghandId::Width)[0];
+        assert_eq!(saved.value, n);
+        assert!(saved.is_calculation());
     }
 
     #[test]

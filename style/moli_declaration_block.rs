@@ -413,7 +413,7 @@ impl ParsedCssomProperty {
     /// numeric leaves whose double or original unit would otherwise be lost.
     #[cfg(feature = "moli")]
     pub fn retain_specified_units(&mut self, inputs: &[crate::properties::SpecifiedUnit]) {
-        use crate::typed_om::{NumericValue, TypedValue};
+        use crate::typed_om::TypedValue;
         use std::ops::ControlFlow;
         self.specified_units.clear();
         if inputs.is_empty() || self.property.longhand_id().is_none() {
@@ -424,17 +424,10 @@ impl ParsedCssomProperty {
         let mut index = 0;
         let _ = self.visit_specified_items(&mut |item| {
             if let Some(input) = inputs.next_if(|input| input.index == index)
-                && let Some(TypedValue::Numeric(NumericValue::Unit(parsed))) = item.reify()
+                && let Some(TypedValue::Numeric(value)) = item.reify()
+                && let Some(unit) = input.retained_for(&value)
             {
-                let unit = if parsed.unit == "%" {
-                    "percent"
-                } else {
-                    parsed.unit.as_str()
-                };
-                let normalized = unit == "number" && input.unit == "percent";
-                if normalized || (unit == input.unit && f64::from(parsed.value) != input.value) {
-                    retained.push(input.clone());
-                }
+                retained.push(unit);
             }
             index += 1;
             if inputs.peek().is_none() {
