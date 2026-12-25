@@ -222,10 +222,28 @@ impl Number {
         Some(match self.0.unpack() {
             Unpacked::Inline((), n) => Percentage::new(n),
             Unpacked::Boxed(calc) => {
-                let n = calc.as_number()?.get();
-                Percentage::new_calc(Box::new(calc.with_leaf_node(Leaf::Percentage(
-                    CalcPercentageLeaf::new(n, Optional::Some(NumericBaseType::Percent)),
-                ))))
+                let percent = |value| {
+                    Leaf::Percentage(CalcPercentageLeaf::new(
+                        value,
+                        Optional::Some(NumericBaseType::Percent),
+                    ))
+                };
+                let converted = if let Some(n) = calc.as_number() {
+                    calc.with_leaf_node(percent(n.get()))
+                } else {
+                    // Relative units can prevent folding a valid number until
+                    // computed-value time. Convert the whole expression, not
+                    // the numbers inside functions such as sign().
+                    if !calc.node.numeric_type().ok()?.is_number() {
+                        return None;
+                    }
+                    let factors = vec![calc.node.clone(), CalcNode::Leaf(percent(1.))];
+                    CalcNumeric {
+                        clamping_mode: calc.clamping_mode,
+                        node: CalcNode::Product(factors.into_boxed_slice().into()),
+                    }
+                };
+                Percentage::new_calc(Box::new(converted))
             },
         })
     }
