@@ -228,6 +228,8 @@ pub struct ParsedCssomProperty {
     property: PropertyId,
     importance: Importance,
     declarations: SourcePropertyDeclaration,
+    #[cfg(feature = "moli")]
+    specified_units: Vec<crate::properties::SpecifiedUnit>,
 }
 
 impl ParsedCssomProperty {
@@ -260,6 +262,8 @@ impl ParsedCssomProperty {
                 Importance::Normal
             },
             declarations,
+            #[cfg(feature = "moli")]
+            specified_units: Vec::new(),
         })
     }
 
@@ -405,6 +409,43 @@ impl ParsedCssomProperty {
         target.prepare_for_update(&self.declarations, self.importance, updates)
     }
 
+    /// Attach the CSSUnitValue inputs for this property. Keep only the
+    /// numeric leaves whose double or original unit would otherwise be lost.
+    #[cfg(feature = "moli")]
+    pub fn retain_specified_units(&mut self, inputs: &[crate::properties::SpecifiedUnit]) {
+        use crate::typed_om::{NumericValue, TypedValue};
+        use std::ops::ControlFlow;
+        self.specified_units.clear();
+        if inputs.is_empty() || self.property.longhand_id().is_none() {
+            return;
+        }
+        let mut retained = Vec::new();
+        let mut inputs = inputs.iter().peekable();
+        let mut index = 0;
+        let _ = self.visit_specified_items(&mut |item| {
+            if let Some(input) = inputs.next_if(|input| input.index == index)
+                && let Some(TypedValue::Numeric(NumericValue::Unit(parsed))) = item.reify()
+            {
+                let unit = if parsed.unit == "%" {
+                    "percent"
+                } else {
+                    parsed.unit.as_str()
+                };
+                let normalized = unit == "number" && input.unit == "percent";
+                if normalized || (unit == input.unit && f64::from(parsed.value) != input.value) {
+                    retained.push(input.clone());
+                }
+            }
+            index += 1;
+            if inputs.peek().is_none() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        self.specified_units = retained;
+    }
+
     /// Prepare a CSSOM replacement while preserving the source of pending shorthands.
     #[cfg(feature = "moli")]
     pub fn prepare_cssom_update(
@@ -414,6 +455,7 @@ impl ParsedCssomProperty {
     ) -> bool {
         target.reuse_pending_shorthand_source(&mut self.declarations);
         self.prepare_for_update(target, updates)
+            || target.specified_units_differ(&self.property, &self.specified_units)
     }
 
     /// Apply an update prepared against the same declarations and block.
@@ -423,6 +465,12 @@ impl ParsedCssomProperty {
         updates: &mut SourcePropertyDeclarationUpdate,
     ) {
         target.update(self.declarations.drain(), self.importance, updates);
+        #[cfg(feature = "moli")]
+        if !self.specified_units.is_empty()
+            && let Some(id) = self.property.longhand_id()
+        {
+            target.save_specified_units(id, self.specified_units);
+        }
     }
 
     /// Compare a single declaration's specified spelling after Stylo found
