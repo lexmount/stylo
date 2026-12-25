@@ -490,6 +490,7 @@ class Longhand(Property):
         self.allow_quirks = allow_quirks
         self.ignored_when_colors_disabled = ignored_when_colors_disabled
         self.vector = Vector(**vector) if vector is not None else None
+        self.typed_om_list = self.vector is not None and not self.vector.typed_as_single
 
         assert animation_type in ["none", "normal", "discrete"]
         self.animation_type = animation_type
