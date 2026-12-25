@@ -532,7 +532,12 @@ fn reify_variable_references(
             continue;
         }
         if reference.substitution_kind != SubstitutionFunctionKind::Var {
-            return Err(());
+            // Only var() is a CSSVariableReferenceValue. Keep other function
+            // tokens verbatim around any nested references in their fallback.
+            if let Some(fallback) = &reference.fallback {
+                reify_variable_references(css, &fallback.references, offset, cur_pos, values)?;
+            }
+            continue;
         }
         if *cur_pos < start {
             values.push(UnparsedSegment::String(CssString::from(
@@ -546,7 +551,7 @@ fn reify_variable_references(
                     css,
                     &fallback.references,
                     offset,
-                    offset + fallback.start.get(),
+                    offset + fallback.raw_start,
                     offset + fallback.end,
                 )?,
                 true,
@@ -1065,6 +1070,8 @@ impl AttrTaint {
 /// The fallback of a particular value.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
 pub struct VariableFallback {
+    // Include whitespace in Typed OM without changing the substitution range.
+    raw_start: usize,
     // Both offsets exclude the optional surrounding braces.
     start: num::NonZeroUsize,
     end: usize,
@@ -1708,6 +1715,7 @@ fn parse_substitution_fallback(
 ) -> Result<VariableFallback, ParseError> {
     // Legacy unbraced fallbacks can also contain commas and curly blocks.
     let (fallback, unclosed) = parse_free_form_argument(input, Delimiter::None, |input| {
+        let raw_start = input.position().byte_index() - input_start.byte_index();
         input.skip_whitespace();
         let start =
             num::NonZeroUsize::new(input.position().byte_index() - input_start.byte_index())
@@ -1722,6 +1730,7 @@ fn parse_substitution_fallback(
             end_recovery,
         )?;
         Ok(VariableFallback {
+            raw_start,
             start,
             end: input.position().byte_index() - input_start.byte_index()
                 + end_recovery.added_bytes(),
