@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::parser::Parse;
-use crate::properties::SpecifiedUnit;
+use crate::properties::{LonghandId, SpecifiedUnit};
 use crate::typed_om::numeric_declaration::NumericDeclaration;
 use crate::typed_om::{NumericValue, StyleItem, StyleItemVisitor, ToTyped, TypedValue, UnitValue};
 use cssparser::{Delimiter, Token};
@@ -97,6 +97,17 @@ impl ParsedCssomProperty {
         source: &str,
         context: &ParserContext,
     ) -> Option<Self> {
+        if let Some(longhand) = id.longhand_id().filter(|id| is_stroke_coordinate(*id))
+            && let Some(unit) = stroke_number(longhand, source, context)
+        {
+            let mut parsed = if unit.is_calculation() {
+                Self::parse_typed_value(id, &format!("calc({source} * 1px)"), context)?
+            } else {
+                Self::parse_typed_value(id, source, context)?
+            };
+            parsed.specified_items.push(SpecifiedItem::unit(0, unit));
+            return Some(parsed);
+        }
         let mut parsed = Self::parse_typed_value(id, source, context)?;
         if parsed.property.longhand_id().is_none() || !source.bytes().any(|b| b.is_ascii_digit()) {
             return Some(parsed);
@@ -168,6 +179,10 @@ fn visit_values(
         visit(match input {
             Some(input) => StyleMapValue::Specified(input.clone()),
             None => match declaration {
+                Some(
+                    decl @ (PropertyDeclaration::ColumnRuleStyle(_)
+                    | PropertyDeclaration::ColumnRuleWidth(_)),
+                ) => StyleMapValue::Opaque(OpaqueValue::item(decl, index)),
                 Some(decl) => item
                     .reify()
                     .map(StyleMapValue::Typed)
@@ -246,6 +261,33 @@ impl SpecifiedItem {
         .continue_value()?;
         Some(text)
     }
+}
+
+fn stroke_number(id: LonghandId, source: &str, context: &ParserContext) -> Option<SpecifiedUnit> {
+    use crate::values::specified::Number;
+    let number = Parser::new(source)
+        .parse_entirely(|input| {
+            if id == LonghandId::StrokeDashoffset {
+                Number::parse(context, input)
+            } else {
+                Number::parse_non_negative(context, input)
+            }
+        })
+        .ok()?;
+    let value = if let Some(calc) = number.as_calc() {
+        f64::from(calc.as_number()?.get())
+    } else {
+        let mut input = Parser::new(source);
+        input.skip_whitespace();
+        let start = input.position();
+        input.next().ok()?;
+        input.slice_from(start).parse::<f64>().ok()?
+    };
+    Some(SpecifiedUnit {
+        value,
+        unit: "number".into(),
+        calculation: number.as_calc().is_some(),
+    })
 }
 
 // cssparser retains a single-precision magnitude. Recover the validated token's
