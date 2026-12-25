@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::derives::ToShmem;
-use crate::properties::{CSSWideKeyword, SpecifiedUnit};
+use crate::properties::{CSSWideKeyword, LonghandId, SpecifiedUnit};
 use crate::typed_om::expression::{MathOperator, NumericNode};
 use crate::typed_om::{NumericValue, TypedValue};
 use std::ops::ControlFlow;
@@ -13,6 +13,7 @@ use std::ops::ControlFlow;
 #[derive(Clone, Debug, PartialEq, ToShmem)]
 pub enum SpecifiedInput {
     Unit(SpecifiedUnit),
+    Keyword(String),
     Math(Expression),
     Transform(Vec<TransformInput>),
 }
@@ -70,7 +71,9 @@ impl ParsedCssomProperty {
         if !append && rest.is_empty() {
             return Self::typed_item(&property, first, context, &remaining);
         }
-        let id = property.longhand_id().filter(|id| id.accepts_typed_list())?;
+        let id = property
+            .longhand_id()
+            .filter(|id| id.accepts_typed_list())?;
         let mut parts = Vec::with_capacity(values.len());
         let mut units = Vec::new();
         let mut offset = 0;
@@ -126,15 +129,16 @@ impl ParsedCssomProperty {
             TypedInput::Text(text) => Self::parse_typed_text(property.clone(), text, context),
             TypedInput::Unparsed(text) => {
                 let parsed = parse(text)?;
-                (matches!(property, PropertyId::Custom(_)) || parsed.has_unresolved_value())
-                    .then_some(parsed)
+                (!parsed.is_removal()
+                    && (matches!(property, PropertyId::Custom(_)) || parsed.has_unresolved_value()))
+                .then_some(parsed)
             },
             _ if matches!(property, PropertyId::Custom(_)) => None,
             TypedInput::Unit { value, unit } => {
                 if !value.is_finite() {
                     return None;
                 }
-                let id = property.longhand_id()?;
+                let id = property.longhand_id();
                 // The source remains a double. Bound the representation used by
                 // the cascade so an overflowing literal is still valid CSS.
                 let original = *value;
@@ -143,7 +147,18 @@ impl ParsedCssomProperty {
                     unit.clone(),
                 );
                 let value = source.value;
-                let direct = id.from_typed_unit(context, &source);
+                // SVG user coordinates parse as lengths. Preserve an explicitly
+                // supplied number, including when its range check is deferred.
+                if unit == "number" && id.is_some_and(is_stroke_coordinate) {
+                    let mut parsed = parse(&value.to_string()).or_else(|| {
+                        source.calculation = true;
+                        parse(&format!("calc({value} * 1px)"))
+                    })?;
+                    source.value = original;
+                    parsed.specified_items.push(SpecifiedItem::unit(0, source));
+                    return Some(parsed);
+                }
+                let direct = id.and_then(|id| id.from_typed_unit(context, &source));
                 source.value = original;
                 let mut parsed = if let Some(decl) = direct {
                     single(decl)
@@ -159,6 +174,7 @@ impl ParsedCssomProperty {
                     let text = format!("{value}{suffix}");
                     parse(&text).or_else(|| {
                         let (canonical, ratio) = canonical_unit(unit);
+                        source.calculation = true;
                         source.value = original * ratio;
                         source.unit = canonical.into();
                         parse(&format!("calc({text})"))
@@ -173,7 +189,11 @@ impl ParsedCssomProperty {
                         return None;
                     }
                 }
-                if let Some(unit) = source.retained_for(&numeric) {
+                if let Some(id) = id
+                    && let Some(unit) = source
+                        .retained_for(&numeric)
+                        .or_else(|| (id == LonghandId::ColumnRuleWidth).then_some(source))
+                {
                     parsed.specified_items.push(SpecifiedItem::unit(0, unit));
                 }
                 Some(parsed)
@@ -188,11 +208,22 @@ impl ParsedCssomProperty {
                 // Custom identifiers are supplied unescaped by CSSKeywordValue.
                 let mut text = String::new();
                 cssparser::serialize_identifier(keyword, &mut text).ok()?;
-                let parsed = parse(&text)?;
-                matches!(parsed.single_typed_item()?, TypedValue::Keyword(_)).then_some(parsed)
+                let mut parsed = parse(&text)?;
+                let TypedValue::Keyword(keyword) = parsed.single_typed_item()? else {
+                    return None;
+                };
+                if matches!(
+                    property.longhand_id(),
+                    Some(LonghandId::ColumnRuleStyle | LonghandId::ColumnRuleWidth)
+                ) {
+                    parsed.specified_items.push(SpecifiedItem {
+                        index: 0,
+                        input: SpecifiedInput::Keyword(keyword.0),
+                    });
+                }
+                Some(parsed)
             },
             TypedInput::Math(nodes) => {
-                let id = property.longhand_id()?;
                 let expression = TypedCalculation::new(nodes, remaining)?;
                 let mut parsed = Self::parse_value(
                     property.clone(),
@@ -200,8 +231,13 @@ impl ParsedCssomProperty {
                     false,
                     &context.with_typed_math(&expression),
                 )?;
-                let TypedValue::Numeric(value) = parsed.single_typed_item()? else {
+                let TypedValue::Numeric(_) = parsed.single_typed_item()? else {
                     return None;
+                };
+                // A shorthand can reify as a scalar but has no single longhand
+                // on which to store an authored expression.
+                let Some(id) = property.longhand_id() else {
+                    return Some(parsed);
                 };
                 if let [
                     NumericNode::Math(MathOperator::Sum, children),
@@ -217,16 +253,8 @@ impl ParsedCssomProperty {
                         return Some(parsed);
                     }
                 }
-                if let NumericValue::Math(crate::typed_om::MathValue::Sum(sum)) = &value
-                    && let [NumericValue::Unit(unit)] = sum.values.as_slice()
-                    && matches!(nodes.first(), Some(NumericNode::Math(MathOperator::Sum, _)))
-                    && nodes[1..].iter().all(|v| matches!(v, NumericNode::Unit(_)))
-                    && let Ok(total) = crate::typed_om::sum_value::SumValue::from_nodes(nodes)
-                        .and_then(|sum| sum.to_double(unit.css_unit_name()))
-                    && total.to_bits() == f64::from(unit.value).to_bits()
-                {
-                    return Some(parsed);
-                }
+                // The cascade may fold a sum to one value. Declared maps
+                // still expose the original operands, even for an exact sum.
                 parsed.specified_items.push(SpecifiedItem {
                     index: 0,
                     input: SpecifiedInput::Math(nodes.clone()),
@@ -283,6 +311,28 @@ mod tests {
             value,
             unit: unit.to_owned(),
         }
+    }
+
+    #[test]
+    fn scalar_shorthands_accept_units_only_when_the_whole_value_is_numeric() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        with_detached_style_context(|context| {
+            for (name, unit, accepted) in [
+                ("vertical-align", "px", true),
+                ("border-block-width", "px", true),
+                ("border-inline-width", "percent", false),
+                ("margin", "px", false),
+            ] {
+                let parsed = ParsedCssomProperty::from_typed(
+                    name,
+                    &[scalar(2., unit)],
+                    false,
+                    None,
+                    context,
+                );
+                assert_eq!(parsed.is_some(), accepted, "{name}");
+            }
+        });
     }
 
     #[test]
