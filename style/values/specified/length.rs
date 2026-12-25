@@ -1255,6 +1255,16 @@ impl Length {
 }
 
 impl Parse for Length {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        NoCalcLength::parse_dimension_with_context(context, unit.value as f32, &unit.unit)
+            .ok()
+            .map(Self::new)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_quirky(context, input, AllowQuirks::No)
     }
@@ -1318,6 +1328,17 @@ impl Length {
 pub type NonNegativeLength = NonNegative<Length>;
 
 impl Parse for NonNegativeLength {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        if unit.value < 0. {
+            return None;
+        }
+        Length::from_typed_unit(context, unit).map(NonNegative)
+    }
+
     #[inline]
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Ok(NonNegative(Length::parse_non_negative(context, input)?))
@@ -1398,6 +1419,19 @@ impl From<computed::Percentage> for LengthPercentage {
 }
 
 impl Parse for LengthPercentage {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        if unit.unit == "percent" {
+            return Some(Self::Percentage(NoCalcPercentage::new(
+                (unit.value / 100.) as f32,
+            )));
+        }
+        Length::from_typed_unit(context, unit).map(Into::into)
+    }
+
     #[inline]
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_quirky(context, input, AllowQuirks::No)
@@ -1685,6 +1719,17 @@ impl From<NoCalcLength> for NonNegativeLengthPercentage {
 }
 
 impl Parse for NonNegativeLengthPercentage {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        if unit.value < 0. {
+            return None;
+        }
+        LengthPercentage::from_typed_unit(context, unit).map(NonNegative)
+    }
+
     #[inline]
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_quirky(context, input, AllowQuirks::No)
@@ -1754,6 +1799,14 @@ pub type LengthOrNumber = GenericLengthOrNumber<Length, Number>;
 pub type Size = GenericSize<NonNegativeLengthPercentage>;
 
 impl Parse for Size {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        NonNegativeLengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Size::parse_quirky(context, input, AllowQuirks::No)
     }
@@ -1940,6 +1993,14 @@ impl Size {
 pub type MaxSize = GenericMaxSize<NonNegativeLengthPercentage>;
 
 impl Parse for MaxSize {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        NonNegativeLengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         MaxSize::parse_quirky(context, input, AllowQuirks::No)
     }
@@ -2018,6 +2079,14 @@ impl Margin {
 }
 
 impl Parse for Margin {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        LengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_quirky(context, input, AllowQuirks::No)
     }

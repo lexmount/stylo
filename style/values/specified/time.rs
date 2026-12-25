@@ -307,6 +307,16 @@ impl ToComputedValue for Time {
 }
 
 impl Parse for Time {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        _context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        NoCalcTime::parse_dimension(unit.value as f32, &unit.unit)
+            .ok()
+            .map(Self::new)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_with_clamping_mode(context, input, AllowedNumericType::All)
     }

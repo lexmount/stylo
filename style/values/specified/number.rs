@@ -181,6 +181,14 @@ impl ToTyped for Number {
 }
 
 impl Parse for Number {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        _context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        (unit.unit == "number").then(|| Self::new(unit.value as f32))
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         parse_number_with_clamping_mode(
             context,
@@ -350,6 +358,17 @@ impl Zero for Number {
 pub type NonNegativeNumber = NonNegative<Number>;
 
 impl Parse for NonNegativeNumber {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        if unit.value < 0. {
+            return None;
+        }
+        Number::from_typed_unit(context, unit).map(NonNegative)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         parse_number_with_clamping_mode(
             context,

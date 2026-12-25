@@ -125,6 +125,14 @@ impl<LengthPercentage: Zero> Zero for LengthPercentageOrAuto<LengthPercentage> {
 }
 
 impl<LengthPercentage: Parse> Parse for LengthPercentageOrAuto<LengthPercentage> {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        LengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_with(context, input, LengthPercentage::parse)
     }

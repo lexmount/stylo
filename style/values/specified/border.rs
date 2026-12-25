@@ -174,6 +174,14 @@ impl LineWidth {
 }
 
 impl Parse for LineWidth {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        NonNegativeLength::from_typed_unit(context, unit).map(Self::Length)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_quirky(context, input, AllowQuirks::No)
     }
@@ -226,6 +234,14 @@ impl BorderSideWidth {
 }
 
 impl Parse for BorderSideWidth {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        LineWidth::from_typed_unit(context, unit).map(Self)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_quirky(context, input, AllowQuirks::No)
     }
