@@ -177,6 +177,50 @@ mod tests {
     }
 
     #[test]
+    fn shadow_lists_resolve_only_the_color_and_remain_one_item() {
+        use crate::values::computed::Color;
+        use crate::values::computed::effects::{BoxShadow, SimpleShadow};
+        let mut style = initial_style();
+        let shadow = SimpleShadow {
+            color: Color::currentcolor(),
+            horizontal: Length::new(3.),
+            vertical: Length::new(4.),
+            blur: NonNegative(Length::new(5.)),
+        };
+        let mut boxes = style.clone_box_shadow();
+        boxes.0 = vec![BoxShadow {
+            base: shadow.clone(),
+            spread: Length::new(6.),
+            inset: true,
+        }]
+        .into_iter()
+        .collect();
+        let mut text = style.clone_text_shadow();
+        text.0 = crate::ArcSlice::from_iter([shadow.clone(), shadow].into_iter());
+        Arc::make_mut(&mut style)
+            .mutate_effects()
+            .set_box_shadow(boxes);
+        Arc::make_mut(&mut style)
+            .mutate_inherited_text()
+            .set_text_shadow(text);
+
+        let layer = "rgb(0, 0, 0) 3px 4px 5px";
+        for (id, expected) in [
+            (LonghandId::BoxShadow, format!("{layer} 6px inset")),
+            (LonghandId::TextShadow, format!("{layer}, {layer}")),
+        ] {
+            let mut seen = Vec::new();
+            let _ = style.visit_computed_items(id, &mut |item| {
+                assert!(item.reify().is_none());
+                seen.push(item.css_text());
+                ControlFlow::Continue(())
+            });
+            assert_eq!(seen, [expected]);
+        }
+        assert!(style.clone_text_shadow().0[0].color.is_currentcolor());
+    }
+
+    #[test]
     fn mixed_layers_are_independent_and_can_stop_early() {
         let mut style = initial_style();
         let px = |x| Size(NonNegative(LengthPercentage::new_length(Length::new(x))));
