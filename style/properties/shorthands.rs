@@ -692,27 +692,29 @@ pub mod vertical_align {
         }
     }
 
-    // Typed OM can represent the traditional single-component forms. Leave
-    // combinations of shift, alignment and baseline source as a shorthand.
-    #[cfg(feature = "moli")]
-    pub(crate) fn typed_component(
-        items: &[crate::properties::PropertyDeclaration],
-        explicit_shift: bool,
-    ) -> Option<&dyn crate::typed_om::StyleItem> {
-        if let Some(crate::properties::PropertyDeclaration::CSSWideKeyword(wide)) = items.first() {
+    // A single component can stand for the shorthand. An explicit numeric
+    // zero is distinct from the implicit initial shift.
+    #[cfg(feature = "servo")]
+    pub(crate) fn typed_component<'a>(
+        mut items: impl Iterator<Item = &'a crate::properties::PropertyDeclaration>,
+    ) -> Option<&'a dyn crate::typed_om::StyleItem> {
+        let first = items.next()?;
+        if let crate::properties::PropertyDeclaration::CSSWideKeyword(wide) = first {
             return Some(&wide.keyword);
         }
-        let parts = LonghandsToSerialize::from_iter(items.iter()).ok()?;
-        if *parts.baseline_source != BaselineSource::Auto {
-            return None;
-        }
-        if *parts.baseline_shift == BaselineShift::zero() && !explicit_shift {
+        let parts = LonghandsToSerialize::from_iter(std::iter::once(first).chain(items)).ok()?;
+        let default_source = *parts.baseline_source == BaselineSource::Auto;
+        let default_alignment = *parts.alignment_baseline == AlignmentBaseline::Baseline;
+        if !matches!(parts.baseline_shift, BaselineShift::Initial) {
+            if default_alignment && default_source {
+                return Some(parts.baseline_shift);
+            }
+        } else if default_source {
             return Some(parts.alignment_baseline);
+        } else if default_alignment {
+            return Some(parts.baseline_source);
         }
-        if *parts.alignment_baseline != AlignmentBaseline::Baseline {
-            return None;
-        }
-        Some(parts.baseline_shift)
+        None
     }
 
     impl<'a> ToCss for LonghandsToSerialize<'a> {

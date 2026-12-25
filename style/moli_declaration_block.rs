@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use cssparser::Parser;
 use servo_arc::Arc;
-use style_traits::{CssString, ParsingMode};
+use style_traits::{CssString, ParsingMode, ToCss};
 
 use crate::{
     context::QuirksMode,
@@ -331,6 +331,74 @@ impl CssMutationProjection {
     }
 }
 
+// Use the same expanded declarations for parse(), get() and getAll().
+// Only a complete, single component can stand in for a shorthand.
+fn visit_shorthand_item<'a>(
+    id: ShorthandId,
+    get: impl Fn(crate::properties::LonghandId) -> Option<&'a PropertyDeclaration>,
+    visit: &mut crate::typed_om::StyleItemVisitor<'_>,
+) -> std::ops::ControlFlow<()> {
+    use std::ops::ControlFlow::Continue;
+    let mut ids = id.longhands();
+    let Some(first) = ids.next() else {
+        return Continue(());
+    };
+    let Some(start) = get(first) else {
+        return Continue(());
+    };
+    if let Some(keyword) = start.get_css_wide_keyword() {
+        if ids
+            .all(|id| get(id).and_then(PropertyDeclaration::get_css_wide_keyword) == Some(keyword))
+        {
+            return visit(&keyword);
+        }
+        return Continue(());
+    }
+    if id == ShorthandId::VerticalAlign {
+        return crate::properties::shorthands::vertical_align::typed_component(
+            id.longhands().filter_map(get),
+        )
+        .map_or(Continue(()), visit);
+    }
+    let Some(second) = ids.next() else {
+        return Continue(());
+    };
+    if ids.next().is_some()
+        || !first.is_logical()
+        || !second.is_logical()
+        || first.logical_group().is_none()
+        || first.logical_group() != second.logical_group()
+    {
+        return Continue(());
+    }
+    let Some(end) = get(second) else {
+        return Continue(());
+    };
+    let (mut left, mut right) = (String::new(), String::new());
+    if start.to_css(&mut left).is_ok() && end.to_css(&mut right).is_ok() && left == right {
+        return start.visit_specified_items(visit);
+    }
+    Continue(())
+}
+
+impl PropertyDeclarationBlock {
+    /// Visit the scalar Typed OM item of a complete CSSOM shorthand.
+    pub fn visit_shorthand_item(
+        &self,
+        id: ShorthandId,
+        visit: &mut crate::typed_om::StyleItemVisitor<'_>,
+    ) -> std::ops::ControlFlow<()> {
+        visit_shorthand_item(
+            id,
+            |longhand| {
+                self.get(PropertyDeclarationId::Longhand(longhand))
+                    .map(|(decl, _)| decl)
+            },
+            visit,
+        )
+    }
+}
+
 /// A property parsed once in its style rule context, including any expanded
 /// longhands. An empty value represents a CSSOM removal.
 pub struct ParsedCssomProperty {
@@ -442,16 +510,17 @@ impl ParsedCssomProperty {
             // A pending substitution is shared by the expanded longhands.
             // Visit the original token stream once for the whole declaration.
             [PropertyDeclaration::WithVariables(decl), ..] => visit(&decl.value.variable_value),
-            [value] if self.property.as_shorthand().is_err() => value.visit_specified_items(visit),
-            #[cfg(feature = "moli")]
-            items if self.property.as_shorthand().ok() == Some(ShorthandId::VerticalAlign) => {
-                crate::properties::shorthands::vertical_align::typed_component(
-                    items,
-                    !self.specified_items.is_empty(),
-                )
-                .map_or(std::ops::ControlFlow::Continue(()), visit)
+            [value] if self.property.as_shorthand().is_err() => {
+                CssomDeclaration::Property(value).visit_specified_items(visit)
             },
-            _ => std::ops::ControlFlow::Continue(()),
+            _ => match self.property.as_shorthand() {
+                Ok(id) => visit_shorthand_item(
+                    id,
+                    |longhand| self.find_declaration(PropertyDeclarationId::Longhand(longhand)),
+                    visit,
+                ),
+                _ => std::ops::ControlFlow::Continue(()),
+            },
         }
     }
 
@@ -553,7 +622,8 @@ impl ParsedCssomProperty {
         Some(value)
     }
 
-    fn find_declaration(&self, id: PropertyDeclarationId<'_>) -> Option<&PropertyDeclaration> {
+    /// Look up a specified longhand before shorthand serialization.
+    pub fn find_declaration(&self, id: PropertyDeclarationId<'_>) -> Option<&PropertyDeclaration> {
         self.declarations
             .declarations
             .iter()
@@ -1355,6 +1425,35 @@ mod tests {
             CssSetResult::ParseError
         );
         assert_eq!(block.css_text(), "box-sizing: content-box;");
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn shorthand_snapshots_distinguish_scalars_and_compound_values() {
+        use super::StyleMapValue;
+        use crate::properties::ShorthandId;
+        use crate::typed_om::TypedValue;
+
+        static_prefs::set_pref!("layout.unimplemented", true);
+        let block = parse_declaration_block(
+            "margin: initial; vertical-align: calc(0% + 0%); padding-inline: 1px 2px;",
+        );
+        assert!(matches!(
+            block.block.shorthand_style_value(ShorthandId::Margin),
+            Some(StyleMapValue::Typed(TypedValue::Keyword(_)))
+        ));
+        assert!(matches!(
+            block
+                .block
+                .shorthand_style_value(ShorthandId::VerticalAlign),
+            Some(StyleMapValue::SpecifiedCalculation(_))
+        ));
+        assert!(matches!(
+            block
+                .block
+                .shorthand_style_value(ShorthandId::PaddingInline),
+            Some(StyleMapValue::Opaque(_))
+        ));
     }
 
     #[cfg(feature = "moli")]
