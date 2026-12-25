@@ -303,7 +303,9 @@ impl PropertyDeclaration {
         match *self {
             <% lists = {p.camel_case for p in data.longhands if p.typed_om_list} %>
             % for variant in data.declaration_variants:
-            % if variant["name"] in lists:
+            % if variant["name"] in ("AnimationTimingFunction", "TransitionTimingFunction"):
+            Self::${variant["name"]}(ref value) => crate::typed_om::visit_easings(value, &value.0, visit),
+            % elif variant["name"] in lists:
             Self::${variant["name"]}(ref value) => crate::typed_om::visit_list(value, &value.0, visit),
             % else:
             Self::${variant["name"]}(ref value) => visit(value),
@@ -337,6 +339,9 @@ impl PropertyDeclaration {
         match self {
             % for p in data.longhands:
             % if p.typed_om_list:
+            % if p.predefined_type == "TimingFunction":
+            Self::${p.camel_case}(value) if crate::typed_om::easings_are_opaque(&value.0) => self.clone(),
+            % endif
             Self::${p.camel_case}(value) if value.0.len() > 1 => {
                 let item = value.0[index].clone();
                 Self::${p.camel_case}(longhands::${p.ident}::SpecifiedValue(vec![item].into()).maybe_boxed())
@@ -2143,6 +2148,11 @@ impl ComputedValues {
                     let value = longhands::${prop.ident}::SpecifiedValue::from_computed_value(&shadows);
                     PropertyDeclaration::${prop.camel_case}(value.maybe_boxed())
                 })
+            },
+            % elif prop.predefined_type == "TimingFunction":
+            LonghandId::${prop.camel_case} => {
+                let value = &${field};
+                crate::typed_om::visit_easings(value, &value.0, &mut |item| visit(item, &single))
             },
             % elif prop.typed_om_list:
             LonghandId::${prop.camel_case} => {
