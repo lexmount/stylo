@@ -24,6 +24,7 @@ pub(crate) use items::visit_list;
 #[cfg(feature = "servo")]
 pub use items::{StyleItem, StyleItemVisitor};
 
+pub mod expression;
 pub mod numeric;
 pub mod numeric_declaration;
 pub mod numeric_type;

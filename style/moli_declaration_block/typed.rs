@@ -18,28 +18,6 @@ pub enum TypedInput {
     Image(String),
 }
 
-/// Absolute conversions for double-precision Typed OM values. Relative
-/// dimensions are independent and do not require layout.
-pub fn canonical_unit(unit: &str) -> (&str, f64) {
-    match unit {
-        "in" => ("px", 96.0),
-        "cm" => ("px", 96.0 / 2.54),
-        "mm" => ("px", 96.0 / 25.4),
-        "q" => ("px", 96.0 / 101.6),
-        "pt" => ("px", 96.0 / 72.0),
-        "pc" => ("px", 16.0),
-        "rad" => ("deg", 180.0 / std::f64::consts::PI),
-        "grad" => ("deg", 0.9),
-        "turn" => ("deg", 360.0),
-        "ms" => ("s", 0.001),
-        "khz" => ("hz", 1000.0),
-        "dpi" => ("dppx", 1.0 / 96.0),
-        "dpcm" => ("dppx", 2.54 / 96.0),
-        "x" => ("dppx", 1.0),
-        _ => (unit, 1.0),
-    }
-}
-
 impl ParsedCssomProperty {
     /// Prepare a replacement in the destination's actual parser context.
     /// For append, borrow the previous declaration after script conversions.

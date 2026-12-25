@@ -22,7 +22,9 @@ use crate::{
 #[cfg(feature = "moli")]
 mod typed;
 #[cfg(feature = "moli")]
-pub use typed::{TypedInput, canonical_unit};
+pub use crate::typed_om::sum_value::canonical_unit;
+#[cfg(feature = "moli")]
+pub use typed::TypedInput;
 #[cfg(feature = "moli")]
 mod values;
 #[cfg(feature = "moli")]
