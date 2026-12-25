@@ -236,7 +236,7 @@ fn combine(kind: Kind, args: &[&[Term]], budget: &mut Budget) -> Result<Vec<Term
 pub struct SumValue(Vec<Term>);
 
 impl SumValue {
-    /// Evaluate one numeric expression, keeping shared operands and full precision.
+    /// Evaluate one type-checked numeric expression, keeping shared operands and full precision.
     pub fn from_nodes(nodes: &[NumericNode]) -> Result<Self, Error> {
         let mut budget = Budget(MAX_WORK);
         let order = NumericNode::postorder(nodes)?;
@@ -274,7 +274,7 @@ impl SumValue {
         };
         term.clone()
             .into_unit()?
-            .convert(unit)
+            .convert(&unit.to_ascii_lowercase())
             .ok_or(Error::Incompatible)
     }
 
@@ -292,21 +292,26 @@ impl SumValue {
             return Ok(values);
         }
         let mut result = Vec::with_capacity(names.len());
-        for &name in names {
-            NumericType::try_from_unit(name).map_err(|_| Error::Incompatible)?;
+        let mut sum_type = None;
+        for name in names {
+            let name = name.to_ascii_lowercase();
+            let ty = NumericType::try_from_unit(&name).map_err(|_| Error::Incompatible)?;
+            sum_type = Some(match sum_type {
+                None => ty,
+                Some(acc) => {
+                    NumericType::add_two_types(&acc, &ty).map_err(|_| Error::Incompatible)?
+                },
+            });
             let mut value = 0.;
             values.retain(|term| {
-                if let Some(converted) = term.convert(name) {
+                if let Some(converted) = term.convert(&name) {
                     value += converted;
                     false
                 } else {
                     true
                 }
             });
-            result.push(NumericUnit {
-                value,
-                unit: name.to_owned(),
-            });
+            result.push(NumericUnit { value, unit: name });
         }
         if values.is_empty() {
             Ok(result)
@@ -324,9 +329,7 @@ impl SumValue {
 
     /// Convert to a style-engine sum after matching all requested units.
     pub fn to_units(&self, units: &[&str]) -> Result<MathSum, ()> {
-        let names: Vec<_> = units.iter().map(|s| s.to_ascii_lowercase()).collect();
-        let units = names.iter().map(String::as_str).collect::<Vec<_>>();
-        let values = self.to_doubles(&units).map_err(|_| ())?;
+        let values = self.to_doubles(units).map_err(|_| ())?;
         MathSum::try_from_numeric_values(
             values
                 .into_iter()
@@ -367,7 +370,9 @@ mod tests {
             unit(0.5, "px"),
         ])
         .unwrap();
-        assert_eq!(sum.to_double("px"), Ok(16777217.));
+        assert_eq!(sum.to_double("PX"), Ok(16777217.));
+        assert_eq!(sum.to_doubles(&["PX"]).unwrap()[0].unit, "px");
+        assert!(sum.to_doubles(&["px", "s"]).is_err());
         let sum = SumValue::from_nodes(&[
             Math(Kind::Product, vec![1, 2]),
             unit(1., "in"),

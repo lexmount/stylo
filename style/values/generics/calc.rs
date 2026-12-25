@@ -1451,7 +1451,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 } else {
                     return Err(());
                 };
-                Ok((radians.sin(), NumericType::number().make_consistent_with(&ty)?))
+                Ok((
+                    radians.sin(),
+                    NumericType::number().make_consistent_with(&ty)?,
+                ))
             },
             Self::Cos(c) => {
                 let (value, ty) = c.resolve_internal(leaf_to_output_fn)?;
@@ -1462,7 +1465,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 } else {
                     return Err(());
                 };
-                Ok((radians.cos(), NumericType::number().make_consistent_with(&ty)?))
+                Ok((
+                    radians.cos(),
+                    NumericType::number().make_consistent_with(&ty)?,
+                ))
             },
             Self::Tan(c) => {
                 let (value, ty) = c.resolve_internal(leaf_to_output_fn)?;
@@ -1473,7 +1479,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 } else {
                     return Err(());
                 };
-                Ok((radians.tan(), NumericType::number().make_consistent_with(&ty)?))
+                Ok((
+                    radians.tan(),
+                    NumericType::number().make_consistent_with(&ty)?,
+                ))
             },
             Self::Asin(c) => {
                 let (value, ty) = c.resolve_internal(leaf_to_output_fn)?;
@@ -1500,7 +1509,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 let (a, a_ty) = a.resolve_internal(leaf_to_output_fn)?;
                 let (b, b_ty) = b.resolve_internal(leaf_to_output_fn)?;
                 let input_ty = NumericType::add_two_types(&a_ty, &b_ty)?;
-                Ok((a.atan2(b).to_degrees(), NumericType::angle().make_consistent_with(&input_ty)?))
+                Ok((
+                    a.atan2(b).to_degrees(),
+                    NumericType::angle().make_consistent_with(&input_ty)?,
+                ))
             },
             Self::Pow(a, b) => {
                 let (a, a_ty) = a.resolve_internal(leaf_to_output_fn)?;
@@ -2560,22 +2572,15 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 dest.write_str("progress(")?;
                 true
             },
-            Self::Negate(_) => {
-                // We never generate a [`Negate`] node as the root of a calculation, only inside
-                // [`Sum`] nodes as a child. Because negate nodes are handled by the [`Sum`] node
-                // directly (see below), this node will never be serialized.
-                debug_assert!(
-                    false,
-                    "We never serialize Negate nodes as they are handled inside Sum nodes."
-                );
-                dest.write_str("(-1 * ")?;
-                true
-            },
-            Self::Invert(_) => {
+            Self::Negate(_) | Self::Invert(_) => {
                 if matches!(level, ArgumentLevel::CalculationRoot) {
                     dest.write_str("calc")?;
                 }
-                dest.write_str("(1 / ")?;
+                dest.write_str(if matches!(self, Self::Negate(_)) {
+                    "(-1 * "
+                } else {
+                    "(1 / "
+                })?;
                 true
             },
             Self::Sum(_) | Self::Product(_) => match level {
@@ -2780,25 +2785,16 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 },
                 _ => Err(()),
             },
-            Self::Negate(_) => {
-                // We never generate a [`Negate`] node as the root of a calculation, only inside
-                // [`Sum`] nodes as a child. Because negate nodes are handled by the [`Sum`] node
-                // directly (see below), this node will never be reified.
-                debug_assert!(
-                    false,
-                    "We never reify Negate nodes as they are handled inside Sum nodes."
-                );
-
-                Err(())
-            },
-            Self::Invert(ref value) => {
+            Self::Negate(ref value) | Self::Invert(ref value) => {
                 let inner = CalcNodeWithLevel::nested(value)
                     .to_numeric_value()
                     .ok_or(())?;
-
-                dest.push(TypedValue::Numeric(NumericValue::Math(MathValue::Invert(
-                    MathInvert::from_numeric_value(inner),
-                ))));
+                let op = if matches!(self, Self::Negate(_)) {
+                    MathValue::Negate(MathNegate::from_numeric_value(inner))
+                } else {
+                    MathValue::Invert(MathInvert::from_numeric_value(inner))
+                };
+                dest.push(TypedValue::Numeric(NumericValue::Math(op)));
                 Ok(())
             },
             Self::Sum(ref children) => {

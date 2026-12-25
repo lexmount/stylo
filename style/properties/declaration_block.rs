@@ -7,10 +7,10 @@
 #![deny(missing_docs)]
 
 use super::{
-    property_counts, AllShorthand, ComputedValues, LogicalGroupSet, LonghandIdSet,
-    LonghandIdSetIterator, NonCustomPropertyId, NonCustomPropertyIdSet, PropertyDeclaration,
-    PropertyDeclarationId, PropertyId, ShorthandId, SourcePropertyDeclaration,
-    SourcePropertyDeclarationDrain, SubpropertiesVec,
+    AllShorthand, ComputedValues, LogicalGroupSet, LonghandIdSet, LonghandIdSetIterator,
+    NonCustomPropertyId, NonCustomPropertyIdSet, PropertyDeclaration, PropertyDeclarationId,
+    PropertyId, ShorthandId, SourcePropertyDeclaration, SourcePropertyDeclarationDrain,
+    SubpropertiesVec, property_counts,
 };
 
 use crate::context::{QuirksMode, TreeCountingCaches};
@@ -20,8 +20,8 @@ use crate::dom::{AttributeTracker, DummyElementContext};
 use crate::error_reporting::{ContextualParseError, ParseErrorReporter};
 use crate::parser::ParserContext;
 use crate::properties::{
-    animated_properties::{AnimationValue, AnimationValueMap},
     StyleBuilder,
+    animated_properties::{AnimationValue, AnimationValueMap},
 };
 use crate::rule_cache::RuleCacheConditions;
 use crate::rule_tree::RuleCascadeFlags;
@@ -34,8 +34,8 @@ use crate::stylist::Stylist;
 use crate::typed_om::TypedValueList;
 use crate::values::computed::Context;
 use cssparser::{
-    parse_important, AtRuleParser, CowRcStr, DeclarationParser, Delimiter, ParseErrorKind, Parser,
-    ParserState, QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, SourceLocation,
+    AtRuleParser, CowRcStr, DeclarationParser, Delimiter, ParseErrorKind, Parser, ParserState,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, SourceLocation, parse_important,
 };
 use itertools::Itertools;
 use selectors::SelectorList;
@@ -55,11 +55,11 @@ use thin_vec::ThinVec;
 #[cfg(feature = "moli")]
 mod compact_all;
 #[cfg(feature = "moli")]
-mod specified_units;
+mod specified_items;
 #[cfg(feature = "moli")]
 use compact_all::CompactAll;
 #[cfg(feature = "moli")]
-pub use specified_units::SpecifiedUnit;
+pub use specified_items::SpecifiedUnit;
 
 /// A set of property declarations including animations and transitions.
 #[derive(Default)]
@@ -267,10 +267,10 @@ pub struct PropertyDeclarationBlock {
     #[cfg(feature = "moli")]
     compact_all: Option<Box<CompactAll>>,
 
-    // Only populated for CSSUnitValue writes which lose information during
+    // Only populated for Typed OM writes which lose information during
     // property parsing. No per-longhand allocation on ordinary declarations.
     #[cfg(feature = "moli")]
-    specified_units: ThinVec<specified_units::PropertyUnits>,
+    specified_items: ThinVec<specified_items::PropertyItems>,
 
     /// Whether this declaration block may be mutated by CSSOM without copying.
     /// Set when a declaration is shared across elements and needs to be copied, even when not in
@@ -293,7 +293,7 @@ impl to_shmem::ToShmem for PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: ManuallyDrop::into_inner(self.compact_all.to_shmem(builder)?),
             #[cfg(feature = "moli")]
-            specified_units: ManuallyDrop::into_inner(self.specified_units.to_shmem(builder)?),
+            specified_items: ManuallyDrop::into_inner(self.specified_items.to_shmem(builder)?),
             immutable,
         }))
     }
@@ -308,7 +308,7 @@ impl Clone for PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: self.compact_all.clone(),
             #[cfg(feature = "moli")]
-            specified_units: self.specified_units.clone(),
+            specified_items: self.specified_items.clone(),
             immutable: AtomicBool::new(false),
         }
     }
@@ -320,7 +320,7 @@ impl PartialEq for PropertyDeclarationBlock {
         // need to compare them explicitly.
         // immutable doesn't matter for equality either.
         #[cfg(feature = "moli")]
-        if self.compact_all != other.compact_all || self.specified_units != other.specified_units {
+        if self.compact_all != other.compact_all || self.specified_items != other.specified_items {
             return false;
         }
         self.declarations == other.declarations
@@ -473,7 +473,7 @@ impl PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: None,
             #[cfg(feature = "moli")]
-            specified_units: ThinVec::new(),
+            specified_items: ThinVec::new(),
             immutable: AtomicBool::new(false),
         }
     }
@@ -491,7 +491,7 @@ impl PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: None,
             #[cfg(feature = "moli")]
-            specified_units: ThinVec::new(),
+            specified_items: ThinVec::new(),
             immutable: AtomicBool::new(false),
         }
     }
@@ -1074,10 +1074,10 @@ impl PropertyDeclarationBlock {
         // Execute updates and appends.
         for (decl, update) in drain.declarations.zip_eq(updates.updates.iter()) {
             #[cfg(feature = "moli")]
-            if !self.specified_units.is_empty() {
+            if !self.specified_items.is_empty() {
                 // Even an equal CSSOM assignment replaces the author's typed
                 // input. A shorthand also resets its untouched longhands.
-                self.discard_units_for(decl.id().as_longhand());
+                self.discard_items_for(decl.id().as_longhand());
             }
             match *update {
                 DeclarationUpdate::None => {},
@@ -1130,8 +1130,8 @@ impl PropertyDeclarationBlock {
             all.invalidate();
         }
         #[cfg(feature = "moli")]
-        if !self.specified_units.is_empty() {
-            self.discard_units_for(self.declarations[index].id().as_longhand());
+        if !self.specified_items.is_empty() {
+            self.discard_items_for(self.declarations[index].id().as_longhand());
         }
         self.declarations_importance.remove(index);
         self.declarations.remove(index);
@@ -1143,7 +1143,7 @@ impl PropertyDeclarationBlock {
         #[cfg(feature = "moli")]
         {
             self.compact_all = None;
-            self.specified_units.clear();
+            self.specified_items.clear();
         }
         self.declarations_importance.clear();
         self.declarations.clear();
@@ -1165,9 +1165,11 @@ impl PropertyDeclarationBlock {
             self.remove_all();
             return;
         }
-        debug_assert!(self.declarations[first_declaration]
-            .id()
-            .is_or_is_longhand_of(property));
+        debug_assert!(
+            self.declarations[first_declaration]
+                .id()
+                .is_or_is_longhand_of(property)
+        );
 
         self.remove_declaration_at(first_declaration);
 
@@ -1274,7 +1276,7 @@ impl PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: None,
             #[cfg(feature = "moli")]
-            specified_units: ThinVec::new(),
+            specified_items: ThinVec::new(),
             immutable: AtomicBool::new(false),
         }
     }
@@ -1814,7 +1816,10 @@ impl<'i> DeclarationParserState<'i> {
         #[cfg(feature = "moli")]
         {
             self.parsed_declaration_count += self.declarations.declarations.len()
-                + usize::from(!matches!(self.declarations.all_shorthand, AllShorthand::NotSet));
+                + usize::from(!matches!(
+                    self.declarations.all_shorthand,
+                    AllShorthand::NotSet
+                ));
         }
         self.output_block
             .extend(self.declarations.drain(), self.importance);
