@@ -48,7 +48,6 @@ use std::{
 use style_traits::{
     CssString, CssWriter, KeywordsCollectFn, ParseError, ParsingMode, SpecifiedValueInfo, ToCss,
 };
-use thin_vec::ThinVec;
 
 bitflags! {
     /// A set of flags for properties.
@@ -166,7 +165,7 @@ pub struct WideKeywordDeclaration {
 // XXX Switch back to ToTyped derive once it can automatically handle structs
 // Tracking in bug 1991631
 impl ToTyped for WideKeywordDeclaration {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         self.keyword.to_typed(dest)
     }
 }
@@ -206,7 +205,7 @@ impl ToCss for SystemFontDeclaration {
 }
 
 impl ToTyped for SystemFontDeclaration {
-    fn to_typed(&self, _: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, _: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         Err(())
     }
 }
@@ -235,7 +234,7 @@ pub enum CustomDeclarationValue {
 }
 
 impl ToTyped for CustomDeclarationValue {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self {
             Self::Unparsed(value) => value.to_typed(dest),
             Self::Parsed(value) => value.to_typed(dest),
@@ -1709,7 +1708,7 @@ impl ToCss for UnparsedValue {
 }
 
 impl ToTyped for UnparsedValue {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.from_shorthand.is_none() {
             self.variable_value.to_typed(dest)?;
             return Ok(());

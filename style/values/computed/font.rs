@@ -7,7 +7,7 @@
 use crate::Atom;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{ToTyped, TypedValue};
+use crate::typed_om::ToTyped;
 use crate::values::CSSInteger;
 use crate::values::animated::ToAnimatedValue;
 use crate::values::computed::{
@@ -29,7 +29,6 @@ use num_traits::abs;
 use num_traits::cast::AsPrimitive;
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, ParseError, StyleParseErrorKind, ToCss};
-use thin_vec::ThinVec;
 
 pub use crate::values::computed::Length as MozScriptMinSize;
 pub use crate::values::specified::Integer as SpecifiedInteger;
@@ -177,7 +176,7 @@ impl ToCss for FontWeight {
 }
 
 impl ToTyped for FontWeight {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         self.value().to_typed(dest)
     }
 }
@@ -1156,10 +1155,7 @@ where
 pub struct FontLanguageOverride(pub u32);
 
 impl crate::typed_om::ToTyped for FontLanguageOverride {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.0 != 0 {
             return Err(());
         }
@@ -1376,10 +1372,7 @@ impl ToCss for FontStyle {
 }
 
 impl crate::typed_om::ToTyped for FontStyle {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let keyword = if *self == Self::NORMAL {
             "normal"
         } else if *self == Self::ITALIC {
@@ -1576,7 +1569,7 @@ impl ToCss for FontWidth {
 }
 
 impl ToTyped for FontWidth {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self.as_keyword() {
             Some(keyword) => keyword.to_typed(dest),
             None => self.to_percentage().to_typed(dest),

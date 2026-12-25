@@ -416,7 +416,7 @@ impl ToCss for SpecifiedValue {
 }
 
 impl ToTyped for SpecifiedValue {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let unparsed_value = reify_variable_value(self)?;
         dest.push(TypedValue::Unparsed(unparsed_value));
         Ok(())

@@ -15,7 +15,6 @@ use cssparser::{match_ignore_ascii_case, Parser};
 use selectors::parser::SelectorParseErrorKind;
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ParseError, StyleParseErrorKind, ToCss};
-use thin_vec::ThinVec;
 
 /// A specified value for the `background-size` property.
 pub type BackgroundSize = GenericBackgroundSize<NonNegativeLengthPercentage>;
@@ -124,7 +123,7 @@ impl ToCss for BackgroundRepeat {
 }
 
 impl ToTyped for BackgroundRepeat {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match (self.0, self.1) {
             (BackgroundRepeatKeyword::Repeat, BackgroundRepeatKeyword::NoRepeat) => {
                 dest.push(TypedValue::Keyword(KeywordValue(CssString::from(

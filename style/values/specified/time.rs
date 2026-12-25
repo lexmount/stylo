@@ -19,7 +19,6 @@ use style_traits::values::specified::AllowedNumericType;
 use style_traits::{
     CssString, CssWriter, ParseError, SpecifiedValueInfo, StyleParseErrorKind, ToCss,
 };
-use thin_vec::ThinVec;
 
 /// A time unit.
 #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq, ToShmem)]
@@ -149,7 +148,7 @@ impl ToComputedValue for NoCalcTime {
 }
 
 impl ToTyped for NoCalcTime {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let numeric_value = NumericValue::Unit(UnitValue {
             numeric_type: NumericType::time(),
             value: self.unitless_value(),
@@ -182,7 +181,7 @@ impl ToCss for Time {
 }
 
 impl ToTyped for Time {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self.0.unpack() {
             Unpacked::Inline(unit, value) => NoCalcTime::new(unit, value).to_typed(dest),
             Unpacked::Boxed(calc) => calc.to_typed(dest),

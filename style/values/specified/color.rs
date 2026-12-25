@@ -29,7 +29,6 @@ use style_traits::{
     owned_slice::OwnedSlice, CssString, CssType, CssWriter, KeywordsCollectFn, ParseError,
     SpecifiedValueInfo, StyleParseErrorKind, ToCss,
 };
-use thin_vec::ThinVec;
 
 /// A specified color-mix().
 pub type ColorMix = GenericColorMix<Color, Percentage>;
@@ -664,7 +663,7 @@ impl ToCss for Color {
 }
 
 impl ToTyped for Color {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match *self {
             Color::CurrentColor => {
                 dest.push(TypedValue::Keyword(KeywordValue(CssString::from(

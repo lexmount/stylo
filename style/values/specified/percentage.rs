@@ -6,7 +6,7 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{ToTyped, TypedValue};
+use crate::typed_om::ToTyped;
 use crate::values::computed::percentage::Percentage as ComputedPercentage;
 use crate::values::computed::{Context, ToComputedValue};
 use crate::values::generics::{NonNegative, Optional};
@@ -18,7 +18,6 @@ use cssparser::{Parser, Token};
 use std::fmt::{self, Write};
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{CssWriter, ParseError, SpecifiedValueInfo, ToCss};
-use thin_vec::ThinVec;
 
 /// A percentage value, where [0 .. 100%] maps to [0.0 .. 1.0]
 #[derive(Clone, Copy, Debug, Default, MallocSizeOf, PartialEq, ToShmem)]
@@ -37,7 +36,7 @@ impl ToCss for NoCalcPercentage {
 }
 
 impl ToTyped for NoCalcPercentage {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         reify_percentage(self.0, dest)
     }
 }
@@ -127,7 +126,7 @@ impl ToCss for Percentage {
 }
 
 impl ToTyped for Percentage {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self.0.unpack() {
             Unpacked::Inline((), p) => NoCalcPercentage(p).to_typed(dest),
             Unpacked::Boxed(calc) => calc.to_typed(dest),

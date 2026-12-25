@@ -10,7 +10,7 @@ use crate::color::AbsoluteColor;
 use crate::color::parsing::ChannelKeyword;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{NumericBaseType, NumericType, ToTyped, TypedValue};
+use crate::typed_om::{NumericBaseType, NumericType, ToTyped};
 use crate::values::computed::{self, ToComputedValue};
 use crate::values::generics::Optional;
 use crate::values::generics::calc::{
@@ -39,7 +39,6 @@ use strum::IntoEnumIterator;
 use strum_macros::{AsRefStr, EnumIter};
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{ParseError, SpecifiedValueInfo, StyleParseErrorKind};
-use thin_vec::ThinVec;
 
 /// The name of the mathematical function that we're parsing.
 #[derive(AsRefStr, Clone, Copy, Debug, EnumIter, Parse)]
@@ -192,7 +191,7 @@ impl style_traits::ToCss for RandomRange {
 }
 
 impl ToTyped for Leaf {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match *self {
             Self::Length(ref l) => l.to_typed(dest),
             Self::Number(n) => n.to_typed(dest),

@@ -15,7 +15,6 @@ use cssparser::Parser;
 use std::fmt::{self, Write};
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{CssString, CssWriter, ParseError, StyleParseErrorKind, ToCss};
-use thin_vec::ThinVec;
 
 /// A `<grid-line>` type.
 ///
@@ -44,7 +43,7 @@ pub struct GenericGridLine<Integer> {
 }
 
 impl<Integer: PartialEq + Zero> ToTyped for GenericGridLine<Integer> {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.is_auto() {
             dest.push(TypedValue::Keyword(crate::typed_om::KeywordValue(
                 "auto".into(),
@@ -272,7 +271,7 @@ impl ToCss for Flex {
 }
 
 impl ToTyped for Flex {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let numeric_type = NumericType::flex();
         let value = self.0;
         let unit = CssString::from("fr");
@@ -443,7 +442,7 @@ impl<L: ToCss> ToCss for TrackSize<L> {
 }
 
 impl<L: ToTyped> ToTyped for TrackSize<L> {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match *self {
             TrackSize::Breadth(ref breadth) => breadth.to_typed(dest),
             _ => Err(()),
@@ -746,7 +745,7 @@ impl<L: ToTyped, I: ToTyped> ToTyped for TrackList<L, I> {
     // should be reified into Typed OM. The current behavior follows existing
     // WPT coverage (grid-template-columns-rows.html). Syncing spec with UA/WPT
     // behavior tracked in https://github.com/w3c/csswg-drafts/issues/13907
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.values.len() != 1 {
             return Err(());
         }

@@ -6,7 +6,7 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{NumericBaseType, ToTyped, TypedValue};
+use crate::typed_om::{NumericBaseType, ToTyped};
 use crate::values::computed::transform::DirectionVector;
 use crate::values::computed::{Context, ToComputedValue};
 use crate::values::generics::transform::IsParallelTo;
@@ -23,7 +23,6 @@ use cssparser::{Parser, Token};
 use std::fmt::{self, Write};
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{CssWriter, ParseError, ParsingMode, SpecifiedValueInfo, ToCss};
-use thin_vec::ThinVec;
 
 /// Parse a `<number>` value, with a given clamping mode.
 pub fn parse_number_with_clamping_mode(
@@ -172,7 +171,7 @@ impl ToCss for Number {
 }
 
 impl ToTyped for Number {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self.0.unpack() {
             Unpacked::Inline((), v) => NoCalcNumber(v).to_typed(dest),
             Unpacked::Boxed(ref calc) => calc.to_typed(dest),
@@ -584,7 +583,7 @@ impl ToCss for Integer {
 }
 
 impl ToTyped for Integer {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self.0.unpack() {
             Unpacked::Inline((), n) => n.to_typed(dest),
             Unpacked::Boxed(ref calc) => calc.to_typed(dest),

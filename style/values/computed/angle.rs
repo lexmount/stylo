@@ -13,7 +13,6 @@ use std::f64::consts::PI;
 use std::fmt::{self, Write};
 use std::ops::{AddAssign, Neg};
 use style_traits::{CssString, CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 /// A computed angle in degrees.
 #[derive(
@@ -44,7 +43,7 @@ impl ToCss for Angle {
 }
 
 impl ToTyped for Angle {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         dest.push(TypedValue::Numeric(NumericValue::Unit(UnitValue {
             numeric_type: NumericType::angle(),
             value: self.degrees(),

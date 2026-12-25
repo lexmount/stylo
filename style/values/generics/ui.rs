@@ -5,11 +5,10 @@
 //! Generic values for UI properties.
 
 use crate::derives::*;
-use crate::typed_om::{ToTyped, TypedValue};
+use crate::typed_om::ToTyped;
 use crate::values::specified::ui::CursorKind;
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 /// A generic value for the `cursor` property.
 ///
@@ -63,7 +62,7 @@ impl<Image> ToTyped for Cursor<Image> {
     // reified into Typed OM. The current behavior follows existing WPT
     // coverage (cursor.html). Syncing spec with UA/WPT behavior tracked in
     // https://github.com/w3c/csswg-drafts/issues/13907
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if !self.images.is_empty() {
             return Err(());
         }

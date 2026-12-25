@@ -38,7 +38,6 @@ use style_traits::values::specified::AllowedNumericType;
 use style_traits::{
     CssString, CssWriter, ParseError, ParsingMode, SpecifiedValueInfo, StyleParseErrorKind, ToCss,
 };
-use thin_vec::ThinVec;
 
 pub use super::image::Image;
 pub use super::image::{EndingShape as GradientEndingShape, Gradient};
@@ -1060,7 +1059,7 @@ impl ToCss for NoCalcLength {
 }
 
 impl ToTyped for NoCalcLength {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let numeric_type = NumericType::length();
         let value = self.unitless_value();
         let unit = CssString::from(self.unit());
@@ -1120,7 +1119,7 @@ impl ToCss for Length {
 }
 
 impl ToTyped for Length {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self.0.unpack() {
             Unpacked::Inline(unit, value) => NoCalcLength::new(unit, value).to_typed(dest),
             Unpacked::Boxed(calc) => calc.to_typed(dest),

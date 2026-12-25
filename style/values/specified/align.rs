@@ -103,10 +103,7 @@ impl AlignFlags {
 }
 
 impl crate::typed_om::ToTyped for AlignFlags {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         use crate::typed_om::{KeywordValue, TypedValue};
         if *self == Self::LAST_BASELINE || (!self.flags().is_empty() && *self != Self::LEGACY) {
             return Err(());

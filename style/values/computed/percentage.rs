@@ -5,14 +5,13 @@
 //! Computed percentages.
 
 use crate::derives::*;
-use crate::typed_om::{ToTyped, TypedValue};
+use crate::typed_om::ToTyped;
 use crate::values::generics::{ClampToNonNegative, NonNegative};
 use crate::values::specified::percentage::ToPercentage;
 use crate::values::{reify_percentage, serialize_normalized_percentage, CSSFloat};
 use crate::Zero;
 use std::fmt;
 use style_traits::{CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 /// A computed percentage.
 #[derive(
@@ -126,7 +125,7 @@ impl ToCss for Percentage {
 }
 
 impl ToTyped for Percentage {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         reify_percentage(self.0, dest)
     }
 }

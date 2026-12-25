@@ -12,7 +12,6 @@ use crate::values::specified::animation as specified;
 use crate::values::CSSFloat;
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 pub use crate::values::specified::animation::{
     AnimationComposition, AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState,
@@ -83,7 +82,7 @@ impl ToCss for AnimationIterationCount {
 }
 
 impl ToTyped for AnimationIterationCount {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.0.is_infinite() {
             dest.push(TypedValue::Keyword(KeywordValue(CssString::from(
                 "infinite",

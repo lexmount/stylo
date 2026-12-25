@@ -24,7 +24,6 @@ use num_traits::FromPrimitive;
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, KeywordsCollectFn, ParseError /*CssString*/};
 use style_traits::{SpecifiedValueInfo, StyleParseErrorKind, ToCss};
-use thin_vec::ThinVec;
 
 #[inline]
 fn grid_enabled() -> bool {
@@ -581,7 +580,7 @@ impl ToCss for Display {
 }
 
 impl ToTyped for Display {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         // Note: The specification does not currently define how display multi
         // keywords should be reified into Typed OM. The current behavior
         // follows existing WPT coverage (display.html). Syncing spec with
@@ -931,7 +930,7 @@ impl ScrollSnapType {
 }
 
 impl ToTyped for ScrollSnapType {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.strictness == ScrollSnapStrictness::Mandatory {
             return Err(());
         }
@@ -1167,7 +1166,7 @@ pub struct WillChange {
 }
 
 impl ToTyped for WillChange {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         // Even one feature belongs to the compound alternative.
         if !self.features.is_empty() {
             return Err(());

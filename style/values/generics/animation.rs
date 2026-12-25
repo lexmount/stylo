@@ -14,7 +14,6 @@ use crate::values::specified::animation::{
 use crate::values::specified::length::EqualsPercentage;
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 /// The `animation-duration` property.
 ///
@@ -77,7 +76,7 @@ impl<T: ToCss + Zero> ToCss for AnimationDuration<T> {
 
 // TODO: Switch to ToTyped derive once the pref goes away.
 impl<T: ToTyped + Zero> ToTyped for AnimationDuration<T> {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match *self {
             Self::Auto => {
                 if crate::pref!("layout.css.scroll-driven-animations.enabled") {
@@ -219,7 +218,7 @@ impl<LengthPercent> ToTyped for ViewTimelineInset<LengthPercent>
 where
     LengthPercent: PartialEq + ToTyped,
 {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.start != self.end {
             return Err(());
         }

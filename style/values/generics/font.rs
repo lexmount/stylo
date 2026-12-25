@@ -14,7 +14,6 @@ use cssparser::Parser;
 use std::fmt::{self, Write};
 use std::io::Cursor;
 use style_traits::{CssString, CssWriter, ParseError, StyleParseErrorKind, ToCss};
-use thin_vec::ThinVec;
 
 /// A trait for values that are labelled with a FontTag (for feature and
 /// variation settings).
@@ -313,7 +312,7 @@ impl<Factor: ToCss> ToCss for GenericFontSizeAdjust<Factor> {
 }
 
 impl<Factor: ToTyped> ToTyped for GenericFontSizeAdjust<Factor> {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self {
             Self::None => {
                 dest.push(TypedValue::Keyword(KeywordValue(CssString::from("none"))));

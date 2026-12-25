@@ -139,7 +139,7 @@ pub fn derive(mut input: DeriveInput) -> TokenStream {
                 // generating a full match. This avoids code bloat while
                 // producing the same runtime behavior.
                 quote! {
-                    fn to_typed(&self, dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>) -> Result<(), ()> {
+                    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
                       let s = style_traits::ToCss::to_css_cssstring(self);
                       dest.push(crate::typed_om::TypedValue::Keyword(crate::typed_om::KeywordValue(s)));
                       Ok(())
@@ -160,7 +160,7 @@ pub fn derive(mut input: DeriveInput) -> TokenStream {
                 });
 
                 quote! {
-                    fn to_typed(&self, dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>) -> Result<(), ()> {
+                    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
                         match *self {
                             #match_body
                         }
@@ -182,7 +182,7 @@ pub fn derive(mut input: DeriveInput) -> TokenStream {
                 });
 
                 quote! {
-                    fn to_typed(&self, dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>) -> Result<(), ()> {
+                    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
                         match *self {
                             #match_body
                         }
@@ -293,7 +293,7 @@ fn derive_bitflags(input: &syn::DeriveInput, bitflags: &CssBitflagAttrs) -> Toke
             #[inline]
             fn to_typed(
                 &self,
-                dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+                dest: &mut dyn crate::typed_om::TypedValueSink,
             ) -> Result<(), ()> {
                 #body
             }
@@ -472,9 +472,9 @@ fn derive_variant_fields_expr(
     }
 
     quote! {{
-        let old_len = dest.len();
+        let old_len = dest.checkpoint();
         #expr
-        if !#allow_multiple_values && dest.len() - old_len > 1 {
+        if !#allow_multiple_values && dest.checkpoint() - old_len > 1 {
             dest.truncate(old_len);
             return Err(());
         }

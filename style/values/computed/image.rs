@@ -23,7 +23,6 @@ use crate::values::specified::position::{HorizontalPositionKeyword, VerticalPosi
 use std::f32::consts::PI;
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 pub use specified::{ImageDecoding, ImageRendering};
 
@@ -32,7 +31,7 @@ pub use specified::{ImageDecoding, ImageRendering};
 pub type Image = generic::GenericImage<Gradient, ComputedUrl, Color, Percentage, Resolution>;
 
 impl ToTyped for Image {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         dest.push(match self {
             Self::None => TypedValue::Keyword(KeywordValue(CssString::from("none"))),
             _ => TypedValue::Image(ImageValue::Computed(self.clone())),

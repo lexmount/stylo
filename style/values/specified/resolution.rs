@@ -114,10 +114,7 @@ impl NoCalcResolution {
 }
 
 impl crate::typed_om::ToTyped for NoCalcResolution {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         use crate::typed_om::{NumericType, UnitValue};
         UnitValue {
             numeric_type: NumericType::resolution(),

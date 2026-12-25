@@ -2757,7 +2757,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
 
     fn to_typed_impl(
         &self,
-        dest: &mut ThinVec<TypedValue>,
+        dest: &mut dyn crate::typed_om::TypedValueSink,
         level: ArgumentLevel,
     ) -> Result<(), ()> {
         // Note: Naturally, only nodes that can be reified into CSSUnitValue
@@ -2966,7 +2966,7 @@ impl<L: CalcNodeLeaf> ToCss for CalcNode<L> {
 }
 
 impl<L: CalcNodeLeaf> ToTyped for CalcNode<L> {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         CalcNodeWithLevel::calculation_root(self).to_typed(dest)
     }
 }
@@ -2999,7 +2999,7 @@ impl<'a, L> CalcNodeWithLevel<'a, L> {
 }
 
 impl<'a, L: CalcNodeLeaf> ToTyped for CalcNodeWithLevel<'a, L> {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         self.node.to_typed_impl(dest, self.level.clone())
     }
 }
