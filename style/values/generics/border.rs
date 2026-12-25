@@ -148,7 +148,8 @@ impl<L: Zero> Zero for BorderCornerRadius<L> {
     ToTyped,
 )]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
+// Both axes belong to the same spacing value, including when equal.
+#[typed(skip_derive_fields)]
 pub struct GenericBorderSpacing<L>(
     #[css(field_bound)]
     #[shmem(field_bound)]

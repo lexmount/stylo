@@ -1016,7 +1016,8 @@ pub enum ScrollSnapAlignKeyword {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// The computed pair cannot be reduced to its first axis.
+#[typed(skip_derive_fields)]
 pub struct ScrollSnapAlign {
     block: ScrollSnapAlignKeyword,
     inline: ScrollSnapAlignKeyword,
@@ -2234,7 +2235,8 @@ impl ScrollbarGutter {
     Clone, Debug, MallocSizeOf, PartialEq, Parse, SpecifiedValueInfo, ToCss, ToShmem, ToTyped,
 )]
 #[allow(missing_docs)]
-#[typed(todo_derive_fields)]
+// An effective zoom factor is not an independent specified dimension.
+#[typed(skip_derive_fields)]
 pub enum Zoom {
     Normal,
     /// An internal value that resets the effective zoom to 1. Used for scrollbar parts, which

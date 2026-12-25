@@ -20,7 +20,8 @@ use style_traits::{CssWriter, ToCss};
     Clone, Copy, Debug, MallocSizeOf, PartialEq, ToShmem, ToTyped, ToAnimatedValue, ToResolvedValue,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// The exponent belongs to the superellipse function.
+#[typed(skip_derive_fields)]
 pub struct CornerShape {
     /// The K parameter from the `superellipse()` function.
     pub k: f32,

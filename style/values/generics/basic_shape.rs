@@ -122,10 +122,7 @@ pub enum GenericClipPath<BasicShape, U> {
     #[animation(error)]
     None,
     #[animation(error)]
-    // XXX This will likely change to skip since it seems Typed OM Level 1
-    // won't be updated to cover this case even though there's some preparation
-    // in WPT tests for this.
-    #[typed(todo)]
+    #[typed(skip)]
     Url(U),
     #[typed(skip)]
     Shape(

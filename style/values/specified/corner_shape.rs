@@ -20,7 +20,8 @@ use style_traits::{ParseError, StyleParseErrorKind};
 /// `x^(2^K) + y^(2^K) = 1`. `infinity` and `-infinity` are accepted as
 /// special-cased keyword arguments.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]
-#[typed(todo_derive_fields)]
+// A superellipse parameter belongs to its enclosing function.
+#[typed(skip_derive_fields)]
 pub enum SuperellipseArg {
     /// `<number>` argument.
     Number(Number),
@@ -63,7 +64,8 @@ impl SuperellipseArg {
 ///
 /// <https://drafts.csswg.org/css-borders-4/#typedef-corner-shape-value>
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]
-#[typed(todo_derive_fields)]
+// Preserve superellipse() as a function and reify bare keywords separately.
+#[typed(skip_derive_fields)]
 pub enum CornerShape {
     /// `round`, equivalent to `superellipse(1)`. Initial value.
     Round,

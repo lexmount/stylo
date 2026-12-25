@@ -243,7 +243,8 @@ where
     ToTyped,
 )]
 #[repr(u8)]
-#[typed(todo_derive_fields)]
+// Generated content and its alternative text must stay together.
+#[typed(skip_derive_fields)]
 pub enum GenericContent<Image> {
     /// `normal` reserved keyword.
     Normal,

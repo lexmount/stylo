@@ -279,6 +279,50 @@ mod tests {
     }
 
     #[test]
+    fn scalar_variants_keep_their_type_without_exposing_compound_fields() {
+        use crate::moli_declaration_block::{ParsedCssomProperty, with_detached_style_context};
+        static_prefs::set_pref!("layout.css.scroll-driven-animations.enabled", true);
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        with_detached_style_context(|context| {
+            let items = |name: &str, text: &str| {
+                let parsed = ParsedCssomProperty::parse(name, text, false, context)
+                    .unwrap_or_else(|| panic!("invalid {name} {text}"));
+                let mut result = Vec::new();
+                let _ = parsed.visit_specified_items(&mut |item| {
+                    result.push(item.reify());
+                    ControlFlow::Continue(())
+                });
+                result
+            };
+            let timelines = items("animation-timeline", "--track, scroll(), none, auto");
+            assert!(matches!(timelines.as_slice(), [
+                Some(TypedValue::Keyword(name)), None, Some(TypedValue::Keyword(none)),
+                Some(TypedValue::Keyword(auto))
+            ] if name.0 == "--track" && none.0 == "none" && auto.0 == "auto"));
+            let anchor = items("position-anchor", r"--anchor\ name");
+            assert!(
+                matches!(anchor.as_slice(), [Some(TypedValue::Keyword(k))] if k.0 == "--anchor name")
+            );
+            let adjustment = items("text-size-adjust", "25%");
+            assert!(
+                matches!(adjustment.as_slice(), [Some(TypedValue::Numeric(NumericValue::Unit(u)))] if u.value == 25. && u.css_unit_name() == "percent")
+            );
+            for (name, css) in [
+                ("animation-range-start", "entry 20%"),
+                ("border-spacing", "3px 7px"),
+                ("font-family", "serif, sans-serif"),
+                ("transform-origin", "10px 20px"),
+                ("filter", "brightness(0.5)"),
+                ("border-image-repeat", "round repeat"),
+                ("line-clamp", "3"),
+                ("grid-template-areas", "\"a b\""),
+            ] {
+                assert!(matches!(items(name, css).as_slice(), [None]), "{name}");
+            }
+        });
+    }
+
+    #[test]
     fn empty_dash_array_is_a_keyword_but_one_dash_is_still_a_list() {
         use crate::values::computed::svg::SVGStrokeDashArray;
         let none = SVGStrokeDashArray::Values(Default::default());

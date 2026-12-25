@@ -475,7 +475,8 @@ pub use self::GenericInset as Inset;
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// The target, side and fallback belong to one anchor() function.
+#[typed(skip_derive_fields)]
 pub struct GenericAnchorFunction<Percentage, Fallback> {
     /// Anchor name of the element to anchor to.
     /// If omitted, selects the implicit anchor element.

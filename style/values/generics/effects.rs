@@ -58,7 +58,8 @@ pub use self::GenericBoxShadow as BoxShadow;
 )]
 #[animation(no_bound(U))]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
+// A filter function cannot be replaced by its argument.
+#[typed(skip_derive_fields)]
 pub enum GenericFilter<Angle, Factor, Length, Shadow, U> {
     /// `blur(<length>)`
     #[css(function)]

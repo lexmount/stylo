@@ -58,8 +58,7 @@ impl ColorMix {
                     .ok()
             };
 
-            let allow_multiple_items =
-                crate::pref!("layout.css.color-mix-multi-color.enabled");
+            let allow_multiple_items = crate::pref!("layout.css.color-mix-multi-color.enabled");
 
             let mut items = ColorMixItemList::default();
 
@@ -1045,7 +1044,8 @@ bitflags! {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// Preserve the ordered preferences and the only flag.
+#[typed(skip_derive_fields)]
 #[value_info(other_values = "normal")]
 pub struct ColorScheme {
     #[ignore_malloc_size_of = "Arc"]

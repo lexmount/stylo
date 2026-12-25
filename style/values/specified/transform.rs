@@ -32,7 +32,8 @@ pub type Transform = generic::Transform<TransformOperation>;
 
 /// The specified value of a CSS `<transform-origin>`.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]
-#[typed(todo_derive_fields)]
+// A position with an optional depth has no scalar representation.
+#[typed(skip_derive_fields)]
 pub struct TransformOrigin {
     /// The horizontal origin.
     pub horizontal: OriginComponent<HorizontalPositionKeyword>,

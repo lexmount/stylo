@@ -122,7 +122,8 @@ impl<T> TaggedFontValue for VariationValue<T> {
     ToTyped,
 )]
 #[css(comma)]
-#[typed(todo_derive_fields)]
+// Each setting is a tag/value pair. Only the empty list is the normal keyword.
+#[typed(skip_derive_fields)]
 pub struct FontSettings<T>(#[css(if_empty = "normal", iterable)] pub Box<[T]>);
 
 impl<T> FontSettings<T> {

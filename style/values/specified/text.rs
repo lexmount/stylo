@@ -10,20 +10,17 @@ use crate::properties::longhands::writing_mode::computed_value::T as SpecifiedWr
 use crate::values::computed;
 use crate::values::computed::text::TextEmphasisStyle as ComputedTextEmphasisStyle;
 use crate::values::computed::{Context, ToComputedValue};
-use crate::values::generics::calc::CalcUnits;
 use crate::values::generics::text::{
     GenericHyphenateLimitChars, GenericInitialLetter, GenericTextDecorationInset,
     GenericTextDecorationLength, GenericTextIndent,
 };
 use crate::values::generics::NumberOrAuto;
-use crate::values::specified::calc::CalcNode;
 use crate::values::specified::length::{Length, LengthPercentage};
 use crate::values::specified::{AllowQuirks, Integer, NonNegativePercentage, Number};
 use crate::Zero;
-use cssparser::{Parser, Token};
+use cssparser::Parser;
 use icu_segmenter::GraphemeClusterSegmenter;
 use std::fmt::{self, Write};
-use style_traits::values::specified::AllowedNumericType;
 use style_traits::values::SequenceWriter;
 use style_traits::{CssWriter, ParseError, StyleParseErrorKind, ToCss};
 use style_traits::{KeywordsCollectFn, SpecifiedValueInfo};
@@ -117,27 +114,26 @@ impl ToComputedValue for WordSpacing {
     ToTyped,
 )]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
 pub enum HyphenateCharacter {
     /// `auto`
     Auto,
     /// `<string>`
+    #[typed(skip)]
     String(crate::OwnedStr),
 }
 
 /// A value for the `text-size-adjust` property.
-#[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToShmem, ToTyped)]
+#[derive(
+    Clone, Debug, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped,
+)]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
 pub enum TextSizeAdjust {
     /// `auto`
     Auto,
     /// `none`
     None,
-    /// A non-negative percentage that can be resolved at parse time.
+    /// A non-negative percentage, including deferred calculations.
     Percentage(NonNegativePercentage),
-    /// A validated percentage calculation that needs element context.
-    Dynamic(crate::OwnedStr),
 }
 
 impl TextSizeAdjust {
@@ -147,63 +143,18 @@ impl TextSizeAdjust {
     }
 }
 
-impl Parse for TextSizeAdjust {
-    fn parse<'i, 't>(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
-            return Ok(Self::Auto);
-        }
-        if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
-            return Ok(Self::None);
-        }
-        if let Ok(percentage) = input.try_parse(|i| NonNegativePercentage::parse(context, i)) {
-            return Ok(Self::Percentage(percentage));
-        }
-
-        let start = input.position();
-        let _location = input.current_source_location();
-        let Token::Function(ref name) = *input.next()? else {
-            return Err(cssparser::ParseError::custom(
-                StyleParseErrorKind::UnspecifiedError,
-            ));
-        };
-        let function = CalcNode::math_function(context, name)?;
-        let calc =
-            CalcNode::parse_percentage(context, input, AllowedNumericType::NonNegative, function)?;
-        if calc
-            .node
-            .unit()
-            .map_err(|()| cssparser::ParseError::custom(StyleParseErrorKind::UnspecifiedError))?
-            != CalcUnits::PERCENTAGE
-        {
-            return Err(cssparser::ParseError::custom(
-                StyleParseErrorKind::UnspecifiedError,
-            ));
-        }
-        Ok(Self::Dynamic(
-            input.slice_from(start).trim().to_owned().into(),
-        ))
-    }
-}
-
-impl ToCss for TextSizeAdjust {
-    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
-    where
-        W: Write,
-    {
-        match *self {
-            Self::Auto => dest.write_str("auto"),
-            Self::None => dest.write_str("none"),
-            Self::Percentage(ref percentage) => percentage.to_css(dest),
-            Self::Dynamic(ref value) => dest.write_str(value),
-        }
-    }
-}
-
 impl ToComputedValue for TextSizeAdjust {
     type ComputedValue = Self;
 
-    fn to_computed_value(&self, _: &Context) -> Self::ComputedValue {
-        self.clone()
+    fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
+        // Compute with the element's own tree context and apply the percentage
+        // range before exposing the value to CSSOM or Typed OM.
+        let percentage = match self {
+            Self::Auto => return Self::Auto,
+            Self::None => crate::values::generics::NonNegative(computed::Percentage::hundred()),
+            Self::Percentage(value) => value.to_computed_value(context),
+        };
+        Self::Percentage(NonNegativePercentage::from_computed_value(&percentage))
     }
 
     fn from_computed_value(computed: &Self::ComputedValue) -> Self {
@@ -714,7 +665,8 @@ fn fill_mode_is_default_and_shape_exists(
 /// https://drafts.csswg.org/css-text-decor/#propdef-text-emphasis-style
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]
 #[allow(missing_docs)]
-#[typed(todo_derive_fields)]
+// A mark or a fill and shape combination is a single style value.
+#[typed(skip_derive_fields)]
 pub enum TextEmphasisStyle {
     /// [ <fill> || <shape> ]
     Keyword {

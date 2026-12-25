@@ -899,7 +899,7 @@ pub struct TypedValueList {
 ///   still produce its `#[css(if_empty = "...")]` keyword without requiring
 ///   its elements to implement `ToTyped`.
 ///
-/// * `#[css(skip)]`, `#[typed(skip)]`, or `#[typed(todo)]` on a variant cause
+/// * `#[css(skip)]` or `#[typed(skip)]` on a variant cause
 ///   that variant to be treated as unsupported (the derived implementation
 ///   returns `Err(())`).
 ///

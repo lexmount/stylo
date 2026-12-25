@@ -133,7 +133,8 @@ impl<T: ToFloat> TryFrom<Matrix3D<T>> for Transform3D<f64> {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// The three axes form a single position.
+#[typed(skip_derive_fields)]
 pub struct GenericTransformOrigin<H, V, Depth> {
     /// The horizontal origin.
     pub horizontal: H,
@@ -787,7 +788,11 @@ where
             ),
             Matrix3D(ref m) => m.clone().try_into()?,
             Matrix(ref m) => m.clone().try_into()?,
-            InterpolateMatrix { ref from_list, ref to_list, progress } => {
+            InterpolateMatrix {
+                ref from_list,
+                ref to_list,
+                progress,
+            } => {
                 if reference_box.is_some() {
                     let (from, _) = from_list.to_transform_3d_matrix(reference_box)?;
                     let (to, _) = to_list.to_transform_3d_matrix(reference_box)?;
@@ -931,7 +936,8 @@ pub fn get_normalized_vector_and_angle<T: Zero>(
     ToTyped,
 )]
 #[repr(C, u8)]
-#[typed(todo_derive_fields)]
+// Rotation axes and angle describe one individual transform.
+#[typed(skip_derive_fields)]
 /// A value of the `Rotate` property
 ///
 /// <https://drafts.csswg.org/css-transforms-2/#individual-transforms>

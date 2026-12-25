@@ -61,7 +61,7 @@ use synstructure::{BindingInfo, Structure};
 ///   structs and data-carrying enum variants. A single iterable field can still
 ///   reify its `#[css(if_empty = "...")]` keyword without reifying elements.
 ///
-/// * `#[css(skip)]`, `#[typed(skip)]`, or `#[typed(todo)]` on a variant mark
+/// * `#[css(skip)]` or `#[typed(skip)]` on a variant mark
 ///   it as unsupported and cause the generated arm to return
 ///   `Err(())`.
 ///
@@ -152,11 +152,7 @@ pub fn derive(mut input: DeriveInput) -> TokenStream {
                 // selective handling of individual variants.
                 let s = Structure::new(&input);
                 let match_body = s.each_variant(|variant| {
-                    derive_variant_arm(
-                        variant,
-                        input_attrs.skip_derive_fields || input_attrs.todo_derive_fields,
-                        &mut where_clause,
-                    )
+                    derive_variant_arm(variant, input_attrs.skip_derive_fields, &mut where_clause)
                 });
 
                 quote! {
@@ -174,11 +170,7 @@ pub fn derive(mut input: DeriveInput) -> TokenStream {
             if css_input_attrs.bitflags.is_none() {
                 let s = Structure::new(&input);
                 let match_body = s.each_variant(|variant| {
-                    derive_variant_arm(
-                        variant,
-                        input_attrs.skip_derive_fields || input_attrs.todo_derive_fields,
-                        &mut where_clause,
-                    )
+                    derive_variant_arm(variant, input_attrs.skip_derive_fields, &mut where_clause)
                 });
 
                 quote! {
@@ -307,8 +299,7 @@ fn derive_bitflags(input: &syn::DeriveInput, bitflags: &CssBitflagAttrs) -> Toke
 /// * Unit variants are reified into `TypedValue::Keyword`, using the variant’s
 ///   identifier converted with `cg::to_css_identifier` or a custom keyword if
 ///   provided through `#[css(keyword = "...")]`.
-/// * Variants marked with `#[css(skip)]` or `#[typed(skip)]` or
-///   `#[typed(todo)]` return `Err(())`.
+/// * Variants marked with `#[css(skip)]` or `#[typed(skip)]` return `Err(())`.
 /// * Variants with fields delegate to `derive_variant_fields_expr()` by
 ///   default; if `skip_derive_fields` is set, they return `Err(())`.
 ///
@@ -340,9 +331,9 @@ fn derive_variant_arm(
         return quote! {Err(())};
     }
 
-    // If the variant is explicitly marked #[typed(skip)] or #[typed(todo)],
+    // If the variant is explicitly marked #[typed(skip)],
     // don’t generate anything for it, always return Err(()).
-    if variant_attrs.skip || variant_attrs.todo {
+    if variant_attrs.skip {
         return quote! {Err(())};
     }
 
@@ -674,17 +665,6 @@ pub struct TypedInputAttrs {
     /// when reification of those fields is not yet supported.
     pub skip_derive_fields: bool,
 
-    /// Temporarily disables field-level recursion while marking it as TODO.
-    ///
-    /// When set, the derive will not call `.to_typed()` on inner values and
-    /// instead return `Err(())` for those cases, with the same empty-keyword
-    /// exception as `skip_derive_fields`.
-    ///
-    /// Unlike `skip_derive_fields`, this indicates that reification is
-    /// expected to be revisited later, either to implement it or to switch to
-    /// `skip_derive_fields` if it turns out to be unsupported.
-    pub todo_derive_fields: bool,
-
     /// Prevents this type from reifying to multiple Typed OM values.
     ///
     /// This is useful for types that use `#[css(comma)]` for CSS
@@ -704,14 +684,6 @@ pub struct TypedVariantAttrs {
     /// generated code returns `Err(())`.
     pub skip_derive_fields: bool,
 
-    /// Same as the top-level `todo_derive_fields`, but included here because
-    /// struct variants are represented as both a variant and a type
-    /// definition.
-    ///
-    /// When set, field-level reification for this variant is disabled and the
-    /// generated code returns `Err(())`.
-    pub todo_derive_fields: bool,
-
     /// Same as the top-level `no_multiple_values`, but included here because
     /// struct variants are represented as both a variant and a type
     /// definition.
@@ -723,11 +695,6 @@ pub struct TypedVariantAttrs {
     /// If present, this variant is excluded from generated reification code.
     /// `to_typed()` will always return `Err(())` for it.
     pub skip: bool,
-
-    /// Marks this variant as a placeholder for a future implementation.
-    /// Behavior is the same as `skip`, but used to indicate that reification
-    /// is intentionally left unimplemented for now.
-    pub todo: bool,
 }
 
 #[derive(Default, FromField)]
