@@ -153,6 +153,10 @@ mod tests {
                 "calc(96dpi + 1dppx)",
                 "calc(1kHz + 2Hz)",
                 "calc(2fr * 3)",
+                "min(2fr, 1fr)",
+                "max(1kHz, 2Hz)",
+                "clamp(1Hz, 2Hz, 3Hz)",
+                "min(2px * 3px, 4px * 2px)",
                 "calc(1 + 2)",
                 "calc(1s + 2ms)",
                 "calc(1deg + 2rad)",
@@ -162,6 +166,9 @@ mod tests {
             }
             for css in [
                 "calc(1fr + 2Hz)",
+                "min(2fr, 1Hz)",
+                "clamp(1Hz, 2s, 3Hz)",
+                "max(1px, 1px * 1px)",
                 "1number",
                 "1percent",
                 "1unknown",

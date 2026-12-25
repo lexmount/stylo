@@ -1124,28 +1124,29 @@ impl CalcNode {
         flags: CalcParseFlags,
     ) -> Result<Self, ParseError> {
         input.parse_nested_block(|input| {
-            fn consistent_type(a: &CalcNode, b: &CalcNode) -> Result<CalcType, ()> {
-                let a_ty = a.numeric_type()?;
-                let b_ty = b.numeric_type()?;
-                NumericType::add_two_types(&a_ty, &b_ty).and_then(|ty| ty.as_calc_type())
-            }
-
-            fn consistent_type_multi(arguments: &[CalcNode]) -> Result<CalcType, ()> {
-                let mut ty = arguments.first().unwrap().numeric_type()?;
-                for arg in arguments.iter().skip(1) {
-                    let arg_ty = arg.numeric_type()?;
-                    ty = NumericType::add_two_types(&ty, &arg_ty)?;
+            fn consistent_type<'a>(
+                mut arguments: impl Iterator<Item = &'a CalcNode>,
+                flags: CalcParseFlags,
+            ) -> Result<(), ()> {
+                let mut ty = arguments.next().ok_or(())?.numeric_type()?;
+                for arg in arguments {
+                    ty = NumericType::add_two_types(&ty, &arg.numeric_type()?)?;
                 }
-                ty.as_calc_type()
+                // Standalone numeric values can also have dimensions such as
+                // flex, frequency, or products without a property CalcType.
+                if !flags.typed_om_dimensions {
+                    ty.as_calc_type()?;
+                }
+                Ok(())
             }
 
             macro_rules! require_consistent_type {
                 ($a:expr, $b:expr) => {{
-                    let _ = consistent_type(&$a, &$b)
+                    consistent_type([&$a, &$b].into_iter(), flags)
                         .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;
                 }};
                 ($nodes:expr) => {{
-                    let _ = consistent_type_multi(&$nodes)
+                    consistent_type($nodes.iter(), flags)
                         .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;
                 }};
             }
