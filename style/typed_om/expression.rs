@@ -6,12 +6,13 @@
 //! can refer to shared subexpressions without expanding a tree or using the
 //! native stack for traversal and destruction.
 use super::{MathValue, NumericValue};
+use crate::derives::ToShmem;
 
 /// Work limit for conversion, including expansion of products of sums.
 pub const MAX_WORK: usize = 1_000_000;
 
 /// Operators of the numeric object model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToShmem)]
 pub enum MathOperator {
     /// CSSMathSum.
     Sum,
@@ -75,7 +76,7 @@ impl MathValue {
 }
 
 /// A CSSUnitValue before narrowing for a style or layout representation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, ToShmem)]
 pub struct NumericUnit {
     /// Original double-precision magnitude.
     pub value: f64,
@@ -83,8 +84,14 @@ pub struct NumericUnit {
     pub unit: String,
 }
 
+impl PartialEq for NumericUnit {
+    fn eq(&self, other: &Self) -> bool {
+        self.unit == other.unit && self.value.to_bits() == other.value.to_bits()
+    }
+}
+
 /// An independently owned operand, with no references to a script realm.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, ToShmem)]
 pub enum NumericNode {
     /// Leaf value.
     Unit(NumericUnit),
@@ -104,7 +111,8 @@ pub enum ConversionError {
 use ConversionError::{Incompatible, TooLarge};
 
 impl NumericNode {
-    pub(super) fn from_value(value: &NumericValue) -> Result<Vec<Self>, ConversionError> {
+    /// Flatten style-engine numeric values for consumers of the same graph.
+    pub fn from_value(value: &NumericValue) -> Result<Vec<Self>, ConversionError> {
         let mut pending = vec![value];
         let mut nodes = Vec::new();
         while let Some(&value) = pending.get(nodes.len()) {

@@ -1011,6 +1011,130 @@ impl CalcNode {
         found
     }
 
+    fn consistent_type<'a>(
+        mut arguments: impl Iterator<Item = &'a CalcNode>,
+        flags: CalcParseFlags,
+    ) -> Result<(), ()> {
+        let mut ty = arguments.next().ok_or(())?.numeric_type()?;
+        for arg in arguments {
+            ty = NumericType::add_two_types(&ty, &arg.numeric_type()?)?;
+        }
+        // Standalone numeric values can also have dimensions such as
+        // flex, frequency, or products without a property CalcType.
+        if !flags.typed_om_dimensions {
+            ty.as_calc_type()?;
+        }
+        Ok(())
+    }
+
+    fn dimension(
+        context: &ParserContext,
+        flags: CalcParseFlags,
+        value: f32,
+        unit: &str,
+    ) -> Result<Self, ParseError> {
+        if let Ok(l) = NoCalcLength::parse_dimension_with_context(context, value, unit) {
+            return Ok(CalcNode::Leaf(Leaf::Length(l)));
+        }
+        if let Ok(a) = NoCalcAngle::parse_dimension(value, unit) {
+            return Ok(CalcNode::Leaf(Leaf::Angle(a)));
+        }
+        if let Ok(t) = NoCalcTime::parse_dimension(value, unit) {
+            return Ok(CalcNode::Leaf(Leaf::Time(t)));
+        }
+        if flags.typed_om_dimensions {
+            if let Ok(unit) = FrequencyUnit::from_str(unit) {
+                return Ok(CalcNode::Leaf(Leaf::Frequency(Hertz::from_dimension(
+                    value, unit,
+                ))));
+            }
+            if FlexUnit::matches(unit) {
+                return Ok(CalcNode::Leaf(Leaf::Flex(Flex(value))));
+            }
+        }
+        if let Ok(t) = NoCalcResolution::parse_dimension(value, unit) {
+            return Ok(CalcNode::Leaf(Leaf::Resolution(t)));
+        }
+        Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+    }
+
+    #[cfg(feature = "moli")]
+    fn from_typed_math(
+        context: &ParserContext,
+        flags: CalcParseFlags,
+        expression: &crate::moli_declaration_block::TypedCalculation,
+    ) -> Result<Self, ParseError> {
+        use crate::typed_om::expression::{MathOperator as Op, NumericNode};
+        let invalid = || ParseError::custom(StyleParseErrorKind::UnspecifiedError);
+        let nodes = expression.nodes;
+        let mut uses = expression.uses.clone();
+        let mut values: Vec<Option<Self>> = vec![None; nodes.len()];
+        for &i in &expression.order {
+            let node = match &nodes[i] {
+                NumericNode::Unit(v) => {
+                    let raw = if v.value.is_finite() {
+                        v.value.clamp(f32::MIN as f64, f32::MAX as f64)
+                    } else {
+                        v.value
+                    };
+                    match v.unit.as_str() {
+                        "number" => Self::Leaf(Leaf::Number(NoCalcNumber::new(raw as f32))),
+                        "percent" => {
+                            let PercentageContext::Allowed(hint) = flags.percentage_context else {
+                                return Err(invalid());
+                            };
+                            Self::Leaf(Leaf::Percentage(CalcPercentageLeaf::new(
+                                (raw / 100.) as f32,
+                                hint,
+                            )))
+                        },
+                        unit => Self::dimension(context, flags, raw as f32, unit)?,
+                    }
+                },
+                NumericNode::Math(op, children) => {
+                    if matches!(op, Op::Min | Op::Max | Op::Clamp) {
+                        Self::consistent_type(
+                            children.iter().map(|&i| values[i].as_ref().unwrap()),
+                            flags,
+                        )
+                        .map_err(|_| invalid())?;
+                    }
+                    let mut args = children.iter().map(|&child| {
+                        uses[child] -= 1;
+                        if uses[child] == 0 {
+                            values[child].take().unwrap()
+                        } else {
+                            values[child].as_ref().unwrap().clone()
+                        }
+                    });
+                    match op {
+                        Op::Negate => Self::Negate(Box::new(args.next().unwrap())),
+                        Op::Invert => Self::Invert(Box::new(args.next().unwrap())),
+                        Op::Sum => Self::Sum(args.collect::<Vec<_>>().into()),
+                        Op::Product => Self::Product(args.collect::<Vec<_>>().into()),
+                        Op::Min | Op::Max => Self::MinMax(
+                            args.collect::<Vec<_>>().into(),
+                            if *op == Op::Min {
+                                MinMaxOp::Min
+                            } else {
+                                MinMaxOp::Max
+                            },
+                        ),
+                        Op::Clamp => Self::Clamp {
+                            min: Box::new(args.next().unwrap()),
+                            center: Box::new(args.next().unwrap()),
+                            max: Box::new(args.next().unwrap()),
+                        },
+                    }
+                },
+            };
+            values[i] = Some(node);
+        }
+        let result = values[0].take().ok_or_else(invalid)?;
+        result.numeric_type_as_calc_type().map_err(|_| invalid())?;
+        Ok(result)
+    }
+
     /// Tries to parse a single element in the expression, that is, a
     /// `<length>`, `<angle>`, `<time>`, `<percentage>`, `<resolution>`, etc.
     ///
@@ -1027,31 +1151,7 @@ impl CalcNode {
             },
             &Token::Dimension {
                 value, ref unit, ..
-            } => {
-                if let Ok(l) = NoCalcLength::parse_dimension_with_context(context, value, unit) {
-                    return Ok(CalcNode::Leaf(Leaf::Length(l)));
-                }
-                if let Ok(a) = NoCalcAngle::parse_dimension(value, unit) {
-                    return Ok(CalcNode::Leaf(Leaf::Angle(a)));
-                }
-                if let Ok(t) = NoCalcTime::parse_dimension(value, unit) {
-                    return Ok(CalcNode::Leaf(Leaf::Time(t)));
-                }
-                if flags.typed_om_dimensions {
-                    if let Ok(unit) = FrequencyUnit::from_str(unit) {
-                        return Ok(CalcNode::Leaf(Leaf::Frequency(Hertz::from_dimension(
-                            value, unit,
-                        ))));
-                    }
-                    if FlexUnit::matches(unit) {
-                        return Ok(CalcNode::Leaf(Leaf::Flex(Flex(value))));
-                    }
-                }
-                if let Ok(t) = NoCalcResolution::parse_dimension(value, unit) {
-                    return Ok(CalcNode::Leaf(Leaf::Resolution(t)));
-                }
-                Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
-            },
+            } => Self::dimension(context, flags, value, unit),
             &Token::Percentage { unit_value, .. } => {
                 let hint = match flags.percentage_context {
                     PercentageContext::NotAllowed => {
@@ -1123,29 +1223,17 @@ impl CalcNode {
         flags: CalcParseFlags,
     ) -> Result<Self, ParseError> {
         input.parse_nested_block(|input| {
-            fn consistent_type<'a>(
-                mut arguments: impl Iterator<Item = &'a CalcNode>,
-                flags: CalcParseFlags,
-            ) -> Result<(), ()> {
-                let mut ty = arguments.next().ok_or(())?.numeric_type()?;
-                for arg in arguments {
-                    ty = NumericType::add_two_types(&ty, &arg.numeric_type()?)?;
-                }
-                // Standalone numeric values can also have dimensions such as
-                // flex, frequency, or products without a property CalcType.
-                if !flags.typed_om_dimensions {
-                    ty.as_calc_type()?;
-                }
-                Ok(())
+            #[cfg(feature = "moli")]
+            if let Some(nodes) = context.typed_math {
+                return Self::from_typed_math(context, flags, nodes);
             }
-
             macro_rules! require_consistent_type {
                 ($a:expr, $b:expr) => {{
-                    consistent_type([&$a, &$b].into_iter(), flags)
+                    Self::consistent_type([&$a, &$b].into_iter(), flags)
                         .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;
                 }};
                 ($nodes:expr) => {{
-                    consistent_type($nodes.iter(), flags)
+                    Self::consistent_type($nodes.iter(), flags)
                         .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;
                 }};
             }

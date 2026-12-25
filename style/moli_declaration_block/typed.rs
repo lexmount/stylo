@@ -2,9 +2,43 @@
 //! declaration block is edited. A failed list never partially changes it.
 
 use super::*;
+use crate::derives::ToShmem;
 use crate::properties::{CSSWideKeyword, SpecifiedUnit};
+use crate::typed_om::expression::{MathOperator, NumericNode};
 use crate::typed_om::{NumericValue, TypedValue};
 use std::ops::ControlFlow;
+
+/// Original operands that cannot be reconstructed from a single-precision
+/// declaration. This shares a single sparse list and invalidation policy.
+#[derive(Clone, Debug, PartialEq, ToShmem)]
+pub enum SpecifiedInput {
+    Unit(SpecifiedUnit),
+    Math(Expression),
+    Transform(Vec<TransformInput>),
+}
+
+#[derive(Clone, Debug, PartialEq, ToShmem)]
+pub(crate) struct SpecifiedItem {
+    pub index: usize,
+    pub input: SpecifiedInput,
+}
+
+impl SpecifiedItem {
+    pub(crate) fn unit(index: usize, unit: SpecifiedUnit) -> Self {
+        Self {
+            index,
+            input: SpecifiedInput::Unit(unit),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn as_unit(&self) -> &SpecifiedUnit {
+        let SpecifiedInput::Unit(unit) = &self.input else {
+            panic!("expected a unit")
+        };
+        unit
+    }
+}
 
 /// A script value after Web IDL conversion. Distinguish authored CSS and
 /// property-bound values from objects whose class constrains their grammar.
@@ -13,8 +47,8 @@ pub enum TypedInput {
     Unparsed(String),
     Keyword(String),
     Unit { value: f64, unit: String },
-    Math(String),
-    Transform(String),
+    Math(Expression),
+    Transform(Vec<TransformInput>),
     Image(String),
 }
 
@@ -29,11 +63,12 @@ impl ParsedCssomProperty {
         context: &ParserContext<'_>,
     ) -> Option<Self> {
         let property = PropertyId::parse(name, context).ok()?;
+        let remaining = std::cell::Cell::new(crate::typed_om::expression::MAX_WORK);
         let [first, rest @ ..] = values else {
             return None;
         };
         if !append && rest.is_empty() {
-            return Self::typed_item(&property, first, context);
+            return Self::typed_item(&property, first, context, &remaining);
         }
         let id = property.longhand_id().filter(|id| id.is_typed_om_list())?;
         let mut parts = Vec::with_capacity(values.len());
@@ -48,14 +83,14 @@ impl ParsedCssomProperty {
                 return None;
             };
             offset = decl.typed_list_len()?;
-            units.extend_from_slice(block.specified_units(id));
+            units.extend_from_slice(block.specified_items(id));
             parts.push(decl.clone());
         }
         for value in values {
-            let mut parsed = Self::typed_item(&property, value, context)?;
+            let mut parsed = Self::typed_item(&property, value, context, &remaining)?;
             let decl = parsed.declarations.declarations.pop()?;
             let count = decl.typed_list_len()?;
-            for mut unit in parsed.specified_units {
+            for mut unit in parsed.specified_items {
                 unit.index += offset;
                 units.push(unit);
             }
@@ -67,7 +102,7 @@ impl ParsedCssomProperty {
             property,
             importance: Importance::Normal,
             declarations: SourcePropertyDeclaration::with_one(decl),
-            specified_units: units,
+            specified_items: units,
         })
     }
 
@@ -75,6 +110,7 @@ impl ParsedCssomProperty {
         property: &PropertyId,
         input: &TypedInput,
         context: &ParserContext<'_>,
+        remaining: &std::cell::Cell<usize>,
     ) -> Option<Self> {
         let parse = |text: &str| {
             Parser::new(text).next().ok()?;
@@ -84,7 +120,7 @@ impl ParsedCssomProperty {
             property: property.clone(),
             importance: Importance::Normal,
             declarations: SourcePropertyDeclaration::with_one(decl),
-            specified_units: Vec::new(),
+            specified_items: Vec::new(),
         };
         match input {
             TypedInput::Text(text) => Self::parse_typed_text(property.clone(), text, context),
@@ -103,7 +139,6 @@ impl ParsedCssomProperty {
                 // the cascade so an overflowing literal is still valid CSS.
                 let original = *value;
                 let mut source = SpecifiedUnit::new(
-                    0,
                     original.clamp(f32::MIN as f64, f32::MAX as f64),
                     unit.clone(),
                 );
@@ -139,7 +174,7 @@ impl ParsedCssomProperty {
                     }
                 }
                 if let Some(unit) = source.retained_for(&numeric) {
-                    parsed.specified_units.push(unit);
+                    parsed.specified_items.push(SpecifiedItem::unit(0, unit));
                 }
                 Some(parsed)
             },
@@ -156,15 +191,71 @@ impl ParsedCssomProperty {
                 let parsed = parse(&text)?;
                 matches!(parsed.single_typed_item()?, TypedValue::Keyword(_)).then_some(parsed)
             },
-            TypedInput::Math(text) | TypedInput::Transform(text) | TypedInput::Image(text) => {
+            TypedInput::Math(nodes) => {
+                let id = property.longhand_id()?;
+                let expression = TypedCalculation::new(nodes, remaining)?;
+                let mut parsed = Self::parse_value(
+                    property.clone(),
+                    expressions::CALC,
+                    false,
+                    &context.with_typed_math(&expression),
+                )?;
+                let TypedValue::Numeric(value) = parsed.single_typed_item()? else {
+                    return None;
+                };
+                if let [
+                    NumericNode::Math(MathOperator::Sum, children),
+                    NumericNode::Unit(v),
+                ] = nodes.as_slice()
+                    && children == &[1]
+                    && v.value.is_finite()
+                {
+                    let unit = SpecifiedUnit::new(v.value, v.unit.clone());
+                    // A positive number alone does not establish integer or range validity.
+                    if id.from_typed_unit(context, &unit).is_some() {
+                        parsed.specified_items.push(SpecifiedItem::unit(0, unit));
+                        return Some(parsed);
+                    }
+                }
+                if let NumericValue::Math(crate::typed_om::MathValue::Sum(sum)) = &value
+                    && let [NumericValue::Unit(unit)] = sum.values.as_slice()
+                    && matches!(nodes.first(), Some(NumericNode::Math(MathOperator::Sum, _)))
+                    && nodes[1..].iter().all(|v| matches!(v, NumericNode::Unit(_)))
+                    && let Ok(total) = crate::typed_om::sum_value::SumValue::from_nodes(nodes)
+                        .and_then(|sum| sum.to_double(unit.css_unit_name()))
+                    && total.to_bits() == f64::from(unit.value).to_bits()
+                {
+                    return Some(parsed);
+                }
+                parsed.specified_items.push(SpecifiedItem {
+                    index: 0,
+                    input: SpecifiedInput::Math(nodes.clone()),
+                });
+                Some(parsed)
+            },
+            TypedInput::Transform(items) => {
+                if property.longhand_id()? != crate::properties::LonghandId::Transform {
+                    return None;
+                }
+                let mut parsed = single(TransformInput::declaration(items, context, remaining)?);
+                let TypedValue::Transform(result) = parsed.single_typed_item()? else {
+                    return None;
+                };
+                if result.len() != items.len()
+                    || result.iter().zip(items).any(|(v, original)| {
+                        TransformInput::from_component(v).ok().as_ref() != Some(original)
+                    })
+                {
+                    parsed.specified_items.push(SpecifiedItem {
+                        index: 0,
+                        input: SpecifiedInput::Transform(items.clone()),
+                    });
+                }
+                Some(parsed)
+            },
+            TypedInput::Image(text) => {
                 let parsed = parse(text)?;
-                matches!(
-                    (input, parsed.single_typed_item()?),
-                    (TypedInput::Math(_), TypedValue::Numeric(_))
-                        | (TypedInput::Transform(_), TypedValue::Transform(_))
-                        | (TypedInput::Image(_), TypedValue::Image(_))
-                )
-                .then_some(parsed)
+                matches!(parsed.single_typed_item()?, TypedValue::Image(_)).then_some(parsed)
             },
         }
     }
@@ -214,7 +305,7 @@ mod tests {
             ] {
                 let property = PropertyId::parse(name, context).unwrap();
                 let id = property.longhand_id().unwrap();
-                let input = SpecifiedUnit::new(0, value, unit.into());
+                let input = SpecifiedUnit::new(value, unit.into());
                 let native = id
                     .from_typed_unit(context, &input)
                     .unwrap_or_else(|| panic!("{name}"));
@@ -255,18 +346,18 @@ mod tests {
                 ParsedCssomProperty::from_typed(property, args, true, Some(&block), context)
             };
             let parsed = append(&[scalar(b, "ms"), TypedInput::Text("calc(4s".into())]).unwrap();
-            assert_eq!(parsed.specified_units.len(), 2);
+            assert_eq!(parsed.specified_items.len(), 2);
             assert_eq!(
                 (
-                    parsed.specified_units[0].index,
-                    parsed.specified_units[0].value
+                    parsed.specified_items[0].index,
+                    parsed.specified_items[0].as_unit().value
                 ),
                 (2, a)
             );
             assert_eq!(
                 (
-                    parsed.specified_units[1].index,
-                    parsed.specified_units[1].value
+                    parsed.specified_items[1].index,
+                    parsed.specified_items[1].as_unit().value
                 ),
                 (3, b)
             );
@@ -275,7 +366,7 @@ mod tests {
             assert!(append(&[TypedInput::Text("var(--time)".into())]).is_none());
             assert_eq!(
                 block
-                    .specified_units(crate::properties::LonghandId::TransitionDuration)
+                    .specified_items(crate::properties::LonghandId::TransitionDuration)
                     .len(),
                 1
             );
@@ -293,7 +384,7 @@ mod tests {
             assert!(convert("width", scalar(1., "s")).is_none());
             assert!(convert("width", scalar(f64::INFINITY, "px")).is_none());
             let large = convert("width", scalar(f64::MAX, "px")).unwrap();
-            assert_eq!(large.specified_units[0].value, f64::MAX);
+            assert_eq!(large.specified_items[0].as_unit().value, f64::MAX);
             assert!(convert("width", TypedInput::Text(large.value().unwrap())).is_some());
             assert!(convert("--x", scalar(2., "px")).is_none());
             assert!(convert("margin", TypedInput::Keyword("initial".into())).is_some());
@@ -301,8 +392,8 @@ mod tests {
             let escaped = convert("grid-row-start", TypedInput::Keyword("a b".into())).unwrap();
             assert_eq!(escaped.value().as_deref(), Some(r"a\ b"));
             let width = convert("width", scalar(-1.1234567891234567, "cm")).unwrap();
-            assert!(width.specified_units[0].is_calculation());
-            assert_eq!(width.specified_units[0].unit, "px");
+            assert!(width.specified_items[0].as_unit().is_calculation());
+            assert_eq!(width.specified_items[0].as_unit().unit, "px");
         });
     }
 }

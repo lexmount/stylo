@@ -6,13 +6,12 @@
 //! serialization still use the ordinary parsed declaration.
 
 use super::*;
+use crate::moli_declaration_block::SpecifiedItem;
 use crate::properties::LonghandId;
 
 /// A CSSUnitValue provided to StylePropertyMap, before normalizing to f32.
-#[derive(Clone, Debug, PartialEq, ToShmem)]
+#[derive(Clone, Debug, ToShmem)]
 pub struct SpecifiedUnit {
-    /// Zero-based item in the property's Typed OM list.
-    pub index: usize,
     /// Original double-precision magnitude.
     pub value: f64,
     /// CSSUnitValue unit, including "number" and "percent".
@@ -20,11 +19,18 @@ pub struct SpecifiedUnit {
     calculation: bool,
 }
 
+impl PartialEq for SpecifiedUnit {
+    fn eq(&self, other: &Self) -> bool {
+        self.value.to_bits() == other.value.to_bits()
+            && self.unit == other.unit
+            && self.calculation == other.calculation
+    }
+}
+
 impl SpecifiedUnit {
     /// An input before the target property's range check.
-    pub fn new(index: usize, value: f64, unit: String) -> Self {
+    pub fn new(value: f64, unit: String) -> Self {
         Self {
-            index,
             value,
             unit,
             calculation: false,
@@ -64,53 +70,53 @@ impl SpecifiedUnit {
 }
 
 #[derive(Clone, PartialEq, ToShmem)]
-pub(super) struct PropertyUnits {
+pub(super) struct PropertyItems {
     id: LonghandId,
-    units: Vec<SpecifiedUnit>,
+    items: Vec<SpecifiedItem>,
 }
 
 impl PropertyDeclarationBlock {
-    /// Units retained for a longhand, ordered by index within the list.
-    pub fn specified_units(&self, id: LonghandId) -> &[SpecifiedUnit] {
-        self.specified_units
+    /// Inputs retained for a longhand, ordered by index within the list.
+    pub(crate) fn specified_items(&self, id: LonghandId) -> &[SpecifiedItem] {
+        self.specified_items
             .iter()
             .find(|entry| entry.id == id)
-            .map_or(&[], |entry| &entry.units)
+            .map_or(&[], |entry| &entry.items)
     }
 
-    pub(crate) fn specified_units_differ(
+    pub(crate) fn specified_items_differ(
         &self,
         property: &PropertyId,
-        incoming: &[SpecifiedUnit],
+        incoming: &[SpecifiedItem],
     ) -> bool {
-        if self.specified_units.is_empty() {
+        if self.specified_items.is_empty() {
             return !incoming.is_empty();
         }
         match property.as_shorthand() {
             Ok(id) => self
-                .specified_units
+                .specified_items
                 .iter()
                 .any(|entry| PropertyDeclarationId::Longhand(entry.id).is_longhand_of(id)),
             Err(id) => id
                 .as_longhand()
-                .is_some_and(|id| self.specified_units(id) != incoming),
+                .is_some_and(|id| self.specified_items(id) != incoming),
         }
     }
 
-    pub(super) fn discard_units_for(&mut self, id: Option<LonghandId>) {
+    pub(super) fn discard_items_for(&mut self, id: Option<LonghandId>) {
         if let Some(id) = id {
-            self.specified_units.retain(|entry| entry.id != id);
+            self.specified_items.retain(|entry| entry.id != id);
         }
     }
 
-    pub(crate) fn save_specified_units(&mut self, id: LonghandId, units: Vec<SpecifiedUnit>) {
-        debug_assert!(self.specified_units(id).is_empty());
+    pub(crate) fn save_specified_items(&mut self, id: LonghandId, items: Vec<SpecifiedItem>) {
+        debug_assert!(self.specified_items(id).is_empty());
         // Keep equality independent of the order of same-value assignments.
         let pos = self
-            .specified_units
+            .specified_items
             .partition_point(|entry| (entry.id as usize) < id as usize);
-        self.specified_units
-            .insert(pos, PropertyUnits { id, units });
+        self.specified_items
+            .insert(pos, PropertyItems { id, items });
     }
 }
 
@@ -154,8 +160,8 @@ mod tests {
         }
     }
 
-    fn unit(index: usize, value: f64, unit: &str) -> SpecifiedUnit {
-        SpecifiedUnit::new(index, value, unit.into())
+    fn unit(index: usize, value: f64, unit: &str) -> SpecifiedItem {
+        SpecifiedItem::unit(index, SpecifiedUnit::new(value, unit.into()))
     }
 
     #[test]
@@ -163,7 +169,7 @@ mod tests {
         let mut block = PropertyDeclarationBlock::new();
         let n = -1.1234567891234567;
         assert!(set(&mut block, "width", &[scalar(n, "px")]));
-        let saved = &block.specified_units(LonghandId::Width)[0];
+        let saved = block.specified_items(LonghandId::Width)[0].as_unit();
         assert_eq!(saved.value, n);
         assert!(saved.is_calculation());
     }
@@ -173,18 +179,18 @@ mod tests {
         let mut block = PropertyDeclarationBlock::new();
         let id = LonghandId::Width;
         assert!(set(&mut block, "width", &[scalar(5., "px")]));
-        assert!(block.specified_units(id).is_empty());
+        assert!(block.specified_items(id).is_empty());
         for value in [1.1234567891234567, 1.1234567891234569] {
             let units = [unit(0, value, "px")];
             let input = [scalar(value, "px")];
             assert!(set(&mut block, "width", &input));
             assert!(!set(&mut block, "width", &input));
-            assert_eq!(block.specified_units(id), &units);
+            assert_eq!(block.specified_items(id), &units);
         }
         let snapshot = block.clone();
         assert!(set_css(&mut block, "width", "1.1234567891234569px"));
-        assert!(block.specified_units(id).is_empty());
-        assert_eq!(snapshot.specified_units(id).len(), 1);
+        assert!(block.specified_items(id).is_empty());
+        assert_eq!(snapshot.specified_items(id).len(), 1);
         assert_ne!(snapshot, block);
     }
 
@@ -200,26 +206,26 @@ mod tests {
             &[scalar(1., "s"), scalar(1.1, "s")]
         ));
         assert_eq!(
-            block.specified_units(LonghandId::TransitionDuration),
+            block.specified_items(LonghandId::TransitionDuration),
             &duration
         );
-        assert_eq!(block.specified_units(LonghandId::Opacity), &opacity);
+        assert_eq!(block.specified_items(LonghandId::Opacity), &opacity);
         assert!(set_css(&mut block, "transition", "opacity 1s"));
         assert!(
             block
-                .specified_units(LonghandId::TransitionDuration)
+                .specified_items(LonghandId::TransitionDuration)
                 .is_empty()
         );
-        assert_eq!(block.specified_units(LonghandId::Opacity), &opacity);
+        assert_eq!(block.specified_items(LonghandId::Opacity), &opacity);
         let id = PropertyId::parse_enabled_for_all_content("opacity").unwrap();
         let pos = block.first_declaration_to_remove(&id).unwrap();
         block.remove_property(&id, pos);
-        assert!(block.specified_units.is_empty());
+        assert!(block.specified_items.is_empty());
         assert!(set(&mut block, "opacity", &[scalar(25., "percent")]));
         assert!(set_css(&mut block, "all", "initial"));
-        assert!(block.specified_units.is_empty());
+        assert!(block.specified_items.is_empty());
         assert!(set(&mut block, "opacity", &[scalar(25., "percent")]));
         block.clear();
-        assert!(block.specified_units.is_empty());
+        assert!(block.specified_items.is_empty());
     }
 }

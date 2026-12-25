@@ -20,11 +20,19 @@ use crate::{
 };
 
 #[cfg(feature = "moli")]
+mod expressions;
+#[cfg(feature = "moli")]
+pub(crate) use expressions::TypedCalculation;
+#[cfg(feature = "moli")]
+pub use expressions::{Expression, TransformInput};
+#[cfg(feature = "moli")]
 mod typed;
 #[cfg(feature = "moli")]
 pub use crate::typed_om::sum_value::canonical_unit;
 #[cfg(feature = "moli")]
-pub use typed::TypedInput;
+pub(crate) use typed::SpecifiedItem;
+#[cfg(feature = "moli")]
+pub use typed::{SpecifiedInput, TypedInput};
 #[cfg(feature = "moli")]
 mod values;
 #[cfg(feature = "moli")]
@@ -240,7 +248,7 @@ pub struct ParsedCssomProperty {
     importance: Importance,
     declarations: SourcePropertyDeclaration,
     #[cfg(feature = "moli")]
-    specified_units: Vec<crate::properties::SpecifiedUnit>,
+    specified_items: Vec<SpecifiedItem>,
 }
 
 impl ParsedCssomProperty {
@@ -283,7 +291,7 @@ impl ParsedCssomProperty {
             },
             declarations,
             #[cfg(feature = "moli")]
-            specified_units: Vec::new(),
+            specified_items: Vec::new(),
         })
     }
 
@@ -438,7 +446,7 @@ impl ParsedCssomProperty {
     ) -> bool {
         target.reuse_pending_shorthand_source(&mut self.declarations);
         self.prepare_for_update(target, updates)
-            || target.specified_units_differ(&self.property, &self.specified_units)
+            || target.specified_items_differ(&self.property, &self.specified_items)
     }
 
     /// Apply an update prepared against the same declarations and block.
@@ -449,10 +457,10 @@ impl ParsedCssomProperty {
     ) {
         target.update(self.declarations.drain(), self.importance, updates);
         #[cfg(feature = "moli")]
-        if !self.specified_units.is_empty()
+        if !self.specified_items.is_empty()
             && let Some(id) = self.property.longhand_id()
         {
-            target.save_specified_units(id, self.specified_units);
+            target.save_specified_items(id, self.specified_items);
         }
     }
 

@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 pub enum StyleMapValue {
     Typed(TypedValue),
     SpecifiedCalculation(NumericValue),
-    SpecifiedUnit(SpecifiedUnit),
+    Specified(SpecifiedInput),
     Opaque(String),
 }
 
@@ -40,8 +40,8 @@ impl StyleMapValue {
         match &numeric {
             NumericValue::Unit(unit) => {
                 input.reset(&initial);
-                if let Some((exact, _)) = literal(&mut input, 0, unit) {
-                    return Some(Self::SpecifiedUnit(exact));
+                if let Some((exact, _)) = literal(&mut input, unit) {
+                    return Some(Self::Specified(SpecifiedInput::Unit(exact)));
                 }
             },
             NumericValue::Math(_) if calc => return Some(Self::SpecifiedCalculation(numeric)),
@@ -62,7 +62,7 @@ impl CssomDeclaration<'_> {
             Self::Property(decl) => decl
                 .id()
                 .as_longhand()
-                .map(|id| block.specified_units(id))
+                .map(|id| block.specified_items(id))
                 .unwrap_or_default(),
             _ => &[],
         };
@@ -109,7 +109,7 @@ impl ParsedCssomProperty {
                     p.reset(&start);
                     if scalar
                         && let Some(TypedValue::Numeric(NumericValue::Unit(unit))) = item.reify()
-                        && let Some((exact, digits)) = literal(p, index, &unit)
+                        && let Some((exact, digits)) = literal(p, &unit)
                     {
                         // A nonzero double can round to zero before the property
                         // parser checks its range or accepts a unitless zero.
@@ -127,7 +127,7 @@ impl ParsedCssomProperty {
                                 return Err(cssparser::ParseError::custom(()));
                             }
                         }
-                        units.push(exact);
+                        units.push(SpecifiedItem::unit(index, exact));
                     }
                     while p.next().is_ok() {}
                     Ok(())
@@ -139,7 +139,7 @@ impl ParsedCssomProperty {
             ControlFlow::Continue(())
         });
         status.continue_value()?;
-        parsed.specified_units = units;
+        parsed.specified_items = units;
         Some(parsed)
     }
 
@@ -148,7 +148,7 @@ impl ParsedCssomProperty {
         visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         visit_values(
-            &self.specified_units,
+            &self.specified_items,
             |f| self.visit_specified_items(f),
             visit,
             false,
@@ -157,7 +157,7 @@ impl ParsedCssomProperty {
 }
 
 fn visit_values(
-    units: &[SpecifiedUnit],
+    units: &[SpecifiedItem],
     walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
     visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     retain_calculation: bool,
@@ -166,7 +166,7 @@ fn visit_values(
     let mut index = 0;
     walk(&mut |item| {
         let value = if let Some(unit) = units.next_if(|unit| unit.index == index) {
-            StyleMapValue::SpecifiedUnit(unit.clone())
+            StyleMapValue::Specified(unit.input.clone())
         } else {
             match StyleMapValue::from_item(item) {
                 StyleMapValue::Typed(TypedValue::Numeric(n @ NumericValue::Math(_)))
@@ -186,7 +186,6 @@ fn visit_values(
 // original spelling only if the target grammar preserved its dimension.
 fn literal(
     input: &mut Parser<'_>,
-    index: usize,
     parsed: &UnitValue,
 ) -> Option<(SpecifiedUnit, std::ops::Range<usize>)> {
     input.skip_whitespace();
@@ -222,7 +221,7 @@ fn literal(
     let start = start.byte_index();
     (value.to_bits() != f64::from(parsed.value).to_bits()).then(|| {
         (
-            SpecifiedUnit::new(index, value, unit.into()),
+            SpecifiedUnit::new(value, unit.into()),
             start..start + number.len(),
         )
     })
@@ -238,13 +237,13 @@ mod tests {
             let text = r"auto, 2.111111111111111px auto, 2.3px 5px, max(1px, 1%), .354e1p\78, 2.2%";
             let parsed =
                 ParsedCssomProperty::parse_typed("background-size", text, context).unwrap();
-            let exact = |i, n, u: &str| SpecifiedUnit::new(i, n, u.into());
+            let exact = |i, n, u: &str| SpecifiedItem::unit(i, SpecifiedUnit::new(n, u.into()));
             let expected = [
                 exact(1, 2.111111111111111, "px"),
                 exact(4, 3.54, "px"),
                 exact(5, 2.2, "percent"),
             ];
-            assert_eq!(parsed.specified_units, expected);
+            assert_eq!(parsed.specified_items, expected);
             let written = ParsedCssomProperty::from_typed(
                 "background-size",
                 &[TypedInput::Text(text.into())],
@@ -253,12 +252,12 @@ mod tests {
                 context,
             )
             .unwrap();
-            assert_eq!(written.specified_units, expected);
+            assert_eq!(written.specified_items, expected);
             let plain =
                 ParsedCssomProperty::parse("background-size", text, false, context).unwrap();
-            assert!(plain.specified_units.is_empty());
+            assert!(plain.specified_items.is_empty());
             let opacity = ParsedCssomProperty::parse_typed("opacity", "0.025%", context).unwrap();
-            assert_eq!(opacity.specified_units, [exact(0, 0.00025, "number")]);
+            assert_eq!(opacity.specified_items, [exact(0, 0.00025, "number")]);
         });
     }
 
@@ -268,14 +267,14 @@ mod tests {
             let parse =
                 |property, value| ParsedCssomProperty::parse_typed(property, value, context);
             let opacity = parse("opacity", "3.1%").unwrap();
-            assert_eq!(opacity.specified_units[0].value, 0.031);
+            assert_eq!(opacity.specified_items[0].as_unit().value, 0.031);
             let order = parse("order", "-0").unwrap();
-            assert!(order.specified_units[0].value.is_sign_negative());
+            assert!(order.specified_items[0].as_unit().value.is_sign_negative());
             assert!(parse("width", "1e-50").is_none());
             assert!(parse("width", "-1e-50px").is_none());
             assert!(parse("background-size", "10px, -1e-50px").is_none());
             let margin = parse("margin-left", "-1e-50px").unwrap();
-            assert_eq!(margin.specified_units[0].value, -1e-50);
+            assert_eq!(margin.specified_items[0].as_unit().value, -1e-50);
         });
     }
 
@@ -289,7 +288,7 @@ mod tests {
                 ("  /* comment */ 1.00000001% ", 1.00000001, "percent"),
                 ("-0.0000023456789", -0.0000023456789, "number"),
             ] {
-                let Some(StyleMapValue::SpecifiedUnit(actual)) =
+                let Some(StyleMapValue::Specified(SpecifiedInput::Unit(actual))) =
                     StyleMapValue::parse_numeric(text, context)
                 else {
                     panic!("missing retained unit for {text}");
