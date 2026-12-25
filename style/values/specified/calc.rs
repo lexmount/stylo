@@ -1548,7 +1548,14 @@ impl CalcNode {
                         },
                         Token::Delim('-') => {
                             let mut rhs = Self::parse_product(context, input, flags)?;
-                            rhs.negate();
+                            // Keep a comparison as one operand of the sum. Distributing
+                            // the minus sign can leave a negated product inside min()
+                            // or max(), where it cannot be reified as subtraction.
+                            if matches!(rhs, Self::MinMax(..)) {
+                                rhs = Self::Negate(Box::new(rhs));
+                            } else {
+                                rhs.negate();
+                            }
                             if flags.in_place_operations == CalcNodeParseInPlaceOperations::No
                                 || sum.last_mut().unwrap().try_sum_in_place(&rhs).is_err()
                             {
