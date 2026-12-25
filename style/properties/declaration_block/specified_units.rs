@@ -48,13 +48,11 @@ impl SpecifiedUnit {
             },
             _ => return None,
         };
-        let unit = if parsed.unit == "%" {
-            "percent"
-        } else {
-            parsed.unit.as_str()
-        };
+        let unit = parsed.css_unit_name();
         let normalized = unit == "number" && self.unit == "percent";
-        if normalized || (unit == self.unit && f64::from(parsed.value) != self.value) {
+        if normalized
+            || (unit == self.unit && f64::from(parsed.value).to_bits() != self.value.to_bits())
+        {
             Some(Self {
                 calculation,
                 ..self.clone()
@@ -119,24 +117,41 @@ impl PropertyDeclarationBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::moli_declaration_block::{ParsedCssomProperty, with_detached_style_context};
+    use crate::moli_declaration_block::{
+        ParsedCssomProperty, TypedInput, with_detached_style_context,
+    };
 
-    fn set(
-        block: &mut PropertyDeclarationBlock,
-        property: &str,
-        text: &str,
-        units: &[SpecifiedUnit],
-    ) -> bool {
+    fn set(block: &mut PropertyDeclarationBlock, property: &str, inputs: &[TypedInput]) -> bool {
         with_detached_style_context(|context| {
-            let mut parsed = ParsedCssomProperty::parse(property, text, false, context).unwrap();
-            parsed.retain_specified_units(units);
-            let mut updates = SourcePropertyDeclarationUpdate::default();
-            let changed = parsed.prepare_cssom_update(block, &mut updates);
-            if changed {
-                parsed.apply_update(block, &mut updates);
-            }
-            changed
+            let parsed =
+                ParsedCssomProperty::from_typed(property, inputs, false, None, context).unwrap();
+            apply(block, parsed)
         })
+    }
+
+    fn set_css(block: &mut PropertyDeclarationBlock, property: &str, text: &str) -> bool {
+        with_detached_style_context(|context| {
+            apply(
+                block,
+                ParsedCssomProperty::parse(property, text, false, context).unwrap(),
+            )
+        })
+    }
+
+    fn apply(block: &mut PropertyDeclarationBlock, mut parsed: ParsedCssomProperty) -> bool {
+        let mut updates = SourcePropertyDeclarationUpdate::default();
+        let changed = parsed.prepare_cssom_update(block, &mut updates);
+        if changed {
+            parsed.apply_update(block, &mut updates);
+        }
+        changed
+    }
+
+    fn scalar(value: f64, unit: &str) -> TypedInput {
+        TypedInput::Unit {
+            value,
+            unit: unit.into(),
+        }
     }
 
     fn unit(index: usize, value: f64, unit: &str) -> SpecifiedUnit {
@@ -147,12 +162,7 @@ mod tests {
     fn range_restricted_units_keep_their_root_calculation() {
         let mut block = PropertyDeclarationBlock::new();
         let n = -1.1234567891234567;
-        assert!(set(
-            &mut block,
-            "width",
-            &format!("calc({n}px)"),
-            &[unit(0, n, "px")]
-        ));
+        assert!(set(&mut block, "width", &[scalar(n, "px")]));
         let saved = &block.specified_units(LonghandId::Width)[0];
         assert_eq!(saved.value, n);
         assert!(saved.is_calculation());
@@ -162,17 +172,17 @@ mod tests {
     fn equal_parsed_values_can_have_distinct_specified_inputs() {
         let mut block = PropertyDeclarationBlock::new();
         let id = LonghandId::Width;
-        assert!(set(&mut block, "width", "5px", &[unit(0, 5., "px")]));
+        assert!(set(&mut block, "width", &[scalar(5., "px")]));
         assert!(block.specified_units(id).is_empty());
         for value in [1.1234567891234567, 1.1234567891234569] {
             let units = [unit(0, value, "px")];
-            let css = format!("{value}px");
-            assert!(set(&mut block, "width", &css, &units));
-            assert!(!set(&mut block, "width", &css, &units));
+            let input = [scalar(value, "px")];
+            assert!(set(&mut block, "width", &input));
+            assert!(!set(&mut block, "width", &input));
             assert_eq!(block.specified_units(id), &units);
         }
         let snapshot = block.clone();
-        assert!(set(&mut block, "width", "1.1234567891234569px", &[]));
+        assert!(set_css(&mut block, "width", "1.1234567891234569px"));
         assert!(block.specified_units(id).is_empty());
         assert_eq!(snapshot.specified_units(id).len(), 1);
         assert_ne!(snapshot, block);
@@ -183,19 +193,18 @@ mod tests {
         let mut block = PropertyDeclarationBlock::new();
         let opacity = [unit(0, 25., "percent")];
         let duration = [unit(1, 1.1, "s")];
-        assert!(set(&mut block, "opacity", "25%", &opacity));
+        assert!(set(&mut block, "opacity", &[scalar(25., "percent")]));
         assert!(set(
             &mut block,
             "transition-duration",
-            "1s, 1.1s",
-            &duration
+            &[scalar(1., "s"), scalar(1.1, "s")]
         ));
         assert_eq!(
             block.specified_units(LonghandId::TransitionDuration),
             &duration
         );
         assert_eq!(block.specified_units(LonghandId::Opacity), &opacity);
-        assert!(set(&mut block, "transition", "opacity 1s", &[]));
+        assert!(set_css(&mut block, "transition", "opacity 1s"));
         assert!(
             block
                 .specified_units(LonghandId::TransitionDuration)
@@ -206,10 +215,10 @@ mod tests {
         let pos = block.first_declaration_to_remove(&id).unwrap();
         block.remove_property(&id, pos);
         assert!(block.specified_units.is_empty());
-        assert!(set(&mut block, "opacity", "25%", &opacity));
-        assert!(set(&mut block, "all", "initial", &[]));
+        assert!(set(&mut block, "opacity", &[scalar(25., "percent")]));
+        assert!(set_css(&mut block, "all", "initial"));
         assert!(block.specified_units.is_empty());
-        assert!(set(&mut block, "opacity", "25%", &opacity));
+        assert!(set(&mut block, "opacity", &[scalar(25., "percent")]));
         block.clear();
         assert!(block.specified_units.is_empty());
     }

@@ -126,6 +126,14 @@ pub struct UnitValue {
 }
 
 impl UnitValue {
+    /// The unit name exposed by CSSUnitValue.unit.
+    pub fn css_unit_name(&self) -> &str {
+        match self.unit_str() {
+            "%" => "percent",
+            unit => unit,
+        }
+    }
+
     /// Returns the unit as a string slice.
     #[inline]
     pub fn unit_str(&self) -> &str {
