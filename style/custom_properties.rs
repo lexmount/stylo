@@ -539,6 +539,11 @@ fn reify_variable_references(
             }
             continue;
         }
+        let Ok(variable) = reference.name.to_css_string_for_reification() else {
+            // A deferred name cannot form a CSSVariableReferenceValue yet.
+            // Preserve the original var() tokens in the surrounding text.
+            continue;
+        };
         if *cur_pos < start {
             values.push(UnparsedSegment::String(CssString::from(
                 &css[*cur_pos..start],
@@ -561,7 +566,7 @@ fn reify_variable_references(
         };
 
         values.push(UnparsedSegment::VariableReference(VariableReferenceValue {
-            variable: CssString::from(reference.name.to_css_string_for_reification()?),
+            variable: CssString::from(variable),
             fallback,
             has_fallback,
         }));
