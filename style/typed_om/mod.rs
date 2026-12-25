@@ -18,9 +18,11 @@ use style_traits::CssString;
 use thin_vec::ThinVec;
 
 #[cfg(feature = "servo")]
-mod computed;
+mod items;
 #[cfg(feature = "servo")]
-pub use computed::{ComputedItem, ComputedItemVisitor};
+pub(crate) use items::visit_list;
+#[cfg(feature = "servo")]
+pub use items::{StyleItem, StyleItemVisitor};
 
 pub mod numeric;
 pub mod numeric_declaration;

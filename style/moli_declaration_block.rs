@@ -237,6 +237,27 @@ impl ParsedCssomProperty {
         affected_names_for_property_id(&self.property)
     }
 
+    /// Visit specified values before shorthand expansion loses the source
+    /// property. Return no items for removal or an opaque shorthand. Callers
+    /// can serialize the latter with `value()` if needed.
+    pub fn visit_specified_items(
+        &self,
+        visit: &mut crate::typed_om::StyleItemVisitor<'_>,
+    ) -> std::ops::ControlFlow<()> {
+        match &self.declarations.all_shorthand {
+            AllShorthand::CSSWideKeyword(keyword) => return visit(keyword),
+            AllShorthand::WithVariables(value) => return visit(&value.variable_value),
+            AllShorthand::NotSet => {},
+        }
+        match self.declarations.declarations.as_slice() {
+            // A pending substitution is shared by the expanded longhands.
+            // Visit the original token stream once for the whole declaration.
+            [PropertyDeclaration::WithVariables(decl), ..] => visit(&decl.value.variable_value),
+            [value] if self.property.as_shorthand().is_err() => value.visit_specified_items(visit),
+            _ => std::ops::ControlFlow::Continue(()),
+        }
+    }
+
     /// Whether the write removes the property.
     pub fn is_removal(&self) -> bool {
         self.declarations.is_empty()
@@ -550,6 +571,101 @@ mod tests {
     use crate::properties::PropertyDeclarationBlock;
 
     #[test]
+    fn specified_items_keep_unparsed_substitutions() {
+        use crate::typed_om::{TypedValue, UnparsedSegment};
+        use std::ops::ControlFlow;
+        with_detached_style_context(|context| {
+            let unparsed = |name, value| {
+                let prop = ParsedCssomProperty::parse(name, value, false, context).unwrap();
+                let mut result = None;
+                let _ = prop.visit_specified_items(&mut |item| {
+                    result = item.reify();
+                    ControlFlow::Break(())
+                });
+                let Some(TypedValue::Unparsed(parts)) = result else {
+                    panic!("expected unparsed value for {name}: {value}");
+                };
+                parts
+            };
+            let wide = unparsed("--x", "initial");
+            assert!(
+                matches!(wide.as_slice(), [UnparsedSegment::String(text)] if text == "initial")
+            );
+            let shorthand = unparsed("margin", "var(--value,)");
+            assert!(
+                matches!(shorthand.as_slice(), [UnparsedSegment::VariableReference(v)]
+                if v.has_fallback && v.fallback.is_empty())
+            );
+            let nested = unparsed("width", "var(--A, var(--B, 4px))");
+            let [UnparsedSegment::VariableReference(outer)] = nested.as_slice() else {
+                panic!("missing outer variable");
+            };
+            let [
+                UnparsedSegment::String(space),
+                UnparsedSegment::VariableReference(inner),
+            ] = outer.fallback.as_slice()
+            else {
+                panic!("missing inner variable");
+            };
+            assert_eq!(space, " ");
+            assert_eq!(inner.variable, "--B");
+            assert!(
+                matches!(inner.fallback.as_slice(), [UnparsedSegment::String(text)] if text == " 4px")
+            );
+            let env = unparsed("width", "env(safe-area-inset-left, var(--B))");
+            assert!(
+                matches!(env.as_slice(), [UnparsedSegment::String(before), UnparsedSegment::VariableReference(_), UnparsedSegment::String(after)] if before == "env(safe-area-inset-left, " && after == ")")
+            );
+        });
+    }
+
+    #[test]
+    fn specified_items_keep_list_boundaries_and_support_early_exit() {
+        use crate::typed_om::{NumericValue, TypedValue};
+        use std::ops::ControlFlow;
+        with_detached_style_context(|context| {
+            let parse =
+                |name, value| ParsedCssomProperty::parse(name, value, false, context).unwrap();
+            let layers = parse("background-size", "25% auto, 2px 3px, contain");
+            let mut count = 0;
+            let status = layers.visit_specified_items(&mut |item| {
+                count += 1;
+                match count {
+                    1 => assert!(matches!(
+                        item.reify(),
+                        Some(TypedValue::Numeric(NumericValue::Unit(_)))
+                    )),
+                    2 => {
+                        assert!(item.reify().is_none());
+                        assert_eq!(item.css_text(), "2px 3px");
+                        return ControlFlow::Break(());
+                    },
+                    _ => unreachable!(),
+                }
+                ControlFlow::Continue(())
+            });
+            assert!(status.is_break());
+            assert_eq!(count, 2);
+            let shorthand = parse("margin", "1px");
+            assert!(
+                shorthand
+                    .visit_specified_items(&mut |_| unreachable!())
+                    .is_continue()
+            );
+            let all = parse("all", "inherit");
+            assert!(
+                all.visit_specified_items(&mut |item| {
+                    assert!(
+                        matches!(item.reify(), Some(TypedValue::Keyword(k)) if k.0 == "inherit")
+                    );
+                    ControlFlow::Break(())
+                })
+                .is_break()
+            );
+        });
+    }
+
+    #[test]
     fn parsed_values_match_declaration_block_serialization() {
         with_detached_style_context(|context| {
             for (name, value) in [
@@ -704,7 +820,11 @@ mod tests {
                 assert_eq!(block.property_value("margin").as_deref(), Some("var(--x)"));
                 assert_eq!(block.property_value("margin-left").as_deref(), Some(""));
                 assert_eq!(block.property_priority("margin-left"), !priority.is_empty());
-                assert!(block.css_text().contains(&format!("margin: var(--x){priority};")));
+                assert!(
+                    block
+                        .css_text()
+                        .contains(&format!("margin: var(--x){priority};"))
+                );
             };
             check(&block);
             block.set_property("--unrelated", "1", false);
@@ -834,9 +954,7 @@ mod tests {
     #[test]
     fn legacy_mask_declarations_share_native_cssom_state() {
         static_prefs::set_pref!("layout.unimplemented", true);
-        let mut block = parse_declaration_block(
-            "-webkit-mask-box-image: none !important;",
-        );
+        let mut block = parse_declaration_block("-webkit-mask-box-image: none !important;");
         assert_eq!(
             block.property_value("-webkit-mask-box-image").as_deref(),
             Some("")

@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Borrowed, independently reifiable items of a computed property.
+//! Borrowed, independently reifiable items of a specified or computed property.
 
 use super::{ToTyped, TypedValue};
 use crate::properties_and_values::value::{ComputedValue, ComputedValueComponent, ValueInner};
@@ -12,15 +12,15 @@ use thin_vec::ThinVec;
 
 /// An item at a Typed OM list boundary. A consumer can defer serialization
 /// until it knows it cannot expose a property-agnostic value.
-pub trait ComputedItem {
+pub trait StyleItem {
     /// Reify this item only if the complete item has one representation.
     fn reify(&self) -> Option<TypedValue>;
 
-    /// Serialize the original computed item, including any internal separators.
+    /// Serialize the original item, including any internal separators.
     fn css_text(&self) -> String;
 }
 
-impl<T: ToTyped + ToCss> ComputedItem for T {
+impl<T: ToTyped + ToCss> StyleItem for T {
     fn reify(&self) -> Option<TypedValue> {
         let mut values = self.to_typed_value_list()?.values;
         if values.len() != 1 {
@@ -35,12 +35,24 @@ impl<T: ToTyped + ToCss> ComputedItem for T {
 }
 
 /// Return `Break(())` to avoid visiting subsequent list items.
-pub type ComputedItemVisitor<'a> = dyn FnMut(&dyn ComputedItem) -> ControlFlow<()> + 'a;
+pub type StyleItemVisitor<'a> = dyn FnMut(&dyn StyleItem) -> ControlFlow<()> + 'a;
+
+/// A list without explicit members can represent a keyword such as none.
+pub(crate) fn visit_list<T: StyleItem>(
+    list: &dyn StyleItem,
+    members: &[T],
+    visit: &mut StyleItemVisitor<'_>,
+) -> ControlFlow<()> {
+    if members.is_empty() {
+        return visit(list);
+    }
+    members.iter().try_for_each(|item| visit(item))
+}
 
 impl ComputedValue {
     /// Visit the computed components selected by the registration syntax.
     /// Universal syntax has a single unparsed value, even for an empty token stream.
-    pub fn visit_computed_items(&self, visit: &mut ComputedItemVisitor<'_>) -> ControlFlow<()> {
+    pub fn visit_computed_items(&self, visit: &mut StyleItemVisitor<'_>) -> ControlFlow<()> {
         match &self.v {
             ValueInner::Universal(tokens) => visit(&**tokens),
             ValueInner::Component(value) => visit(value),

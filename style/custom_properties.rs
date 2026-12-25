@@ -19,8 +19,8 @@ use crate::properties_and_values::{
         SpecifiedIdentFunction, SpecifiedValue as SpecifiedRegisteredValue,
     },
 };
-use crate::stylesheets::container_rule::AttrReferenceSet;
 use crate::stylesheets::UrlExtraData;
+use crate::stylesheets::container_rule::AttrReferenceSet;
 use crate::stylesheets::{CssRuleType, Origin};
 use crate::stylist::Stylist;
 use crate::typed_om::{
@@ -29,7 +29,7 @@ use crate::typed_om::{
 use crate::values::computed;
 use crate::values::generics::calc::SortKey as AttrUnit;
 use crate::values::specified::{NoCalcLength, ParsedNamespace};
-use crate::{derives::*, Atom, LocalName, Namespace, Prefix};
+use crate::{Atom, LocalName, Namespace, Prefix, derives::*};
 use cssparser::{CowRcStr, Delimiter, Parser, SourcePosition, Token, TokenSerializationType};
 use rustc_hash::FxHashMap;
 use selectors::matching::QuirksMode;
@@ -343,13 +343,6 @@ impl SubstitutionFunctionName {
     fn has_font_relative_length(&self) -> bool {
         matches!(*self, Self::DynamicIdent(ref function) if function.has_font_relative_length())
     }
-
-    fn to_css_string_for_reification(&self) -> String {
-        match *self {
-            Self::Static(ref name) => format!("--{}", name),
-            Self::DynamicIdent(ref function) => function.to_css_string(),
-        }
-    }
 }
 
 fn parse_var_reference_name<'i, 't>(
@@ -431,89 +424,67 @@ impl ToTyped for SpecifiedValue {
 }
 
 fn reify_variable_value(value: &VariableValue) -> Result<UnparsedValue, ()> {
-    let mut reference_index = 0;
-    reify_variable_value_range(
-        &value.css,
-        &value.references.refs,
-        &mut reference_index,
-        0,
-        value.css.len(),
-    )
+    reify_variable_value_range(&value.css, &value.references, 0, value.css.len())
 }
 
-/// Reify a slice of the CSS string into UnparsedSegment entries.
-///
-/// References are stored in source order, with outer substitution functions
-/// inserted before references in their fallback. The shared `reference_index`
-/// relies on this ordering to recurse into fallbacks without reprocessing
-/// nested referecences.
 fn reify_variable_value_range(
     css: &str,
-    references: &[SubstitutionFunctionReference],
-    reference_index: &mut usize,
+    references: &References,
     start: usize,
     end: usize,
 ) -> Result<UnparsedValue, ()> {
-    debug_assert!(start <= end);
-    debug_assert!(end <= css.len());
-
     let mut values = ThinVec::new();
-    let mut cur_pos = start;
+    let mut cursor = start;
+    append_variable_references(css, references, &mut values, &mut cursor)?;
+    if cursor < end {
+        values.push(UnparsedSegment::String(CssString::from(
+            css.get(cursor..end).ok_or(())?,
+        )));
+    }
+    Ok(values)
+}
 
-    while *reference_index < references.len() {
-        let reference = &references[*reference_index];
-
-        if reference.start >= end {
-            break;
-        }
-
-        debug_assert!(reference.start >= cur_pos);
-        debug_assert!(reference.start <= reference.end);
-        debug_assert!(reference.end <= css.len());
-
-        if cur_pos < reference.start {
+/// Fallback references belong to their own subtree and use absolute offsets
+/// into the original token stream. Keep non-var() functions as text around
+/// any nested variable references they contain.
+fn append_variable_references(
+    css: &str,
+    references: &References,
+    values: &mut UnparsedValue,
+    cursor: &mut usize,
+) -> Result<(), ()> {
+    for reference in &references.refs {
+        let (SubstitutionFunctionKind::Var, Some(name)) = (
+            &reference.substitution_kind,
+            reference.name.as_static_name(),
+        ) else {
+            if let Some(fallback) = &reference.fallback {
+                append_variable_references(css, &fallback.references, values, cursor)?;
+            }
+            continue;
+        };
+        if *cursor < reference.start {
             values.push(UnparsedSegment::String(CssString::from(
-                &css[cur_pos..reference.start],
+                css.get(*cursor..reference.start).ok_or(())?,
             )));
         }
-
-        *reference_index += 1;
-
-        if reference.substitution_kind != SubstitutionFunctionKind::Var {
-            return Err(());
-        }
-
-        let (fallback, has_fallback) = if let Some(fallback) = &reference.fallback {
-            debug_assert!(fallback.start.get() < reference.end);
-
-            (
-                reify_variable_value_range(
-                    css,
-                    references,
-                    reference_index,
-                    fallback.start.get(),
-                    reference.end - 1, // Skip the closing ')'.
-                )?,
-                true,
-            )
-        } else {
-            (ThinVec::new(), false)
+        let fallback = match &reference.fallback {
+            Some(fallback) => reify_variable_value_range(
+                css,
+                &fallback.references,
+                fallback.raw_start,
+                reference.end - 1,
+            )?,
+            None => ThinVec::new(),
         };
-
         values.push(UnparsedSegment::VariableReference(VariableReferenceValue {
-            variable: CssString::from(reference.name.to_css_string_for_reification()),
+            variable: CssString::from(format!("--{name}")),
             fallback,
-            has_fallback,
+            has_fallback: reference.fallback.is_some(),
         }));
-
-        cur_pos = reference.end;
+        *cursor = reference.end;
     }
-
-    if cur_pos < end {
-        values.push(UnparsedSegment::String(CssString::from(&css[cur_pos..end])));
-    }
-
-    Ok(values)
+    Ok(())
 }
 
 /// A pair of separate CustomPropertiesMaps, split between custom properties
@@ -896,6 +867,9 @@ pub struct VariableFallback {
     // parenthesis, if any, to be inserted, which means that we can rely on our end being
     // reference.end - 1.
     start: num::NonZeroUsize,
+    // Typed OM preserves whitespace after the comma. Substitution uses
+    // `start`, the first non-whitespace token.
+    raw_start: usize,
     first_token_type: TokenSerializationType,
     last_token_type: TokenSerializationType,
     /// References from this fallback value.
@@ -1389,6 +1363,8 @@ fn parse_declaration_value_block(
 
                         let mut fallback = None;
                         if input.try_parse(|input| input.expect_comma()).is_ok() {
+                            let raw_start =
+                                input.position().byte_index() - input_start.byte_index();
                             input.skip_whitespace();
                             let fallback_start = num::NonZeroUsize::new(
                                 input.position().byte_index() - input_start.byte_index(),
@@ -1406,6 +1382,7 @@ fn parse_declaration_value_block(
                                 missing_closing_characters,
                             )?;
                             fallback = Some(VariableFallback {
+                                raw_start,
                                 start: fallback_start,
                                 first_token_type: first,
                                 last_token_type: last,
@@ -2310,11 +2287,13 @@ mod tests {
             value.references.refs[0].name,
             SubstitutionFunctionName::DynamicIdent(_)
         ));
-        assert!(value
-            .references
-            .flags
-            .non_custom_references(false)
-            .intersects(ReferenceFlags::FONT_UNITS));
+        assert!(
+            value
+                .references
+                .flags
+                .non_custom_references(false)
+                .intersects(ReferenceFlags::FONT_UNITS)
+        );
     }
 
     #[test]

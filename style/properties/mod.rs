@@ -224,7 +224,7 @@ pub struct VariableDeclaration {
 
 /// A custom property declaration value is either an unparsed value or a CSS
 /// wide-keyword.
-#[derive(Clone, PartialEq, ToCss, ToShmem, ToTyped)]
+#[derive(Clone, PartialEq, ToCss, ToShmem)]
 pub enum CustomDeclarationValue {
     /// An unparsed value.
     Unparsed(Arc<custom_properties::SpecifiedValue>),
@@ -232,6 +232,22 @@ pub enum CustomDeclarationValue {
     Parsed(Arc<crate::properties_and_values::value::SpecifiedValue>),
     /// A wide keyword.
     CSSWideKeyword(CSSWideKeyword),
+}
+
+impl ToTyped for CustomDeclarationValue {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        match self {
+            Self::Unparsed(value) => value.to_typed(dest),
+            Self::Parsed(value) => value.to_typed(dest),
+            Self::CSSWideKeyword(keyword) => {
+                // A specified custom property remains a token stream even if
+                // the cascade recognizes the entire value as a CSS-wide keyword.
+                let text = crate::typed_om::UnparsedSegment::String(keyword.to_str().into());
+                dest.push(TypedValue::Unparsed(std::iter::once(text).collect()));
+                Ok(())
+            },
+        }
+    }
 }
 
 /// A custom property declaration with the property name and the declared value.
@@ -499,7 +515,9 @@ impl PropertyId {
                 let name = id.name();
                 !name.starts_with("-moz-")
                     && !name.starts_with("-x-")
-                    && id.as_longhand().is_none_or(|longhand| longhand.cssom_name() == name)
+                    && id
+                        .as_longhand()
+                        .is_none_or(|longhand| longhand.cssom_name() == name)
             })
     }
 

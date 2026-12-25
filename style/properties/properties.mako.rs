@@ -286,6 +286,26 @@ impl PropertyDeclaration {
         }
     }
 
+    % if engine == "servo":
+    /// Visit the specified declaration at the same list boundaries as its
+    /// computed counterpart. Non-list declarations remain a single item.
+    pub fn visit_specified_items(
+        &self,
+        visit: &mut crate::typed_om::StyleItemVisitor<'_>,
+    ) -> std::ops::ControlFlow<()> {
+        match *self {
+            <% lists = {p.camel_case for p in data.longhands if p.vector and not p.vector.typed_as_single} %>
+            % for variant in data.declaration_variants:
+            % if variant["name"] in lists:
+            Self::${variant["name"]}(ref value) => crate::typed_om::visit_list(value, &value.0, visit),
+            % else:
+            Self::${variant["name"]}(ref value) => visit(value),
+            % endif
+            % endfor
+        }
+    }
+    % endif
+
     /// Returns the color value of a given property, for high-contrast-mode tweaks.
     pub(super) fn color_value(&self) -> Option<&crate::values::specified::Color> {
         static COLOR_PROPERTIES: LonghandIdSet = ${longhand_id_set(lambda p: p.predefined_type == "Color")};
@@ -1897,7 +1917,7 @@ impl ComputedValues {
     pub fn visit_computed_items(
         &self,
         property_id: LonghandId,
-        visit: &mut crate::typed_om::ComputedItemVisitor<'_>,
+        visit: &mut crate::typed_om::StyleItemVisitor<'_>,
     ) -> std::ops::ControlFlow<()> {
         match property_id.to_physical(self.writing_mode) {
             % for prop in data.longhands:
@@ -1906,11 +1926,7 @@ impl ComputedValues {
             % if prop.vector and not prop.vector.typed_as_single:
             LonghandId::${prop.camel_case} => {
                 let value = &${field};
-                if value.0.is_empty() {
-                    // An empty list can stand for a keyword such as none.
-                    return visit(value);
-                }
-                value.0.iter().try_for_each(|item| visit(item))
+                crate::typed_om::visit_list(value, &value.0, visit)
             },
             % else:
             LonghandId::${prop.camel_case} => visit(&${field}),
