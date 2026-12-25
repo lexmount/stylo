@@ -5,9 +5,9 @@
 //! Typed OM Numeric Type.
 
 use crate::derives::*;
+use crate::values::generics::Optional;
 use crate::values::generics::calc::CalcType;
 use crate::values::generics::grid::FlexUnit;
-use crate::values::generics::Optional;
 use crate::values::specified::angle::AngleUnit;
 use crate::values::specified::frequency::FrequencyUnit;
 use crate::values::specified::length::LengthUnit;
@@ -134,6 +134,33 @@ impl NumericType {
             non_zero_count: 0,
             non_zero_except_percent_count: 0,
         }
+    }
+
+    /// Exponents in `ALL_NUMERIC_BASE_TYPES` order, for Typed OM's type()
+    /// dictionary and for embedding the type in a native object.
+    pub fn exponents(&self) -> &[i32; NUMERIC_BASE_TYPE_COUNT] {
+        &self.exponents
+    }
+
+    /// Restore a normalized numeric type, rebuilding its cached counts.
+    /// A percent hint has already been applied to the exponents in a snapshot.
+    pub fn from_exponents(
+        exponents: [i32; NUMERIC_BASE_TYPE_COUNT],
+        percent_hint: Option<NumericBaseType>,
+    ) -> Option<Self> {
+        let mut ty = Self::empty();
+        for (base, exponent) in ALL_NUMERIC_BASE_TYPES.into_iter().zip(exponents) {
+            // All valid exponents must support CSSMathInvert.
+            exponent.checked_neg()?;
+            ty.set_exponent(base, exponent);
+        }
+        if let Some(hint) = percent_hint {
+            if hint != NumericBaseType::Percent && ty.exponent(NumericBaseType::Percent) != 0 {
+                return None;
+            }
+            ty.percent_hint = Optional::Some(hint);
+        }
+        Some(ty)
     }
 
     /// Constructs a numeric type from a single base type.
@@ -283,8 +310,13 @@ impl NumericType {
         }
     }
 
-    fn add_exponent(&mut self, base_type: NumericBaseType, delta: i32) {
-        self.set_exponent(base_type, self.exponent(base_type) + delta);
+    fn add_exponent(&mut self, base_type: NumericBaseType, delta: i32) -> Result<(), ()> {
+        // Sharing subexpressions lets a small CSSMathProduct graph double
+        // exponents repeatedly. Never wrap into a different dimension.
+        let next = self.exponent(base_type).checked_add(delta).ok_or(())?;
+        next.checked_neg().ok_or(())?;
+        self.set_exponent(base_type, next);
+        Ok(())
     }
 
     /// Inverts this numeric type as described in the CSSMathInvert branch of
@@ -374,25 +406,25 @@ impl NumericType {
     ///
     /// <https://drafts.css-houdini.org/css-typed-om-1/#apply-the-percent-hint>
     pub fn apply_percent_hint(&mut self, hint: NumericBaseType) {
+        self.try_apply_percent_hint(hint)
+            .expect("applying a hint to a CSS base type cannot overflow");
+    }
+
+    /// Apply a hint to an arbitrary composite dimension, leaving the
+    /// original type unchanged if the new exponent is out of range.
+    fn try_apply_percent_hint(&mut self, hint: NumericBaseType) -> Result<(), ()> {
         if self.percent_hint.is_some() {
-            return;
+            return Ok(());
         }
-
-        // Step 1.
-        self.percent_hint = Optional::Some(hint);
-
-        // Step 2.
-        // No-op for our array representation, the hint's slot already exists
-        // ("missing" and "zero" mean the same thing).
-
-        // Step 3.
         if hint != NumericBaseType::Percent {
             let percent = self.exponent(NumericBaseType::Percent);
             if percent != 0 {
-                self.add_exponent(hint, percent);
+                self.add_exponent(hint, percent)?;
                 self.set_exponent(NumericBaseType::Percent, 0);
             }
         }
+        self.percent_hint = Optional::Some(hint);
+        Ok(())
     }
 
     /// <https://drafts.css-houdini.org/css-typed-om-1/#cssnumericvalue-add-two-types>
@@ -425,11 +457,11 @@ impl NumericType {
             // "If type1 has a non-null percent hint hint and type2 doesn't"
             (Optional::Some(hint), Optional::None) => {
                 // "Apply the percent hint hint to type2."
-                type2.apply_percent_hint(hint)
+                type2.try_apply_percent_hint(hint)?
             },
             // "Vice versa if type2 has a non-null percent hint and type1
             // doesn't."
-            (Optional::None, Optional::Some(hint)) => type1.apply_percent_hint(hint),
+            (Optional::None, Optional::Some(hint)) => type1.try_apply_percent_hint(hint)?,
             // Step 3, third branch.
             // "Otherwise"
             _ => {
@@ -471,8 +503,12 @@ impl NumericType {
                 // clone them.
                 let mut type1 = type1.clone();
                 let mut type2 = type2.clone();
-                type1.apply_percent_hint(hint);
-                type2.apply_percent_hint(hint);
+                if type1.try_apply_percent_hint(hint).is_err()
+                    || type2.try_apply_percent_hint(hint).is_err()
+                {
+                    // Another dimension may still accommodate this percentage.
+                    continue;
+                }
 
                 // Step 3.2.
                 // "If, afterwards, all the entries of type1 with non-zero
@@ -535,11 +571,11 @@ impl NumericType {
             // "If type1 has a non-null percent hint hint and type2 doesn't, "
             (Optional::Some(hint), Optional::None) => {
                 // "apply the percent hint hint to type2."
-                type2.apply_percent_hint(hint)
+                type2.try_apply_percent_hint(hint)?
             },
             // "Vice versa if type2 has a non-null percent hint and type1
             // doesn't."
-            (Optional::None, Optional::Some(hint)) => type1.apply_percent_hint(hint),
+            (Optional::None, Optional::Some(hint)) => type1.try_apply_percent_hint(hint)?,
             _ => {},
         }
 
@@ -564,7 +600,7 @@ impl NumericType {
             // "Otherwise, set finalType[baseType] to power."
             // With the array representation, both cases are handled by adding
             // the exponent, because missing entries are represented as zero.
-            type1.add_exponent(base_type, power);
+            type1.add_exponent(base_type, power)?;
         }
         // "Set finalType's percent hint to type1's percent hint."
         // After Step 3, type1's percent hint equals type2's in all surviving
@@ -647,5 +683,52 @@ impl NumericType {
 
         debug_assert!(false, "non_zero_count was 1 but all exponents were 0");
         Ok(CalcType::Number)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_round_trip_retains_percent_hint_and_exponents() {
+        let ty =
+            NumericType::add_two_types(&NumericType::percent(), &NumericType::length()).unwrap();
+        let mut restored =
+            NumericType::from_exponents(*ty.exponents(), Some(NumericBaseType::Length)).unwrap();
+        assert_eq!(
+            restored.percent_hint(),
+            Optional::Some(NumericBaseType::Length)
+        );
+        restored.invert();
+        let cancelled = NumericType::multiply_two_types(&ty, &restored).unwrap();
+        assert!(cancelled.exponents().iter().all(|&e| e == 0));
+        assert!(
+            NumericType::from_exponents(
+                *NumericType::percent().exponents(),
+                Some(NumericBaseType::Length)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_provisional_hint_can_overflow_before_a_later_hint_succeeds() {
+        let percent = NumericType::from_exponents([i32::MAX, 0, 0, 0, 0, 0, 1], None).unwrap();
+        let angle = NumericType::from_exponents([i32::MAX, 1, 0, 0, 0, 0, 0], None).unwrap();
+        let sum = NumericType::add_two_types(&percent, &angle).unwrap();
+        assert_eq!(sum.percent_hint(), Optional::Some(NumericBaseType::Angle));
+        assert_eq!(sum.exponents(), angle.exponents());
+    }
+
+    #[test]
+    fn repeated_squaring_rejects_unrepresentable_dimensions() {
+        let mut ty = NumericType::length();
+        for _ in 0..30 {
+            ty = NumericType::multiply_two_types(&ty, &ty).unwrap();
+        }
+        assert!(NumericType::multiply_two_types(&ty, &ty).is_err());
+        ty.invert();
+        assert!(NumericType::multiply_two_types(&ty, &ty).is_err());
     }
 }
