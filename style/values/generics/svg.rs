@@ -215,10 +215,8 @@ pub use self::GenericSVGLength as SVGLength;
     ToCss,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C, u8)]
-#[typed(skip_derive_fields)]
 pub enum GenericSVGStrokeDashArray<L> {
     /// `[ <length> | <percentage> | <number> ]#`
     #[css(comma)]
@@ -262,3 +260,22 @@ pub enum GenericSVGOpacity<OpacityType> {
 }
 
 pub use self::GenericSVGOpacity as SVGOpacity;
+
+impl<L: crate::typed_om::ToTyped> crate::typed_om::ToTyped for SVGStrokeDashArray<L> {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        let keyword = match self {
+            Self::Values(values) => match values.as_ref() {
+                [value] => return value.to_typed(dest),
+                [] => "none",
+                _ => return Err(()),
+            },
+            Self::ContextValue => "context-value",
+        };
+        dest.push(TypedValue::Keyword(KeywordValue(keyword.into())));
+        Ok(())
+    }
+}
