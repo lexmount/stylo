@@ -39,14 +39,14 @@ impl CompactAll {
         match &self.value {
             AllShorthand::CSSWideKeyword(keyword) => {
                 declaration.get_css_wide_keyword() == Some(*keyword)
-            }
+            },
             AllShorthand::WithVariables(value) => match declaration {
                 PropertyDeclaration::WithVariables(declaration) => {
                     declaration.value.from_shorthand.is_none()
                         && declaration.value.variable_value == value.variable_value
                         && declaration.value.variable_value.url_data
                             == value.variable_value.url_data
-                }
+                },
                 _ => false,
             },
             AllShorthand::NotSet => false,
@@ -208,7 +208,7 @@ impl PropertyDeclarationBlock {
                 } else {
                     dest.write_str(all.css())
                 })
-            }
+            },
             Err(PropertyDeclarationId::Longhand(id)) if id.is_longhand_of(ShorthandId::All) => {
                 let explicit = self.declarations[all.index..]
                     .iter()
@@ -217,7 +217,7 @@ impl PropertyDeclarationBlock {
                     Some(value) => self.write_property_value(value, dest),
                     None => dest.write_str(all.css()),
                 })
-            }
+            },
             _ => None,
         }
     }
@@ -295,7 +295,7 @@ impl PropertyDeclarationBlock {
                 let declarations = self.shorthand_declarations(shorthand)?;
                 shorthand.get_shorthand_appendable_value(&declarations)?;
                 Some(CssomDeclaration::Pending(shorthand, &value.variable_value))
-            }
+            },
             Err(id) => Some(CssomDeclaration::Property(self.get_explicit(id)?.0)),
         }
     }
@@ -338,7 +338,22 @@ impl PropertyDeclarationBlock {
             {
                 return StyleMapValue::Opaque(OpaqueValue::text(css.to_owned()));
             }
-            StyleMapValue::shorthand(shorthand, list.iter().copied().cloned())
+            use crate::typed_om::{NumericValue, TypedValue};
+            // A shorthand has no longhand slot for a typed operand snapshot.
+            // Keep its calculation root when reifying the expanded declarations.
+            let mut scalar = None;
+            let _ = self.visit_shorthand_item(shorthand, &mut |item| {
+                scalar = item.reify().map(|value| match value {
+                    TypedValue::Numeric(n @ NumericValue::Math(_)) => {
+                        StyleMapValue::SpecifiedCalculation(n)
+                    },
+                    value => StyleMapValue::Typed(value),
+                });
+                std::ops::ControlFlow::Break(())
+            });
+            scalar.unwrap_or_else(|| {
+                StyleMapValue::shorthand(shorthand, list.iter().copied().cloned())
+            })
         })
     }
 
