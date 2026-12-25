@@ -425,6 +425,28 @@ mod tests {
     }
 
     #[test]
+    fn declared_sum_preserves_operands_after_exact_folding() {
+        static_prefs::set_pref!("layout.columns.enabled", true);
+        with_detached_style_context(|context| {
+            let nodes = Arc::new(sum(unit(2., "number"), unit(3., "number")));
+            let parsed = ParsedCssomProperty::from_typed(
+                "column-count",
+                &[TypedInput::Math(nodes.clone())],
+                false,
+                None,
+                context,
+            )
+            .unwrap();
+            let RetainedInput::Specified(SpecifiedInput::Math(saved)) =
+                &parsed.specified_items[0].input
+            else {
+                panic!("expected an authored expression");
+            };
+            assert!(Arc::ptr_eq(saved, &nodes));
+        });
+    }
+
+    #[test]
     fn shared_budget_and_nested_numeric_grammar() {
         let nodes = sum(unit(1., "px"), unit(2., "percent"));
         let remaining = std::cell::Cell::new(5);

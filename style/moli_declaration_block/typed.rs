@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::derives::ToShmem;
-use crate::properties::{CSSWideKeyword, SpecifiedUnit};
+use crate::properties::{CSSWideKeyword, LonghandId, SpecifiedUnit};
 use crate::typed_om::expression::{MathOperator, NumericNode, NumericUnit};
 use crate::typed_om::{ImageValue, NumericValue, TypedValue};
 use crate::values::specified::border::{BorderImageRepeat, BorderImageRepeatKeyword};
@@ -16,6 +16,7 @@ use std::ops::ControlFlow;
 #[derive(Clone, Debug, PartialEq, ToShmem)]
 pub enum SpecifiedInput {
     Unit(SpecifiedUnit),
+    Keyword(String),
     Math(Arc<Expression>),
     Transform(Vec<TransformInput>),
 }
@@ -116,11 +117,11 @@ impl ParsedCssomProperty {
                 else {
                     return None;
                 };
-                // An explicit 0px and the omitted shift in "baseline"
-                // otherwise have exactly the same declaration.
+                // Keep an explicit zero from a typed write distinct from
+                // an omitted shift, even if both serialize as zero.
                 if let TypedInput::Unit { value: n, unit } = first
+                    && *n == 0.
                     && parsed.specified_items.is_empty()
-                    && value == crate::values::specified::BaselineShift::zero()
                 {
                     parsed
                         .specified_items
@@ -133,7 +134,9 @@ impl ParsedCssomProperty {
             }
             return Self::typed_item(&property, first, context, &remaining);
         }
-        let id = property.longhand_id().filter(|id| id.accepts_typed_list())?;
+        let id = property
+            .longhand_id()
+            .filter(|id| id.accepts_typed_list())?;
         let mut parts = Vec::with_capacity(values.len());
         let mut units = Vec::new();
         let mut offset = 0;
@@ -197,13 +200,30 @@ impl ParsedCssomProperty {
             specified_items: Vec::new(),
         };
         let single = |decl| prepared(SourcePropertyDeclaration::with_one(decl));
+        let numeric = |input: NumericInput<'_>| {
+            if let Some(id) = property.longhand_id() {
+                return id.from_typed_numeric(input).map(single);
+            }
+            // Mirror visit_shorthand_item. Only values represented by a single
+            // numeric component can be supplied as a CSSNumericValue.
+            let shorthand = property.as_shorthand().ok()?;
+            let mut declarations = SourcePropertyDeclaration::default();
+            let mut ids = shorthand.longhands();
+            let (first, second) = (ids.next()?, ids.next()?);
+            if ids.next().is_some()
+                || !first.is_logical()
+                || !second.is_logical()
+                || first.logical_group()? != second.logical_group()?
+            {
+                return None;
+            }
+            declarations.push(first.from_typed_numeric(input)?);
+            declarations.push(second.from_typed_numeric(input)?);
+            Some(prepared(declarations))
+        };
         let calculation = |nodes: &[NumericNode]| {
             let plan = TypedCalculation::new(nodes, remaining)?;
-            let input = NumericInput::calculation(context, &plan);
-            property
-                .longhand_id()?
-                .from_typed_numeric(input)
-                .map(single)
+            numeric(NumericInput::calculation(context, &plan))
         };
         let color = |value| {
             property
@@ -242,17 +262,30 @@ impl ParsedCssomProperty {
             },
             TypedInput::Unparsed(text) => {
                 let parsed = parse(text)?;
-                (matches!(property, PropertyId::Custom(_)) || parsed.has_unresolved_value())
-                    .then_some(parsed)
+                (!parsed.is_removal()
+                    && (matches!(property, PropertyId::Custom(_)) || parsed.has_unresolved_value()))
+                .then_some(parsed)
             },
             _ if matches!(property, PropertyId::Custom(_)) => None,
             TypedInput::Unit { value, unit } => {
-                let id = property.longhand_id()?;
+                let id = property.longhand_id();
                 let input = NumericInput::unit(context, *value, unit)?;
-                let direct = id.from_typed_numeric(input);
+                // A unitless SVG stroke is a user coordinate, even when the
+                // range check needs a deferred length calculation.
+                if unit == "number" && id.is_some_and(is_stroke_coordinate) {
+                    let (bounded, _) = input.literal()?;
+                    let mut source = SpecifiedUnit::new(*value, unit.clone());
+                    let mut parsed = parse(&bounded.to_string()).or_else(|| {
+                        source.calculation = true;
+                        parse(&format!("calc({bounded} * 1px)"))
+                    })?;
+                    parsed.specified_items.push(SpecifiedItem::unit(0, source));
+                    return Some(parsed);
+                }
+                let direct = numeric(input);
                 let defer_clamping = direct.is_none();
-                let parsed = if let Some(decl) = direct {
-                    single(decl)
+                let mut parsed = if let Some(parsed) = direct {
+                    parsed
                 } else {
                     let (bounded, _) = input.literal()?;
                     calculation(&[NumericNode::Unit(NumericUnit {
@@ -269,7 +302,15 @@ impl ParsedCssomProperty {
                         return None;
                     }
                 }
-                Some(parsed.with_unit(*value, unit, &numeric, defer_clamping))
+                if id == Some(LonghandId::ColumnRuleWidth) && !defer_clamping {
+                    parsed.specified_items.push(SpecifiedItem::unit(
+                        0,
+                        SpecifiedUnit::new(*value, unit.clone()),
+                    ));
+                } else if id.is_some() {
+                    return Some(parsed.with_unit(*value, unit, &numeric, defer_clamping));
+                }
+                Some(parsed)
             },
             TypedInput::Keyword(keyword) => {
                 if let Ok(wide) = CSSWideKeyword::from_ident(keyword) {
@@ -312,7 +353,7 @@ impl ParsedCssomProperty {
                 // Short keywords can use stack storage. Escaping may also
                 // push a short identifier past the inline capacity.
                 let mut inline = arrayvec::ArrayString::<32>::new();
-                let parsed = if keyword.len() <= inline.capacity()
+                let mut parsed = if keyword.len() <= inline.capacity()
                     && cssparser::serialize_identifier(keyword, &mut inline).is_ok()
                 {
                     parse(&inline)?
@@ -321,13 +362,29 @@ impl ParsedCssomProperty {
                     cssparser::serialize_identifier(keyword, &mut text).ok()?;
                     parse(&text)?
                 };
-                matches!(parsed.single_typed_item()?, TypedValue::Keyword(_)).then_some(parsed)
+                let TypedValue::Keyword(keyword) = parsed.single_typed_item()? else {
+                    return None;
+                };
+                if matches!(
+                    property.longhand_id(),
+                    Some(LonghandId::ColumnRuleStyle | LonghandId::ColumnRuleWidth)
+                ) {
+                    parsed.specified_items.push(SpecifiedItem {
+                        index: 0,
+                        input: RetainedInput::Specified(SpecifiedInput::Keyword(keyword.0)),
+                    });
+                }
+                Some(parsed)
             },
             TypedInput::Math(nodes) => {
-                let id = property.longhand_id()?;
                 let mut parsed = calculation(nodes)?;
                 let TypedValue::Numeric(value) = parsed.single_typed_item()? else {
                     return None;
+                };
+                // A shorthand can reify as a scalar but has no single longhand
+                // on which to store an authored expression.
+                let Some(id) = property.longhand_id() else {
+                    return Some(parsed);
                 };
                 // Only a single, independently valid operand is a scalar.
                 // Equal totals do not preserve operand order or shared nodes.
@@ -537,6 +594,28 @@ mod tests {
     }
 
     #[test]
+    fn scalar_shorthands_accept_units_only_when_the_whole_value_is_numeric() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        with_detached_style_context(|context| {
+            for (name, unit, accepted) in [
+                ("vertical-align", "px", true),
+                ("border-block-width", "px", true),
+                ("border-inline-width", "percent", false),
+                ("margin", "px", false),
+            ] {
+                let parsed = ParsedCssomProperty::from_typed(
+                    name,
+                    &[scalar(2., unit)],
+                    false,
+                    None,
+                    context,
+                );
+                assert_eq!(parsed.is_some(), accepted, "{name}");
+            }
+        });
+    }
+
+    #[test]
     fn native_units_share_the_specified_grammar() {
         static_prefs::set_pref!("layout.unimplemented", true);
         static_prefs::set_pref!("layout.columns.enabled", true);
@@ -737,18 +816,25 @@ mod tests {
                     continue;
                 }
                 let name = id.name();
+                // Unitless SVG stroke coordinates use user units.
+                let stroke = PropertyId::parse(name, ctx)
+                    .ok()
+                    .and_then(|p| p.longhand_id())
+                    .is_some_and(is_stroke_coordinate);
                 let numeric = |text: &str| {
                     // Only the CSS text grammar accepts a percentage here.
                     if name == "shape-image-threshold" && text.contains('%') {
                         return None;
                     }
-                    ParsedCssomProperty::parse(name, text, false, ctx).filter(|p| {
-                        p.property.longhand_id().is_some()
-                            && matches!(p.single_typed_item(), Some(TypedValue::Numeric(_)))
-                    })
+                    let parsed = ParsedCssomProperty::parse(name, text, false, ctx);
+                    parsed.filter(|p| matches!(p.single_typed_item(), Some(TypedValue::Numeric(_))))
                 };
                 for (text, input) in &expressions {
                     if let Some(parsed) = check(name, text, input, numeric(text).as_ref()) {
+                        if parsed.property.longhand_id().is_none() {
+                            assert!(parsed.specified_items.is_empty(), "{name} {text}");
+                            continue;
+                        }
                         let TypedInput::Math(nodes) = input else {
                             unreachable!()
                         };
@@ -778,18 +864,26 @@ mod tests {
                     ("1fr", 1., "fr"),
                 ] {
                     let literal = numeric(text).filter(|p| {
-                        unit != "number" || matches!(
+                        unit != "number" || stroke || matches!(
                             p.single_typed_item(),
                             Some(TypedValue::Numeric(NumericValue::Unit(ref v))) if v.css_unit_name() == "number"
                         )
                     });
                     let calc = format!("calc({text})");
                     let deferred = numeric(&calc);
+                    let scalar_css = if stroke && unit == "number" && literal.is_none() {
+                        numeric(&format!("calc({text} * 1px)"))
+                    } else {
+                        None
+                    };
                     check(
                         name,
                         text,
                         &scalar(value, unit),
-                        literal.as_ref().or(deferred.as_ref()),
+                        literal
+                            .as_ref()
+                            .or(scalar_css.as_ref())
+                            .or(deferred.as_ref()),
                     );
                     let sum = expression(Sum, &[(value, unit)]);
                     if let Some(parsed) = check(name, &calc, &sum, deferred.as_ref()) {
@@ -800,7 +894,9 @@ mod tests {
                                 ..
                             }]
                         );
-                        assert_eq!(retained, literal.is_none(), "{name} {calc}");
+                        let has_source = parsed.property.longhand_id().is_some()
+                            && (literal.is_none() || (stroke && unit == "number"));
+                        assert_eq!(retained, has_source, "{name} {calc}");
                     }
                 }
             }
