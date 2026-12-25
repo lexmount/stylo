@@ -20,9 +20,9 @@ use thin_vec::ThinVec;
 #[cfg(feature = "servo")]
 mod items;
 #[cfg(feature = "servo")]
-pub(crate) use items::visit_list;
-#[cfg(feature = "servo")]
 pub use items::{StyleItem, StyleItemVisitor};
+#[cfg(feature = "servo")]
+pub(crate) use items::{easings_are_opaque, visit_easings, visit_list};
 
 pub mod expression;
 pub mod numeric;
