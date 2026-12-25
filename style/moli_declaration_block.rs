@@ -647,6 +647,49 @@ mod tests {
     use crate::properties::PropertyDeclarationBlock;
 
     #[test]
+    fn single_keywords_preserve_compound_grammar_boundaries() {
+        use crate::typed_om::TypedValue;
+        use std::ops::ControlFlow;
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        static_prefs::set_pref!("layout.unimplemented", true);
+        with_detached_style_context(|context| {
+            for (property, css, expected) in [
+                ("grid-row-start", "auto", Some("auto")),
+                ("grid-row-start", r"a\ b", Some("a b")),
+                ("grid-row-start", "2", None),
+                ("grid-column-end", "span foo", None),
+                ("paint-order", "normal", Some("normal")),
+                ("paint-order", "fill", None),
+                ("text-overflow", "clip", Some("clip")),
+                ("text-overflow", "ellipsis", Some("ellipsis")),
+                ("text-overflow", "clip ellipsis", None),
+                ("view-transition-name", "none", Some("none")),
+                ("view-transition-name", r"a\ b", Some("a b")),
+                ("position-area", "none", Some("none")),
+                ("position-area", "span-all", Some("span-all")),
+                ("position-area", "top left", None),
+            ] {
+                let Some(parsed) = ParsedCssomProperty::parse(property, css, false, context) else {
+                    panic!("invalid {property} {css}");
+                };
+                assert!(
+                    parsed
+                        .visit_specified_items(&mut |item| {
+                            let keyword = match item.reify() {
+                                Some(TypedValue::Keyword(keyword)) => Some(keyword.0),
+                                None => None,
+                                other => panic!("unexpected {other:?}"),
+                            };
+                            assert_eq!(keyword.as_deref(), expected, "{property} {css}");
+                            ControlFlow::Break(())
+                        })
+                        .is_break()
+                );
+            }
+        });
+    }
+
+    #[test]
     fn specified_items_keep_unparsed_substitutions() {
         use crate::typed_om::{TypedValue, UnparsedSegment};
         use std::ops::ControlFlow;

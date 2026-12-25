@@ -737,12 +737,19 @@ impl Parse for ViewTimelineInset {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
 #[value_info(other_values = "none, match-element")]
 pub struct ViewTransitionNameKeyword(AtomIdent);
+
+impl ToTyped for ViewTransitionNameKeyword {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        CustomIdent(self.0.0.clone()).to_typed(dest)
+    }
+}
 
 impl ViewTransitionNameKeyword {
     /// Returns the `none` value.
