@@ -63,7 +63,26 @@ impl ToTyped for ComputedValueComponent {
             Self::Image(value) => value.to_typed(dest),
             Self::CustomIdent(value) => value.to_typed(dest),
             Self::TransformFunction(value) => value.to_typed(dest),
-            Self::Color(_) | Self::String(_) | Self::Url(_) | Self::TransformList(_) => Err(()),
+            Self::TransformList(list) => {
+                use crate::values::generics::transform::ToTransformComponent;
+                // A <transform-list> is one CSSTransformValue even when the
+                // registered syntax stores several <transform-function>s.
+                let mut components = ThinVec::new();
+                for item in list.components.iter() {
+                    let Self::TransformFunction(transform) = item else {
+                        return Err(());
+                    };
+                    for op in transform.0.iter() {
+                        op.to_transform_component(&mut components)?;
+                    }
+                }
+                if components.is_empty() {
+                    return Err(());
+                }
+                dest.push(TypedValue::Transform(components));
+                Ok(())
+            },
+            Self::Color(_) | Self::String(_) | Self::Url(_) => Err(()),
         }
     }
 }
@@ -150,6 +169,36 @@ mod tests {
         let single = SVGStrokeDashArray::Values(vec![dash].into());
         assert!(single.reify().is_none());
         assert_eq!(single.css_text(), "10px");
+    }
+
+    #[test]
+    fn registered_transforms_are_a_single_item_in_source_order() {
+        use crate::properties_and_values::syntax::Multiplier;
+        use crate::properties_and_values::value::ComponentList;
+        use crate::typed_om::TransformComponent;
+        use crate::values::generics::transform::{Transform, TransformOperation};
+
+        let translate =
+            TransformOperation::TranslateX(LengthPercentage::new_length(Length::new(2.)));
+        let scale = TransformOperation::ScaleX(3.);
+        let value = ComputedValueComponent::TransformList(ComponentList {
+            multiplier: Multiplier::Space,
+            components: vec![
+                ComputedValueComponent::TransformFunction(Transform(vec![translate].into())),
+                ComputedValueComponent::TransformFunction(Transform(vec![scale].into())),
+            ]
+            .into(),
+        });
+        let Some(TypedValue::Transform(components)) = value.reify() else {
+            panic!("expected a single transform list");
+        };
+        assert!(matches!(
+            components.as_slice(),
+            [
+                TransformComponent::Translate(_),
+                TransformComponent::Scale(_)
+            ]
+        ));
     }
 
     #[test]
