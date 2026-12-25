@@ -1887,6 +1887,39 @@ mod tests {
     }
 
     #[test]
+    fn subtraction_keeps_unresolved_comparisons_as_single_operands() {
+        use crate::typed_om::{MathValue, NumericValue, TypedValue};
+        use std::ops::ControlFlow;
+
+        let block = parse_declaration_block("width: calc(9px - min(3px, 2px));");
+        assert_eq!(block.property_value("width").as_deref(), Some("calc(7px)"));
+
+        with_detached_style_context(|context| {
+            for (operator, inner) in [("min", "max"), ("max", "min")] {
+                let css = format!("calc(1px - {operator}(0px, 2 * {inner}(1em, 1px)))");
+                let parsed = ParsedCssomProperty::parse("width", &css, false, context).unwrap();
+                let mut value = None;
+                let _ = parsed.visit_specified_items(&mut |item| {
+                    value = item.reify();
+                    ControlFlow::Break(())
+                });
+                let Some(TypedValue::Numeric(NumericValue::Math(MathValue::Sum(sum)))) = value
+                else {
+                    panic!("expected a sum for {css}");
+                };
+                let NumericValue::Math(MathValue::Negate(negation)) = &sum.values[1] else {
+                    panic!("expected subtraction for {css}");
+                };
+                assert!(matches!(
+                    (operator, &*negation.value),
+                    ("min", NumericValue::Math(MathValue::Min(_)))
+                        | ("max", NumericValue::Math(MathValue::Max(_)))
+                ));
+            }
+        });
+    }
+
+    #[test]
     fn serialize_unresolved_math_functions_at_the_calculation_root() {
         static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
         for (property, value) in [
