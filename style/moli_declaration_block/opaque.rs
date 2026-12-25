@@ -157,8 +157,7 @@ impl StyleMapValue {
         let items = declarations.collect::<Box<[_]>>();
         if id == ShorthandId::VerticalAlign
             && let Some(component) = crate::properties::shorthands::vertical_align::typed_component(
-                &items,
-                !specified.is_empty(),
+                items.iter(),
             )
         {
             if let [item] = specified {
