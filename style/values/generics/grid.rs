@@ -30,10 +30,8 @@ use thin_vec::ThinVec;
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct GenericGridLine<Integer> {
     /// A custom identifier for named lines, or the empty atom otherwise.
     ///
@@ -43,6 +41,22 @@ pub struct GenericGridLine<Integer> {
     pub line_num: Integer,
     /// Flag to check whether it's a `span` keyword.
     pub is_span: bool,
+}
+
+impl<Integer: PartialEq + Zero> ToTyped for GenericGridLine<Integer> {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        if self.is_auto() {
+            dest.push(TypedValue::Keyword(crate::typed_om::KeywordValue(
+                "auto".into(),
+            )));
+            return Ok(());
+        }
+        if self.is_ident_only() {
+            return self.ident.to_typed(dest);
+        }
+        // Numbered lines and spans use the full grid-line grammar.
+        Err(())
+    }
 }
 
 pub use self::GenericGridLine as GridLine;

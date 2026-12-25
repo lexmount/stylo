@@ -274,8 +274,10 @@ impl Parse for InitialLetter {
     ToCss,
     ToResolvedValue,
     ToShmem,
+    ToTyped,
 )]
 #[repr(C, u8)]
+#[typed(skip_derive_fields)]
 pub enum TextOverflowSide {
     /// Clip inline content.
     Clip,
@@ -295,10 +297,8 @@ pub enum TextOverflowSide {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 /// text-overflow.
 /// When the specified value only has one side, that's the "second"
 /// side, and the sides are logical, so "second" means "end".  The
@@ -314,6 +314,18 @@ pub struct TextOverflow {
     pub second: TextOverflowSide,
     /// True if the specified value only has one side.
     pub sides_are_logical: bool,
+}
+
+impl crate::typed_om::ToTyped for TextOverflow {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        if !self.sides_are_logical {
+            return Err(());
+        }
+        self.second.to_typed(dest)
+    }
 }
 
 impl Parse for TextOverflow {

@@ -127,11 +127,24 @@ pub const PAINT_ORDER_MASK: u8 = 0b11;
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
 pub struct SVGPaintOrder(pub u8);
+
+impl crate::typed_om::ToTyped for SVGPaintOrder {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        if *self != Self::normal() {
+            return Err(());
+        }
+        dest.push(crate::typed_om::TypedValue::Keyword(
+            crate::typed_om::KeywordValue("normal".into()),
+        ));
+        Ok(())
+    }
+}
 
 impl SVGPaintOrder {
     /// Get default `paint-order` with `0`

@@ -1025,6 +1025,7 @@ pub const SELF_WM: u8 = 1u8 << 6;
     ToCss,
     ToResolvedValue,
     ToShmem,
+    ToTyped,
     FromPrimitive,
 )]
 #[allow(missing_docs)]
@@ -1302,7 +1303,6 @@ impl PositionAreaKeyword {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 /// https://drafts.csswg.org/css-anchor-position-1/#propdef-position-area
 pub struct PositionArea {
     /// First keyword, if any.
