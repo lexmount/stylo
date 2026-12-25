@@ -24,7 +24,8 @@ use crate::values::generics::{NonNegative, ZeroToOne};
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// A shadow has no separate Typed OM component class. Preserve every field.
+#[typed(skip_derive_fields)]
 pub struct GenericBoxShadow<Color, SizeLength, BlurShapeLength, ShapeLength> {
     /// The base shadow.
     pub base: GenericSimpleShadow<Color, SizeLength, BlurShapeLength>,
@@ -116,7 +117,8 @@ pub use self::GenericFilter as Filter;
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
+// A shadow has no separate Typed OM component class. Preserve every field.
+#[typed(skip_derive_fields)]
 pub struct GenericSimpleShadow<Color, SizeLength, ShapeLength> {
     /// Color.
     pub color: Color,

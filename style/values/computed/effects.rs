@@ -28,3 +28,25 @@ pub type Filter = GenericFilter<Angle, Number, Length, SimpleShadow, Impossible>
 
 /// A computed value for the `drop-shadow()` filter.
 pub type SimpleShadow = GenericSimpleShadow<Color, Length, NonNegativeLength>;
+
+#[cfg(feature = "servo")]
+impl SimpleShadow {
+    /// Compute the shadow color without converting the lengths to used values.
+    pub(crate) fn with_computed_color(&self, style: &crate::properties::ComputedValues) -> Self {
+        Self {
+            color: Color::Absolute(style.resolve_color(&self.color)),
+            ..*self
+        }
+    }
+}
+
+#[cfg(feature = "servo")]
+impl BoxShadow {
+    /// Compute the embedded simple shadow against the element's color.
+    pub(crate) fn with_computed_color(&self, style: &crate::properties::ComputedValues) -> Self {
+        Self {
+            base: self.base.with_computed_color(style),
+            ..*self
+        }
+    }
+}

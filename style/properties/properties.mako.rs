@@ -2006,7 +2006,20 @@ impl ComputedValues {
             % for prop in data.longhands:
             % if not prop.logical:
             <% field = "self.get_{}().{}".format(prop.style_struct.name_lower, prop.ident) %>
-            % if prop.typed_om_list:
+            % if prop.predefined_type in ("BoxShadow", "SimpleShadow"):
+            LonghandId::${prop.camel_case} => {
+                let value = &${field};
+                if value.0.is_empty() {
+                    return visit(value);
+                }
+                // Resolve only the embedded colors. A full ToResolvedValue
+                // pass would also unzoom the lengths of every layer.
+                use longhands::${prop.ident}::computed_value::{List, UnderlyingList};
+                let layers = value.0.iter().map(|v| v.with_computed_color(self));
+                let shadows = List(UnderlyingList::from_iter(layers));
+                visit(&shadows)
+            },
+            % elif prop.typed_om_list:
             LonghandId::${prop.camel_case} => {
                 let value = &${field};
                 crate::typed_om::visit_list(value, &value.0, visit)
