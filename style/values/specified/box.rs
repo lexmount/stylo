@@ -1127,14 +1127,26 @@ pub enum ScrollSnapAlignKeyword {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-// The computed pair cannot be reduced to its first axis.
-#[typed(skip_derive_fields)]
 pub struct ScrollSnapAlign {
     block: ScrollSnapAlignKeyword,
     inline: ScrollSnapAlignKeyword,
+}
+
+impl crate::typed_om::ToTyped for ScrollSnapAlign {
+    fn to_typed(
+        &self,
+        dest: &mut dyn crate::typed_om::TypedValueSink,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if self.block != self.inline {
+            return Err(());
+        }
+        let keyword = self.block.to_css_cssstring();
+        dest.push(TypedValue::Keyword(KeywordValue(keyword)));
+        Ok(())
+    }
 }
 
 impl ScrollSnapAlign {
