@@ -46,6 +46,15 @@ pub use opaque::OpaqueValue;
 mod values;
 #[cfg(feature = "moli")]
 pub use values::StyleMapValue;
+
+#[cfg(feature = "moli")]
+fn is_stroke_coordinate(id: crate::properties::LonghandId) -> bool {
+    use crate::properties::LonghandId;
+    matches!(
+        id,
+        LonghandId::StrokeWidth | LonghandId::StrokeDashoffset | LonghandId::StrokeDasharray
+    )
+}
 struct SpecifiedPropertyName(String);
 
 impl crate::typed_om::StyleItem for SpecifiedPropertyName {

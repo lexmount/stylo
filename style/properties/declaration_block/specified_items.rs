@@ -16,7 +16,7 @@ pub struct SpecifiedUnit {
     pub value: f64,
     /// CSSUnitValue unit, including "number" and "percent".
     pub unit: String,
-    calculation: bool,
+    pub(crate) calculation: bool,
 }
 
 impl PartialEq for SpecifiedUnit {
@@ -168,6 +168,15 @@ impl PropertyDeclarationBlock {
         true
     }
 
+    /// Preserve the original Typed OM values when selecting a declaration
+    /// into a new block.
+    pub fn copy_specified_items(&mut self, id: LonghandId, source: &Self) {
+        let items = source.specified_items(id);
+        if !items.is_empty() {
+            self.save_specified_items(id, items.to_vec());
+        }
+    }
+
     pub(crate) fn save_specified_items(&mut self, id: LonghandId, items: Vec<SpecifiedItem>) {
         debug_assert!(self.specified_items(id).is_empty());
         // Keep equality independent of the order of same-value assignments.
@@ -296,6 +305,21 @@ mod tests {
         assert!(set_css(&mut block, "margin", "0px"));
         assert!(set(&mut block, "margin-left", &[scalar(-1e-60, "px")]));
         assert!(declaration_block_css_text(&block).contains("margin-left: -1e-60px;"));
+    }
+
+    #[test]
+    fn copied_declaration_preserves_only_its_own_typed_items() {
+        let mut block = PropertyDeclarationBlock::new();
+        let width = 1.1234567891234567;
+        assert!(set(&mut block, "width", &[scalar(width, "px")]));
+        assert!(set(&mut block, "height", &[scalar(width, "px")]));
+        let mut selected = PropertyDeclarationBlock::new();
+        let id = LonghandId::Width;
+        let (value, importance) = block.get(PropertyDeclarationId::Longhand(id)).unwrap();
+        assert!(selected.push(value.clone(), importance));
+        selected.copy_specified_items(id, &block);
+        assert_eq!(selected.specified_items(id), &[unit(0, width, "px")]);
+        assert!(selected.specified_items(LonghandId::Height).is_empty());
     }
 
     #[test]
