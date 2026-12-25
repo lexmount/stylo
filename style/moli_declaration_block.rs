@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use cssparser::Parser;
 use servo_arc::Arc;
-use style_traits::{CssString, ParsingMode};
+use style_traits::{CssString, ParsingMode, ToCss};
 
 use crate::{
     context::QuirksMode,
@@ -42,6 +42,17 @@ pub use opaque::OpaqueValue;
 mod values;
 #[cfg(feature = "moli")]
 pub use values::StyleMapValue;
+struct SpecifiedPropertyName(String);
+
+impl crate::typed_om::StyleItem for SpecifiedPropertyName {
+    fn reify(&self) -> Option<crate::typed_om::TypedValue> {
+        None
+    }
+
+    fn css_text(&self) -> String {
+        self.0.clone()
+    }
+}
 
 /// A borrowed specified declaration in the authored CSSOM list.
 #[derive(Clone, Copy)]
@@ -70,6 +81,13 @@ impl CssomDeclaration<'_> {
         visit: &mut crate::typed_om::StyleItemVisitor<'_>,
     ) -> std::ops::ControlFlow<()> {
         match self {
+            Self::Property(PropertyDeclaration::TransitionProperty(list))
+                if !list.0.is_empty() && !list.0.iter().all(|item| item.is_none()) =>
+            {
+                // A property name is opaque at specified-value time. The
+                // computed list may still expose a single resolved identifier.
+                visit(&SpecifiedPropertyName(list.to_css_string()))
+            },
             Self::Property(decl) => decl.visit_specified_items(visit),
             Self::Pending(_, value) => visit(value),
             Self::All(AllShorthand::CSSWideKeyword(keyword)) => visit(keyword),
@@ -327,6 +345,101 @@ impl CssMutationProjection {
     }
 }
 
+// Use the same expanded declarations for parse(), get() and getAll().
+// Only a complete, single component can stand in for a shorthand.
+fn visit_shorthand_item<'a>(
+    id: ShorthandId,
+    get: impl Fn(crate::properties::LonghandId) -> Option<&'a PropertyDeclaration>,
+    visit: &mut crate::typed_om::StyleItemVisitor<'_>,
+) -> std::ops::ControlFlow<()> {
+    use crate::properties::LonghandId;
+    use crate::values::specified::{AlignmentBaseline, BaselineShift, BaselineSource};
+    use std::ops::ControlFlow::Continue;
+    let mut ids = id.longhands();
+    let Some(first) = ids.next() else {
+        return Continue(());
+    };
+    let Some(start) = get(first) else {
+        return Continue(());
+    };
+    if let Some(keyword) = start.get_css_wide_keyword() {
+        if ids
+            .all(|id| get(id).and_then(PropertyDeclaration::get_css_wide_keyword) == Some(keyword))
+        {
+            return visit(&keyword);
+        }
+        return Continue(());
+    }
+    if id == ShorthandId::VerticalAlign {
+        let (
+            Some(PropertyDeclaration::AlignmentBaseline(alignment)),
+            Some(PropertyDeclaration::BaselineSource(source)),
+            Some(PropertyDeclaration::BaselineShift(shift)),
+        ) = (
+            get(LonghandId::AlignmentBaseline),
+            get(LonghandId::BaselineSource),
+            get(LonghandId::BaselineShift),
+        )
+        else {
+            return Continue(());
+        };
+        let default_source = *source == BaselineSource::Auto;
+        let default_alignment = *alignment == AlignmentBaseline::Baseline;
+        if !matches!(shift, BaselineShift::Initial) {
+            return if default_alignment && default_source {
+                visit(shift)
+            } else {
+                Continue(())
+            };
+        }
+        if default_source {
+            return visit(alignment);
+        }
+        return if default_alignment {
+            visit(source)
+        } else {
+            Continue(())
+        };
+    }
+    let Some(second) = ids.next() else {
+        return Continue(());
+    };
+    if ids.next().is_some()
+        || !first.is_logical()
+        || !second.is_logical()
+        || first.logical_group().is_none()
+        || first.logical_group() != second.logical_group()
+    {
+        return Continue(());
+    }
+    let Some(end) = get(second) else {
+        return Continue(());
+    };
+    let (mut left, mut right) = (String::new(), String::new());
+    if start.to_css(&mut left).is_ok() && end.to_css(&mut right).is_ok() && left == right {
+        return start.visit_specified_items(visit);
+    }
+    Continue(())
+}
+
+impl PropertyDeclarationBlock {
+    /// Visit the scalar Typed OM item of a complete CSSOM shorthand.
+    pub fn visit_shorthand_item(
+        &self,
+        id: ShorthandId,
+        visit: &mut crate::typed_om::StyleItemVisitor<'_>,
+    ) -> std::ops::ControlFlow<()> {
+        visit_shorthand_item(
+            id,
+            |longhand| {
+                self.get(PropertyDeclarationId::Longhand(longhand))
+                    .map(|(decl, _)| decl)
+            },
+            visit,
+        )
+    }
+}
+
 /// A property parsed once in its style rule context, including any expanded
 /// longhands. An empty value represents a CSSOM removal.
 pub struct ParsedCssomProperty {
@@ -438,8 +551,17 @@ impl ParsedCssomProperty {
             // A pending substitution is shared by the expanded longhands.
             // Visit the original token stream once for the whole declaration.
             [PropertyDeclaration::WithVariables(decl), ..] => visit(&decl.value.variable_value),
-            [value] if self.property.as_shorthand().is_err() => value.visit_specified_items(visit),
-            _ => std::ops::ControlFlow::Continue(()),
+            [value] if self.property.as_shorthand().is_err() => {
+                CssomDeclaration::Property(value).visit_specified_items(visit)
+            },
+            _ => match self.property.as_shorthand() {
+                Ok(id) => visit_shorthand_item(
+                    id,
+                    |longhand| self.find_declaration(PropertyDeclarationId::Longhand(longhand)),
+                    visit,
+                ),
+                _ => std::ops::ControlFlow::Continue(()),
+            },
         }
     }
 
@@ -541,7 +663,8 @@ impl ParsedCssomProperty {
         Some(value)
     }
 
-    fn find_declaration(&self, id: PropertyDeclarationId<'_>) -> Option<&PropertyDeclaration> {
+    /// Look up a specified longhand before shorthand serialization.
+    pub fn find_declaration(&self, id: PropertyDeclarationId<'_>) -> Option<&PropertyDeclaration> {
         self.declarations
             .declarations
             .iter()
