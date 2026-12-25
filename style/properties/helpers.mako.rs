@@ -335,6 +335,9 @@ pub mod ${property.ident} {
         #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToAnimatedValue, ToResolvedValue, ToCss, ToTyped)]
         % if property.vector.separator == "Comma":
         #[css(comma)]
+        % if property.vector.typed_as_single:
+        #[typed(no_multiple_values)]
+        % endif
         % endif
         pub struct OwnedList<T>(
             % if not allow_empty:
@@ -355,6 +358,9 @@ pub mod ${property.ident} {
         #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToCss, ToTyped)]
         % if property.vector.separator == "Comma":
         #[css(comma)]
+        % if property.vector.typed_as_single:
+        #[typed(no_multiple_values)]
+        % endif
         % endif
         pub struct ComputedList(
             % if not allow_empty:
@@ -472,6 +478,9 @@ pub mod ${property.ident} {
     % endif
     % if property.vector.separator == "Comma":
     #[css(comma)]
+    % if property.vector.typed_as_single:
+    #[typed(no_multiple_values)]
+    % endif
     % endif
     pub struct SpecifiedValue(
         % if not allow_empty:

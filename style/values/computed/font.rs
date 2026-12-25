@@ -1150,12 +1150,25 @@ where
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 #[value_info(other_values = "normal")]
 pub struct FontLanguageOverride(pub u32);
+
+impl crate::typed_om::ToTyped for FontLanguageOverride {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        if self.0 != 0 {
+            return Err(());
+        }
+        dest.push(crate::typed_om::TypedValue::Keyword(
+            crate::typed_om::KeywordValue("normal".into()),
+        ));
+        Ok(())
+    }
+}
 
 impl FontLanguageOverride {
     #[inline]
@@ -1295,10 +1308,8 @@ pub type FontStyleFixedPoint = FixedPoint<i16, FONT_STYLE_FRACTION_BITS>;
     PartialOrd,
     Serialize,
     ToResolvedValue,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct FontStyle(FontStyleFixedPoint);
 
 impl FontStyle {
@@ -1360,6 +1371,28 @@ impl ToCss for FontStyle {
             dest.write_char(' ')?;
             Angle::from_degrees(self.oblique_degrees()).to_css(dest)?;
         }
+        Ok(())
+    }
+}
+
+impl crate::typed_om::ToTyped for FontStyle {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        let keyword = if *self == Self::NORMAL {
+            "normal"
+        } else if *self == Self::ITALIC {
+            "italic"
+        } else if *self == Self::OBLIQUE {
+            "oblique"
+        } else {
+            // Non-default angles need the full property-associated value.
+            return Err(());
+        };
+        dest.push(crate::typed_om::TypedValue::Keyword(
+            crate::typed_om::KeywordValue(keyword.into()),
+        ));
         Ok(())
     }
 }

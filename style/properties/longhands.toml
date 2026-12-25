@@ -29,6 +29,7 @@
 #     simple_bindings - true/false
 #     need_index      - true/false
 #     separator       - "Comma" or "Space" (for vector properties, default comma)
+#     typed_as_single - Preserve the entire comma list as one Typed OM item.
 #   keyword                     - A dictionary with:
 #     values                 - Space separated list of valid values
 #     extra_gecko_values
@@ -501,7 +502,7 @@ affects = "layout"
 [box-shadow]
 type = "BoxShadow"
 struct = "effects"
-vector = { simple_bindings = true, animation_type = "with_zero" }
+vector = { typed_as_single = true, simple_bindings = true, animation_type = "with_zero" }
 extra_prefixes = ["webkit"]
 ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-backgrounds/#box-shadow"
@@ -2077,7 +2078,7 @@ affects = "layout"
 [text-shadow]
 type = "SimpleShadow"
 struct = "inherited_text"
-vector = { simple_bindings = true, animation_type = "with_zero" }
+vector = { typed_as_single = true, simple_bindings = true, animation_type = "with_zero" }
 ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-text-decor-3/#text-shadow-property"
 servo_restyle_damage = "repaint"
@@ -2197,7 +2198,7 @@ affects = ""
 type = "TransitionProperty"
 initial = "computed::TransitionProperty::all()"
 struct = "ui"
-vector = { none_value = "computed::TransitionProperty::none()", need_index = true }
+vector = { typed_as_single = true, none_value = "computed::TransitionProperty::none()", need_index = true }
 animation_type = "none"
 extra_prefixes = ["moz:layout.css.prefixes.transitions", "webkit"]
 spec = "https://drafts.csswg.org/css-transitions/#propdef-transition-property"

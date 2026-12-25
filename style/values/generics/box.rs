@@ -292,10 +292,8 @@ impl<I> MaxLines<I> {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 #[value_info(other_values = "none")]
 pub struct GenericLineClamp<I> {
     /// Maximum `line-count` and `block-size` clamping behavior.
@@ -306,6 +304,20 @@ pub struct GenericLineClamp<I> {
     /// Whether legacy line clamping behavior is used.
     #[animation(constant)]
     pub webkit_legacy: bool,
+}
+
+impl<I> crate::typed_om::ToTyped for GenericLineClamp<I> {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if !self.is_none() || self.webkit_legacy {
+            return Err(());
+        }
+        dest.push(TypedValue::Keyword(KeywordValue("none".into())));
+        Ok(())
+    }
 }
 
 pub use self::GenericLineClamp as LineClamp;
@@ -465,7 +477,6 @@ pub enum OverflowClipMarginBox {
     ToAnimatedZero,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
 pub struct GenericOverflowClipMargin<L> {
@@ -477,6 +488,21 @@ pub struct GenericOverflowClipMargin<L> {
 }
 
 pub use self::GenericOverflowClipMargin as OverflowClipMargin;
+
+impl<L: Zero + crate::typed_om::ToTyped> crate::typed_om::ToTyped for GenericOverflowClipMargin<L> {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        if self.visual_box == OverflowClipMarginBox::PaddingBox {
+            return self.offset.to_typed(dest);
+        }
+        if self.offset.is_zero() {
+            return self.visual_box.to_typed(dest);
+        }
+        Err(())
+    }
+}
 
 impl<L: Zero> GenericOverflowClipMargin<L> {
     /// Returns the `none` value.

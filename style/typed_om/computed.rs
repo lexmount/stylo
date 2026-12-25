@@ -1,0 +1,181 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Borrowed, independently reifiable items of a computed property.
+
+use super::{ToTyped, TypedValue};
+use crate::properties_and_values::value::{ComputedValue, ComputedValueComponent, ValueInner};
+use std::ops::ControlFlow;
+use style_traits::ToCss;
+use thin_vec::ThinVec;
+
+/// An item at a Typed OM list boundary. A consumer can defer serialization
+/// until it knows it cannot expose a property-agnostic value.
+pub trait ComputedItem {
+    /// Reify this item only if the complete item has one representation.
+    fn reify(&self) -> Option<TypedValue>;
+
+    /// Serialize the original computed item, including any internal separators.
+    fn css_text(&self) -> String;
+}
+
+impl<T: ToTyped + ToCss> ComputedItem for T {
+    fn reify(&self) -> Option<TypedValue> {
+        let mut values = self.to_typed_value_list()?.values;
+        if values.len() != 1 {
+            return None;
+        }
+        values.pop()
+    }
+
+    fn css_text(&self) -> String {
+        self.to_css_string()
+    }
+}
+
+/// Return `Break(())` to avoid visiting subsequent list items.
+pub type ComputedItemVisitor<'a> = dyn FnMut(&dyn ComputedItem) -> ControlFlow<()> + 'a;
+
+impl ComputedValue {
+    /// Visit the computed components selected by the registration syntax.
+    /// Universal syntax has a single unparsed value, even for an empty token stream.
+    pub fn visit_computed_items(&self, visit: &mut ComputedItemVisitor<'_>) -> ControlFlow<()> {
+        match &self.v {
+            ValueInner::Universal(tokens) => visit(&**tokens),
+            ValueInner::Component(value) => visit(value),
+            ValueInner::List(list) => list.components.iter().try_for_each(|value| visit(value)),
+        }
+    }
+}
+
+impl ToTyped for ComputedValueComponent {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        match self {
+            Self::Length(value) => value.to_typed(dest),
+            Self::Number(value) => value.to_typed(dest),
+            Self::Percentage(value) => value.to_typed(dest),
+            Self::LengthPercentage(value) => value.to_typed(dest),
+            Self::Integer(value) => value.to_typed(dest),
+            Self::Angle(value) => value.to_typed(dest),
+            Self::Time(value) => value.to_typed(dest),
+            Self::Resolution(value) => value.to_typed(dest),
+            Self::Image(value) => value.to_typed(dest),
+            Self::CustomIdent(value) => value.to_typed(dest),
+            Self::TransformFunction(value) => value.to_typed(dest),
+            Self::Color(_) | Self::String(_) | Self::Url(_) | Self::TransformList(_) => Err(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::properties::{ComputedValues, LonghandId, style_structs};
+    use crate::typed_om::NumericValue;
+    use crate::values::computed::background::BackgroundSize;
+    use crate::values::computed::{Length, LengthPercentage};
+    use crate::values::generics::NonNegative;
+    use crate::values::generics::length::LengthPercentageOrAuto::{Auto, LengthPercentage as Size};
+    use servo_arc::Arc;
+
+    fn initial_style() -> Arc<ComputedValues> {
+        ComputedValues::initial_values_with_font_override(style_structs::Font::initial_values())
+    }
+
+    #[test]
+    fn mixed_layers_are_independent_and_can_stop_early() {
+        let mut style = initial_style();
+        let px = |x| Size(NonNegative(LengthPercentage::new_length(Length::new(x))));
+        let mut sizes = style.clone_background_size();
+        sizes.0.clear();
+        sizes.0.push(BackgroundSize::ExplicitSize {
+            width: px(12.5),
+            height: Auto,
+        });
+        sizes.0.push(BackgroundSize::ExplicitSize {
+            width: px(1.),
+            height: px(2.),
+        });
+        sizes.0.push(BackgroundSize::Cover);
+        Arc::make_mut(&mut style)
+            .mutate_background()
+            .set_background_size(sizes);
+
+        let mut seen = Vec::new();
+        let status = style.visit_computed_items(LonghandId::BackgroundSize, &mut |item| {
+            seen.push(match item.reify() {
+                Some(TypedValue::Numeric(NumericValue::Unit(unit))) => unit.value.to_string(),
+                Some(TypedValue::Keyword(keyword)) => keyword.0,
+                None => item.css_text(),
+                _ => panic!("unexpected typed item"),
+            });
+            ControlFlow::Continue(())
+        });
+        assert!(status.is_continue());
+        assert_eq!(seen, ["12.5", "1px 2px", "cover"]);
+        let mut count = 0;
+        let status = style.visit_computed_items(LonghandId::BackgroundSize, &mut |_| {
+            count += 1;
+            ControlFlow::Break(())
+        });
+        assert!(status.is_break());
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn compound_values_are_not_truncated_to_the_first_component() {
+        let mut style = initial_style();
+        let mut properties = style.clone_transition_property();
+        properties.0.push(properties.0[0].clone());
+        Arc::make_mut(&mut style)
+            .mutate_ui()
+            .set_transition_property(properties);
+        let mut texts = Vec::new();
+        let status = style.visit_computed_items(LonghandId::TransitionProperty, &mut |item| {
+            assert!(item.reify().is_none());
+            texts.push(item.css_text());
+            ControlFlow::Continue(())
+        });
+        assert!(status.is_continue());
+        assert_eq!(texts, ["all, all"]);
+    }
+
+    #[test]
+    fn empty_dash_array_is_a_keyword_but_one_dash_is_still_a_list() {
+        use crate::values::computed::svg::SVGStrokeDashArray;
+        let none = SVGStrokeDashArray::Values(Default::default());
+        assert!(matches!(none.reify(), Some(TypedValue::Keyword(keyword)) if keyword.0 == "none"));
+        let dash = NonNegative(LengthPercentage::new_length(Length::new(10.)));
+        let single = SVGStrokeDashArray::Values(vec![dash].into());
+        assert!(single.reify().is_none());
+        assert_eq!(single.css_text(), "10px");
+    }
+
+    #[test]
+    fn registered_components_preserve_types_and_list_boundaries() {
+        use crate::properties_and_values::syntax::Multiplier;
+        use crate::properties_and_values::value::ComponentList;
+        let components = vec![
+            ComputedValueComponent::Number(123.45678),
+            ComputedValueComponent::Number(2.5),
+        ];
+        let value = ComputedValue::new(
+            ValueInner::List(ComponentList {
+                multiplier: Multiplier::Comma,
+                components: components.into(),
+            }),
+            url::Url::parse("about:blank").unwrap().into(),
+        );
+        let mut numbers = Vec::new();
+        let status = value.visit_computed_items(&mut |item| {
+            let Some(TypedValue::Numeric(NumericValue::Unit(unit))) = item.reify() else {
+                panic!("expected a unit");
+            };
+            numbers.push(unit.value);
+            ControlFlow::Continue(())
+        });
+        assert!(status.is_continue());
+        assert_eq!(numbers, [123.45678, 2.5]);
+    }
+}

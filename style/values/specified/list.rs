@@ -22,11 +22,24 @@ use style_traits::{ParseError, StyleParseErrorKind};
     ToCss,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
 pub struct ListStyleType(pub CounterStyle);
+
+impl crate::typed_om::ToTyped for ListStyleType {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        match &self.0 {
+            CounterStyle::None => dest.push(TypedValue::Keyword(KeywordValue("none".into()))),
+            CounterStyle::Name(name) => return name.to_typed(dest),
+            CounterStyle::Symbols { .. } | CounterStyle::String(_) => return Err(()),
+        }
+        Ok(())
+    }
+}
 
 impl ListStyleType {
     /// Initial specified value for `list-style-type`.
@@ -120,8 +133,10 @@ pub struct QuotePair {
     ToCss,
     ToResolvedValue,
     ToShmem,
+    ToTyped,
 )]
 #[repr(transparent)]
+#[typed(skip_derive_fields)]
 pub struct QuoteList(
     #[css(iterable, if_empty = "none")]
     #[ignore_malloc_size_of = "Arc"]
@@ -143,7 +158,6 @@ pub struct QuoteList(
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub enum Quotes {
     /// list of quote pairs
     QuoteList(QuoteList),

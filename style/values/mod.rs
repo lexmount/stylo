@@ -8,13 +8,13 @@
 
 #![deny(missing_docs)]
 
+use crate::Atom;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::typed_om::{KeywordValue, NumericType, NumericValue, ToTyped, TypedValue, UnitValue};
 use crate::values::distance::{ComputeSquaredDistance, SquaredDistance};
 use crate::values::generics::position::IsTreeScoped;
-use crate::Atom;
-pub use cssparser::{serialize_identifier, serialize_name, CowRcStr, Parser};
+pub use cssparser::{CowRcStr, Parser, serialize_identifier, serialize_name};
 pub use cssparser::{SourceLocation, Token};
 use num_traits::Zero;
 use precomputed_hash::PrecomputedHash;
@@ -41,11 +41,7 @@ pub type CSSFloat = f32;
 /// it into NaN.
 #[inline]
 pub fn normalize(v: CSSFloat) -> CSSFloat {
-    if v.is_nan() {
-        0.0
-    } else {
-        v
-    }
+    if v.is_nan() { 0.0 } else { v }
 }
 
 /// Computes the minimum value of the two floats. The CSS Values and Units definition
@@ -666,8 +662,8 @@ impl ToCss for CustomIdent {
 
 impl ToTyped for CustomIdent {
     fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
-        // This shouldn't escape identifiers. See bug 2023533.
-        let s = ToCss::to_css_cssstring(self);
+        // CSSKeywordValue stores the identifier. Only its stringifier escapes it.
+        let s = CssString::from(self.0.to_string());
         dest.push(TypedValue::Keyword(KeywordValue(s)));
         Ok(())
     }
@@ -835,8 +831,16 @@ impl ToCss for KeyframesName {
 
 impl ToTyped for KeyframesName {
     fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
-        let s = ToCss::to_css_cssstring(self);
-        dest.push(TypedValue::Keyword(KeywordValue(s)));
+        let name = if self.is_none() {
+            "none".into()
+        } else {
+            let ident = self.0.to_string();
+            if !CustomIdent::is_valid(&ident, &["none"]) {
+                return Err(());
+            }
+            CssString::from(ident)
+        };
+        dest.push(TypedValue::Keyword(KeywordValue(name)));
         Ok(())
     }
 }

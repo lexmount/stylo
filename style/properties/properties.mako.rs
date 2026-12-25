@@ -1891,6 +1891,37 @@ impl ComputedValues {
         longhands.to_css(&mut CssWriter::new(dest))
     }
 
+    % if engine == "servo":
+    /// Visit the logical items of a computed longhand, in order. The visitor
+    /// may stop at the first item or choose a representation for each one.
+    pub fn visit_computed_items(
+        &self,
+        property_id: LonghandId,
+        visit: &mut crate::typed_om::ComputedItemVisitor<'_>,
+    ) -> std::ops::ControlFlow<()> {
+        match property_id.to_physical(self.writing_mode) {
+            % for prop in data.longhands:
+            % if not prop.logical:
+            <% field = "self.get_{}().{}".format(prop.style_struct.name_lower, prop.ident) %>
+            % if prop.vector and not prop.vector.typed_as_single:
+            LonghandId::${prop.camel_case} => {
+                let value = &${field};
+                if value.0.is_empty() {
+                    // An empty list can stand for a keyword such as none.
+                    return visit(value);
+                }
+                value.0.iter().try_for_each(|item| visit(item))
+            },
+            % else:
+            LonghandId::${prop.camel_case} => visit(&${field}),
+            % endif
+            % endif
+            % endfor
+            _ => unreachable!("logical properties have been physicalized"),
+        }
+    }
+    % endif
+
     /// Returns the computed value of the given longhand as a
     /// [`TypedValueList`], if supported.
     pub fn property_value_to_typed_value_list(
