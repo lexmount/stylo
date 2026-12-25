@@ -109,7 +109,7 @@ impl ParsedCssomProperty {
             specified_units: Vec::new(),
         };
         match input {
-            TypedInput::Text(text) => parse(text),
+            TypedInput::Text(text) => Self::parse_typed_text(property.clone(), text, context),
             TypedInput::Unparsed(text) => {
                 let parsed = parse(text)?;
                 (matches!(property, PropertyId::Custom(_)) || parsed.has_unresolved_value())
@@ -155,11 +155,7 @@ impl ParsedCssomProperty {
                     return None;
                 };
                 if let NumericValue::Unit(result) = &numeric {
-                    let actual = if result.unit == "%" {
-                        "percent"
-                    } else {
-                        &result.unit
-                    };
+                    let actual = result.css_unit_name();
                     if actual != unit && !(unit == "percent" && actual == "number") {
                         return None;
                     }

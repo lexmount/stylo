@@ -23,6 +23,10 @@ use crate::{
 mod typed;
 #[cfg(feature = "moli")]
 pub use typed::{TypedInput, canonical_unit};
+#[cfg(feature = "moli")]
+mod values;
+#[cfg(feature = "moli")]
+pub use values::StyleMapValue;
 
 /// A borrowed specified declaration in the authored CSSOM list.
 #[derive(Clone, Copy)]
@@ -421,36 +425,6 @@ impl ParsedCssomProperty {
         updates: &mut SourcePropertyDeclarationUpdate,
     ) -> bool {
         target.prepare_for_update(&self.declarations, self.importance, updates)
-    }
-
-    /// Attach the CSSUnitValue inputs for this property. Keep only the
-    /// numeric leaves whose double or original unit would otherwise be lost.
-    #[cfg(feature = "moli")]
-    pub fn retain_specified_units(&mut self, inputs: &[crate::properties::SpecifiedUnit]) {
-        use crate::typed_om::TypedValue;
-        use std::ops::ControlFlow;
-        self.specified_units.clear();
-        if inputs.is_empty() || self.property.longhand_id().is_none() {
-            return;
-        }
-        let mut retained = Vec::new();
-        let mut inputs = inputs.iter().peekable();
-        let mut index = 0;
-        let _ = self.visit_specified_items(&mut |item| {
-            if let Some(input) = inputs.next_if(|input| input.index == index)
-                && let Some(TypedValue::Numeric(value)) = item.reify()
-                && let Some(unit) = input.retained_for(&value)
-            {
-                retained.push(unit);
-            }
-            index += 1;
-            if inputs.peek().is_none() {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
-        self.specified_units = retained;
     }
 
     /// Prepare a CSSOM replacement while preserving the source of pending shorthands.

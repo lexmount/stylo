@@ -1,0 +1,307 @@
+//! Owned snapshots for bindings. A declared value can carry a more precise
+//! magnitude than the representation used by the cascade.
+
+use super::*;
+use crate::parser::Parse;
+use crate::properties::SpecifiedUnit;
+use crate::typed_om::numeric_declaration::NumericDeclaration;
+use crate::typed_om::{NumericValue, StyleItem, StyleItemVisitor, ToTyped, TypedValue, UnitValue};
+use cssparser::{Delimiter, Token};
+use std::ops::ControlFlow;
+
+/// An independently bindable item, before allocating an object in a JS realm.
+pub enum StyleMapValue {
+    Typed(TypedValue),
+    SpecifiedCalculation(NumericValue),
+    SpecifiedUnit(SpecifiedUnit),
+    Opaque(String),
+}
+
+impl StyleMapValue {
+    pub fn from_item(item: &dyn StyleItem) -> Self {
+        match item.reify() {
+            Some(value) => Self::Typed(value),
+            None => Self::Opaque(item.css_text()),
+        }
+    }
+
+    /// CSSNumericValue.parse retains an explicit root calc(), unlike a
+    /// calculation simplified by a property grammar.
+    pub fn parse_numeric(source: &str, context: &ParserContext) -> Option<Self> {
+        let mut input = Parser::new(source);
+        let initial = input.state();
+        let calc =
+            matches!(input.next(), Ok(Token::Function(name)) if name.eq_ignore_ascii_case("calc"));
+        input.reset(&initial);
+        let numeric = input
+            .parse_entirely(|p| NumericDeclaration::parse(context, p))
+            .ok()?
+            .to_numeric_value()?;
+        match &numeric {
+            NumericValue::Unit(unit) => {
+                input.reset(&initial);
+                if let Some((exact, _)) = literal(&mut input, 0, unit) {
+                    return Some(Self::SpecifiedUnit(exact));
+                }
+            },
+            NumericValue::Math(_) if calc => return Some(Self::SpecifiedCalculation(numeric)),
+            _ => {},
+        }
+        Some(Self::Typed(TypedValue::Numeric(numeric)))
+    }
+}
+
+impl CssomDeclaration<'_> {
+    /// Read the sparse unit data in lockstep with the declaration's items.
+    pub fn visit_style_values(
+        self,
+        block: &PropertyDeclarationBlock,
+        visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let units = match self {
+            Self::Property(decl) => decl
+                .id()
+                .as_longhand()
+                .map(|id| block.specified_units(id))
+                .unwrap_or_default(),
+            _ => &[],
+        };
+        visit_values(units, |f| self.visit_specified_items(f), visit, true)
+    }
+}
+
+impl ParsedCssomProperty {
+    /// Parse text supplied through Typed OM. CSSOM setters keep using parse()
+    /// so that they invalidate any precision from an earlier typed assignment.
+    pub fn parse_typed(name: &str, source: &str, context: &ParserContext) -> Option<Self> {
+        let id = PropertyId::parse(name, context).ok()?;
+        Self::parse_typed_text(id, source, context)
+    }
+
+    pub(super) fn parse_typed_text(
+        id: PropertyId,
+        source: &str,
+        context: &ParserContext,
+    ) -> Option<Self> {
+        Parser::new(source).next().ok()?;
+        let mut parsed = Self::parse_value(id, source, false, context)?;
+        if parsed.is_removal() {
+            return None;
+        }
+        if parsed.property.longhand_id().is_none() || !source.bytes().any(|b| b.is_ascii_digit()) {
+            return Some(parsed);
+        }
+        let mut input = Parser::new(source);
+        let mut units = Vec::new();
+        let mut index = 0;
+        let status = parsed.visit_specified_items(&mut |item| {
+            // Stylo determines the item boundaries and whether the grammar
+            // reduces to one literal. Never lift a leaf out of a math tree.
+            let result: Result<(), cssparser::ParseError<()>> =
+                input.parse_until_after(Delimiter::Comma, |p| {
+                    let start = p.state();
+                    let scalar = matches!(
+                        p.next(),
+                        Ok(Token::Number { .. }
+                            | Token::Dimension { .. }
+                            | Token::Percentage { .. })
+                    );
+                    p.reset(&start);
+                    if scalar
+                        && let Some(TypedValue::Numeric(NumericValue::Unit(unit))) = item.reify()
+                        && let Some((exact, digits)) = literal(p, index, &unit)
+                    {
+                        // A nonzero double can round to zero before the property
+                        // parser checks its range or accepts a unitless zero.
+                        // Recheck that rare case with a representable magnitude
+                        // of the same sign, keeping the actual unit and grammar.
+                        if unit.value == 0. && exact.value != 0. {
+                            let mut probe = source.to_owned();
+                            probe.replace_range(
+                                digits,
+                                if exact.value < 0. { "-1e-30" } else { "1e-30" },
+                            );
+                            if Self::parse_value(parsed.property.clone(), &probe, false, context)
+                                .is_none()
+                            {
+                                return Err(cssparser::ParseError::custom(()));
+                            }
+                        }
+                        units.push(exact);
+                    }
+                    while p.next().is_ok() {}
+                    Ok(())
+                });
+            if result.is_err() {
+                return ControlFlow::Break(());
+            }
+            index += 1;
+            ControlFlow::Continue(())
+        });
+        status.continue_value()?;
+        parsed.specified_units = units;
+        Some(parsed)
+    }
+
+    pub fn visit_style_values(
+        &self,
+        visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        visit_values(
+            &self.specified_units,
+            |f| self.visit_specified_items(f),
+            visit,
+            false,
+        )
+    }
+}
+
+fn visit_values(
+    units: &[SpecifiedUnit],
+    walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
+    visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
+    retain_calculation: bool,
+) -> ControlFlow<()> {
+    let mut units = units.iter().peekable();
+    let mut index = 0;
+    walk(&mut |item| {
+        let value = if let Some(unit) = units.next_if(|unit| unit.index == index) {
+            StyleMapValue::SpecifiedUnit(unit.clone())
+        } else {
+            match StyleMapValue::from_item(item) {
+                StyleMapValue::Typed(TypedValue::Numeric(n @ NumericValue::Math(_)))
+                    if retain_calculation =>
+                {
+                    StyleMapValue::SpecifiedCalculation(n)
+                },
+                other => other,
+            }
+        };
+        index += 1;
+        visit(value)
+    })
+}
+
+// cssparser retains a single-precision magnitude. Recover the validated token's
+// original spelling only if the target grammar preserved its dimension.
+fn literal(
+    input: &mut Parser<'_>,
+    index: usize,
+    parsed: &UnitValue,
+) -> Option<(SpecifiedUnit, std::ops::Range<usize>)> {
+    input.skip_whitespace();
+    let start = input.position();
+    let token = input.next().ok()?.clone();
+    let raw = input.slice_from(start);
+    let unit = parsed.css_unit_name();
+    let (number, divisor) = match token {
+        Token::Number { value, .. } if unit == "number" || value == 0. => (raw, 1.),
+        Token::Percentage { .. } if matches!(unit, "percent" | "number") => (
+            raw.strip_suffix('%')?,
+            if unit == "number" { 100. } else { 1. },
+        ),
+        Token::Dimension { unit: suffix, .. } if suffix.eq_ignore_ascii_case(unit) => {
+            // CSS escapes in the dimension can start in the middle of its
+            // alphabetic unit. Exponents are part of the numeric token.
+            let number = raw.strip_suffix(suffix.as_ref()).or_else(|| {
+                Some(
+                    raw.split_once('\\')?
+                        .0
+                        .trim_end_matches(|c: char| c.is_ascii_alphabetic()),
+                )
+            })?;
+            (number, 1.)
+        },
+        _ => return None,
+    };
+    let value = number
+        .parse::<f64>()
+        .ok()?
+        .clamp(f32::MIN as f64, f32::MAX as f64)
+        / divisor;
+    let start = start.byte_index();
+    (value.to_bits() != f64::from(parsed.value).to_bits()).then(|| {
+        (
+            SpecifiedUnit::new(index, value, unit.into()),
+            start..start + number.len(),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_tokens_belong_only_to_reified_scalar_items() {
+        with_detached_style_context(|context| {
+            let text = r"auto, 2.111111111111111px auto, 2.3px 5px, max(1px, 1%), .354e1p\78, 2.2%";
+            let parsed =
+                ParsedCssomProperty::parse_typed("background-size", text, context).unwrap();
+            let exact = |i, n, u: &str| SpecifiedUnit::new(i, n, u.into());
+            let expected = [
+                exact(1, 2.111111111111111, "px"),
+                exact(4, 3.54, "px"),
+                exact(5, 2.2, "percent"),
+            ];
+            assert_eq!(parsed.specified_units, expected);
+            let written = ParsedCssomProperty::from_typed(
+                "background-size",
+                &[TypedInput::Text(text.into())],
+                false,
+                None,
+                context,
+            )
+            .unwrap();
+            assert_eq!(written.specified_units, expected);
+            let plain =
+                ParsedCssomProperty::parse("background-size", text, false, context).unwrap();
+            assert!(plain.specified_units.is_empty());
+            let opacity = ParsedCssomProperty::parse_typed("opacity", "0.025%", context).unwrap();
+            assert_eq!(opacity.specified_units, [exact(0, 0.00025, "number")]);
+        });
+    }
+
+    #[test]
+    fn preserving_doubles_respects_ranges_and_the_sign_of_zero() {
+        with_detached_style_context(|context| {
+            let parse =
+                |property, value| ParsedCssomProperty::parse_typed(property, value, context);
+            let opacity = parse("opacity", "3.1%").unwrap();
+            assert_eq!(opacity.specified_units[0].value, 0.031);
+            let order = parse("order", "-0").unwrap();
+            assert!(order.specified_units[0].value.is_sign_negative());
+            assert!(parse("width", "1e-50").is_none());
+            assert!(parse("width", "-1e-50px").is_none());
+            assert!(parse("background-size", "10px, -1e-50px").is_none());
+            let margin = parse("margin-left", "-1e-50px").unwrap();
+            assert_eq!(margin.specified_units[0].value, -1e-50);
+        });
+    }
+
+    #[test]
+    fn numeric_parsing_uses_the_native_grammar_with_the_original_precision() {
+        with_detached_style_context(|context| {
+            for (text, expected, unit) in [
+                ("1.23456789012345em", 1.23456789012345, "em"),
+                (r".354e1p\78", 3.54, "px"),
+                (r"1.234e-1\65 m", 0.1234, "em"),
+                ("  /* comment */ 1.00000001% ", 1.00000001, "percent"),
+                ("-0.0000023456789", -0.0000023456789, "number"),
+            ] {
+                let Some(StyleMapValue::SpecifiedUnit(actual)) =
+                    StyleMapValue::parse_numeric(text, context)
+                else {
+                    panic!("missing retained unit for {text}");
+                };
+                assert_eq!(actual.value, expected);
+                assert_eq!(actual.unit, unit);
+            }
+            assert!(matches!(
+                StyleMapValue::parse_numeric("calc(3px)", context),
+                Some(StyleMapValue::SpecifiedCalculation(_))
+            ));
+            assert!(StyleMapValue::parse_numeric("1.23px 2px", context).is_none());
+        });
+    }
+}
