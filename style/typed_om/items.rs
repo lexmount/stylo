@@ -324,14 +324,17 @@ mod tests {
     }
 
     #[test]
-    fn empty_dash_array_is_a_keyword_but_one_dash_is_still_a_list() {
+    fn dash_array_reifies_none_and_a_single_length_but_not_a_pair() {
         use crate::values::computed::svg::SVGStrokeDashArray;
         let none = SVGStrokeDashArray::Values(Default::default());
         assert!(matches!(none.reify(), Some(TypedValue::Keyword(keyword)) if keyword.0 == "none"));
         let dash = NonNegative(LengthPercentage::new_length(Length::new(10.)));
-        let single = SVGStrokeDashArray::Values(vec![dash].into());
-        assert!(single.reify().is_none());
+        let single = SVGStrokeDashArray::Values(vec![dash.clone()].into());
+        assert!(matches!(single.reify(), Some(TypedValue::Numeric(NumericValue::Unit(unit)))
+            if unit.value == 10. && unit.css_unit_name() == "px"));
         assert_eq!(single.css_text(), "10px");
+        let pair = SVGStrokeDashArray::Values(vec![dash.clone(), dash].into());
+        assert!(pair.reify().is_none());
     }
 
     #[cfg(feature = "moli")]
