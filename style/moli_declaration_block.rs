@@ -28,6 +28,16 @@ pub use typed::{TypedInput, canonical_unit};
 mod values;
 #[cfg(feature = "moli")]
 pub use values::StyleMapValue;
+
+#[cfg(feature = "moli")]
+fn is_stroke_coordinate(id: crate::properties::LonghandId) -> bool {
+    use crate::properties::LonghandId;
+    matches!(
+        id,
+        LonghandId::StrokeWidth | LonghandId::StrokeDashoffset | LonghandId::StrokeDasharray
+    )
+}
+
 struct SpecifiedPropertyName(String);
 
 impl crate::typed_om::StyleItem for SpecifiedPropertyName {
@@ -433,7 +443,7 @@ pub struct ParsedCssomProperty {
     importance: Importance,
     declarations: SourcePropertyDeclaration,
     #[cfg(feature = "moli")]
-    specified_units: Vec<crate::properties::SpecifiedUnit>,
+    specified_inputs: Vec<crate::properties::SpecifiedInput>,
 }
 
 impl ParsedCssomProperty {
@@ -476,7 +486,7 @@ impl ParsedCssomProperty {
             },
             declarations,
             #[cfg(feature = "moli")]
-            specified_units: Vec::new(),
+            specified_inputs: Vec::new(),
         })
     }
 
@@ -641,7 +651,7 @@ impl ParsedCssomProperty {
     ) -> bool {
         target.reuse_pending_shorthand_source(&mut self.declarations);
         self.prepare_for_update(target, updates)
-            || target.specified_units_differ(&self.property, &self.specified_units)
+            || target.specified_inputs_differ(&self.property, &self.specified_inputs)
     }
 
     /// Apply an update prepared against the same declarations and block.
@@ -652,10 +662,10 @@ impl ParsedCssomProperty {
     ) {
         target.update(self.declarations.drain(), self.importance, updates);
         #[cfg(feature = "moli")]
-        if !self.specified_units.is_empty()
+        if !self.specified_inputs.is_empty()
             && let Some(id) = self.property.longhand_id()
         {
-            target.save_specified_units(id, self.specified_units);
+            target.save_specified_inputs(id, self.specified_inputs);
         }
     }
 

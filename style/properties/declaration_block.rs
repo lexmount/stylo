@@ -55,11 +55,13 @@ use thin_vec::ThinVec;
 #[cfg(feature = "moli")]
 mod compact_all;
 #[cfg(feature = "moli")]
-mod specified_units;
+mod specified_inputs;
 #[cfg(feature = "moli")]
 use compact_all::CompactAll;
 #[cfg(feature = "moli")]
-pub use specified_units::SpecifiedUnit;
+pub use specified_inputs::{
+    SpecifiedInput, SpecifiedInputValue, SpecifiedMathNode, SpecifiedMathOperator, SpecifiedUnit,
+};
 
 impl PropertyDeclaration {
     /// Serialize a single CSSOM value, including an explicitly empty custom property.
@@ -285,7 +287,7 @@ pub struct PropertyDeclarationBlock {
     // Only populated for CSSUnitValue writes which lose information during
     // property parsing. No per-longhand allocation on ordinary declarations.
     #[cfg(feature = "moli")]
-    specified_units: ThinVec<specified_units::PropertyUnits>,
+    specified_inputs: ThinVec<specified_inputs::PropertyInputs>,
 
     /// Whether this declaration block may be mutated by CSSOM without copying.
     /// Set when a declaration is shared across elements and needs to be copied, even when not in
@@ -308,7 +310,7 @@ impl to_shmem::ToShmem for PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: ManuallyDrop::into_inner(self.compact_all.to_shmem(builder)?),
             #[cfg(feature = "moli")]
-            specified_units: ManuallyDrop::into_inner(self.specified_units.to_shmem(builder)?),
+            specified_inputs: ManuallyDrop::into_inner(self.specified_inputs.to_shmem(builder)?),
             immutable,
         }))
     }
@@ -323,7 +325,7 @@ impl Clone for PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: self.compact_all.clone(),
             #[cfg(feature = "moli")]
-            specified_units: self.specified_units.clone(),
+            specified_inputs: self.specified_inputs.clone(),
             immutable: AtomicBool::new(false),
         }
     }
@@ -335,7 +337,8 @@ impl PartialEq for PropertyDeclarationBlock {
         // need to compare them explicitly.
         // immutable doesn't matter for equality either.
         #[cfg(feature = "moli")]
-        if self.compact_all != other.compact_all || self.specified_units != other.specified_units {
+        if self.compact_all != other.compact_all || self.specified_inputs != other.specified_inputs
+        {
             return false;
         }
         self.declarations == other.declarations
@@ -488,7 +491,7 @@ impl PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: None,
             #[cfg(feature = "moli")]
-            specified_units: ThinVec::new(),
+            specified_inputs: ThinVec::new(),
             immutable: AtomicBool::new(false),
         }
     }
@@ -506,7 +509,7 @@ impl PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: None,
             #[cfg(feature = "moli")]
-            specified_units: ThinVec::new(),
+            specified_inputs: ThinVec::new(),
             immutable: AtomicBool::new(false),
         }
     }
@@ -1089,10 +1092,10 @@ impl PropertyDeclarationBlock {
         // Execute updates and appends.
         for (decl, update) in drain.declarations.zip_eq(updates.updates.iter()) {
             #[cfg(feature = "moli")]
-            if !self.specified_units.is_empty() {
+            if !self.specified_inputs.is_empty() {
                 // Even an equal CSSOM assignment replaces the author's typed
                 // input. A shorthand also resets its untouched longhands.
-                self.discard_units_for(decl.id().as_longhand());
+                self.discard_inputs_for(decl.id().as_longhand());
             }
             match *update {
                 DeclarationUpdate::None => {},
@@ -1145,8 +1148,8 @@ impl PropertyDeclarationBlock {
             all.invalidate();
         }
         #[cfg(feature = "moli")]
-        if !self.specified_units.is_empty() {
-            self.discard_units_for(self.declarations[index].id().as_longhand());
+        if !self.specified_inputs.is_empty() {
+            self.discard_inputs_for(self.declarations[index].id().as_longhand());
         }
         self.declarations_importance.remove(index);
         self.declarations.remove(index);
@@ -1158,7 +1161,7 @@ impl PropertyDeclarationBlock {
         #[cfg(feature = "moli")]
         {
             self.compact_all = None;
-            self.specified_units.clear();
+            self.specified_inputs.clear();
         }
         self.declarations_importance.clear();
         self.declarations.clear();
@@ -1291,7 +1294,7 @@ impl PropertyDeclarationBlock {
             #[cfg(feature = "moli")]
             compact_all: None,
             #[cfg(feature = "moli")]
-            specified_units: ThinVec::new(),
+            specified_inputs: ThinVec::new(),
             immutable: AtomicBool::new(false),
         }
     }

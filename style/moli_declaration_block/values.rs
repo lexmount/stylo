@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::parser::Parse;
-use crate::properties::SpecifiedUnit;
+use crate::properties::{LonghandId, SpecifiedInput, SpecifiedInputValue, SpecifiedUnit};
 use crate::typed_om::numeric_declaration::NumericDeclaration;
 use crate::typed_om::{NumericValue, StyleItem, StyleItemVisitor, ToTyped, TypedValue, UnitValue};
 use cssparser::{Delimiter, Token};
@@ -13,7 +13,8 @@ use std::ops::ControlFlow;
 pub enum StyleMapValue {
     Typed(TypedValue),
     SpecifiedCalculation(NumericValue),
-    SpecifiedUnit(SpecifiedUnit),
+    Specified(SpecifiedInputValue),
+    Component { text: String, declaration: String },
     TransformComponent(Box<crate::typed_om::TransformComponent>),
     Opaque(String),
 }
@@ -41,8 +42,8 @@ impl StyleMapValue {
         match &numeric {
             NumericValue::Unit(unit) => {
                 input.reset(&initial);
-                if let Some((exact, _)) = literal(&mut input, 0, unit) {
-                    return Some(Self::SpecifiedUnit(exact));
+                if let Some((exact, _)) = literal(&mut input, unit) {
+                    return Some(Self::Specified(SpecifiedInputValue::Unit(exact)));
                 }
             },
             NumericValue::Math(_) if calc => return Some(Self::SpecifiedCalculation(numeric)),
@@ -59,15 +60,19 @@ impl CssomDeclaration<'_> {
         block: &PropertyDeclarationBlock,
         visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
-        let units = match self {
+        let inputs = match self {
             Self::Property(decl) => decl
                 .id()
                 .as_longhand()
-                .map(|id| block.specified_units(id))
+                .map(|id| block.specified_inputs(id))
                 .unwrap_or_default(),
             _ => &[],
         };
-        visit_values(units, |f| self.visit_specified_items(f), visit, true)
+        let decl = match self {
+            Self::Property(decl) => Some(decl),
+            _ => None,
+        };
+        visit_values(inputs, decl, |f| self.visit_specified_items(f), visit, true)
     }
 }
 
@@ -85,6 +90,17 @@ impl ParsedCssomProperty {
         context: &ParserContext,
     ) -> Option<Self> {
         Parser::new(source).next().ok()?;
+        if let Some(longhand) = id.longhand_id().filter(|id| is_stroke_coordinate(*id))
+            && let Some(unit) = stroke_number(longhand, source, context)
+        {
+            let mut parsed = if unit.is_calculation() {
+                Self::parse_value(id, &format!("calc({source} * 1px)"), false, context)?
+            } else {
+                Self::parse_value(id, source, false, context)?
+            };
+            parsed.specified_inputs.push(SpecifiedInput::unit(0, unit));
+            return Some(parsed);
+        }
         let mut parsed = Self::parse_value(id, source, false, context)?;
         if parsed.is_removal() {
             return None;
@@ -110,7 +126,7 @@ impl ParsedCssomProperty {
                     p.reset(&start);
                     if scalar
                         && let Some(TypedValue::Numeric(NumericValue::Unit(unit))) = item.reify()
-                        && let Some((exact, digits)) = literal(p, index, &unit)
+                        && let Some((exact, digits)) = literal(p, &unit)
                     {
                         // A nonzero double can round to zero before the property
                         // parser checks its range or accepts a unitless zero.
@@ -128,7 +144,7 @@ impl ParsedCssomProperty {
                                 return Err(cssparser::ParseError::custom(()));
                             }
                         }
-                        units.push(exact);
+                        units.push(SpecifiedInput::unit(index, exact));
                     }
                     while p.next().is_ok() {}
                     Ok(())
@@ -140,7 +156,7 @@ impl ParsedCssomProperty {
             ControlFlow::Continue(())
         });
         status.continue_value()?;
-        parsed.specified_units = units;
+        parsed.specified_inputs = units;
         Some(parsed)
     }
 
@@ -149,7 +165,11 @@ impl ParsedCssomProperty {
         visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         visit_values(
-            &self.specified_units,
+            &self.specified_inputs,
+            self.property
+                .as_shorthand()
+                .err()
+                .and_then(|id| self.find_declaration(id)),
             |f| self.visit_specified_items(f),
             visit,
             false,
@@ -158,22 +178,50 @@ impl ParsedCssomProperty {
 }
 
 fn visit_values(
-    units: &[SpecifiedUnit],
+    inputs: &[SpecifiedInput],
+    declaration: Option<&PropertyDeclaration>,
     walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
     visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     retain_calculation: bool,
 ) -> ControlFlow<()> {
-    let mut units = units.iter().peekable();
+    let mut inputs = inputs.iter().peekable();
     let mut index = 0;
     walk(&mut |item| {
-        let value = if let Some(unit) = units.next_if(|unit| unit.index == index) {
-            StyleMapValue::SpecifiedUnit(unit.clone())
+        let value = if let Some(input) = inputs.next_if(|input| input.index == index) {
+            StyleMapValue::Specified(input.value.clone())
+        } else if matches!(
+            declaration,
+            Some(PropertyDeclaration::ColumnRuleStyle(_) | PropertyDeclaration::ColumnRuleWidth(_))
+        ) {
+            StyleMapValue::Opaque(item.css_text())
         } else {
             match StyleMapValue::from_item(item) {
                 StyleMapValue::Typed(TypedValue::Numeric(n @ NumericValue::Math(_)))
                     if retain_calculation =>
                 {
                     StyleMapValue::SpecifiedCalculation(n)
+                },
+                StyleMapValue::Opaque(text) => {
+                    // Preserve explicit defaults when copying a property-bound
+                    // value whose ordinary serialization omits components.
+                    let full = match declaration {
+                        Some(PropertyDeclaration::PaintOrder(v)) => {
+                            Some(v.specified_components_to_css_string())
+                        },
+                        Some(PropertyDeclaration::OverflowClipMargin(v)) => {
+                            Some(v.specified_components_to_css_string())
+                        },
+                        Some(PropertyDeclaration::ScrollSnapType(v)) => {
+                            Some(v.specified_components_to_css_string())
+                        },
+                        _ => None,
+                    };
+                    match full {
+                        Some(declaration) if declaration != text => {
+                            StyleMapValue::Component { text, declaration }
+                        },
+                        _ => StyleMapValue::Opaque(text),
+                    }
                 },
                 other => other,
             }
@@ -183,11 +231,37 @@ fn visit_values(
     })
 }
 
+fn stroke_number(id: LonghandId, source: &str, context: &ParserContext) -> Option<SpecifiedUnit> {
+    use crate::values::specified::Number;
+    let number = Parser::new(source)
+        .parse_entirely(|input| {
+            if id == LonghandId::StrokeDashoffset {
+                Number::parse(context, input)
+            } else {
+                Number::parse_non_negative(context, input)
+            }
+        })
+        .ok()?;
+    let value = if let Some(calc) = number.as_calc() {
+        f64::from(calc.as_number()?.get())
+    } else {
+        let mut input = Parser::new(source);
+        input.skip_whitespace();
+        let start = input.position();
+        input.next().ok()?;
+        input.slice_from(start).parse::<f64>().ok()?
+    };
+    Some(SpecifiedUnit {
+        value,
+        unit: "number".into(),
+        calculation: number.as_calc().is_some(),
+    })
+}
+
 // cssparser retains a single-precision magnitude. Recover the validated token's
 // original spelling only if the target grammar preserved its dimension.
 fn literal(
     input: &mut Parser<'_>,
-    index: usize,
     parsed: &UnitValue,
 ) -> Option<(SpecifiedUnit, std::ops::Range<usize>)> {
     input.skip_whitespace();
@@ -223,7 +297,7 @@ fn literal(
     let start = start.byte_index();
     (value.to_bits() != f64::from(parsed.value).to_bits()).then(|| {
         (
-            SpecifiedUnit::new(index, value, unit.into()),
+            SpecifiedUnit::new(value, unit.into()),
             start..start + number.len(),
         )
     })
@@ -239,13 +313,13 @@ mod tests {
             let text = r"auto, 2.111111111111111px auto, 2.3px 5px, max(1px, 1%), .354e1p\78, 2.2%";
             let parsed =
                 ParsedCssomProperty::parse_typed("background-size", text, context).unwrap();
-            let exact = |i, n, u: &str| SpecifiedUnit::new(i, n, u.into());
+            let exact = |i, n, u: &str| SpecifiedInput::unit(i, SpecifiedUnit::new(n, u.into()));
             let expected = [
                 exact(1, 2.111111111111111, "px"),
                 exact(4, 3.54, "px"),
                 exact(5, 2.2, "percent"),
             ];
-            assert_eq!(parsed.specified_units, expected);
+            assert_eq!(parsed.specified_inputs, expected);
             let written = ParsedCssomProperty::from_typed(
                 "background-size",
                 &[TypedInput::Text(text.into())],
@@ -254,12 +328,12 @@ mod tests {
                 context,
             )
             .unwrap();
-            assert_eq!(written.specified_units, expected);
+            assert_eq!(written.specified_inputs, expected);
             let plain =
                 ParsedCssomProperty::parse("background-size", text, false, context).unwrap();
-            assert!(plain.specified_units.is_empty());
+            assert!(plain.specified_inputs.is_empty());
             let opacity = ParsedCssomProperty::parse_typed("opacity", "0.025%", context).unwrap();
-            assert_eq!(opacity.specified_units, [exact(0, 0.00025, "number")]);
+            assert_eq!(opacity.specified_inputs, [exact(0, 0.00025, "number")]);
         });
     }
 
@@ -269,14 +343,19 @@ mod tests {
             let parse =
                 |property, value| ParsedCssomProperty::parse_typed(property, value, context);
             let opacity = parse("opacity", "3.1%").unwrap();
-            assert_eq!(opacity.specified_units[0].value, 0.031);
+            assert_eq!(opacity.specified_inputs[0].expect_unit().value, 0.031);
             let order = parse("order", "-0").unwrap();
-            assert!(order.specified_units[0].value.is_sign_negative());
+            assert!(
+                order.specified_inputs[0]
+                    .expect_unit()
+                    .value
+                    .is_sign_negative()
+            );
             assert!(parse("width", "1e-50").is_none());
             assert!(parse("width", "-1e-50px").is_none());
             assert!(parse("background-size", "10px, -1e-50px").is_none());
             let margin = parse("margin-left", "-1e-50px").unwrap();
-            assert_eq!(margin.specified_units[0].value, -1e-50);
+            assert_eq!(margin.specified_inputs[0].expect_unit().value, -1e-50);
         });
     }
 
@@ -290,7 +369,7 @@ mod tests {
                 ("  /* comment */ 1.00000001% ", 1.00000001, "percent"),
                 ("-0.0000023456789", -0.0000023456789, "number"),
             ] {
-                let Some(StyleMapValue::SpecifiedUnit(actual)) =
+                let Some(StyleMapValue::Specified(SpecifiedInputValue::Unit(actual))) =
                     StyleMapValue::parse_numeric(text, context)
                 else {
                     panic!("missing retained unit for {text}");
