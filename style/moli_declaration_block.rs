@@ -26,6 +26,8 @@ pub enum CssomDeclaration<'a> {
     Property(&'a PropertyDeclaration),
     /// An unexpanded all shorthand.
     All(&'a AllShorthand),
+    /// A complete shorthand with one pending substitution.
+    Pending(ShorthandId, &'a crate::custom_properties::VariableValue),
 }
 
 impl CssomDeclaration<'_> {
@@ -34,6 +36,7 @@ impl CssomDeclaration<'_> {
         match self {
             Self::Property(decl) => decl.id().name(),
             Self::All(_) => Cow::Borrowed("all"),
+            Self::Pending(id, _) => Cow::Borrowed(id.name()),
         }
     }
 
@@ -44,6 +47,7 @@ impl CssomDeclaration<'_> {
     ) -> std::ops::ControlFlow<()> {
         match self {
             Self::Property(decl) => decl.visit_specified_items(visit),
+            Self::Pending(_, value) => visit(value),
             Self::All(AllShorthand::CSSWideKeyword(keyword)) => visit(keyword),
             Self::All(AllShorthand::WithVariables(value)) => visit(&value.variable_value),
             Self::All(AllShorthand::NotSet) => std::ops::ControlFlow::Continue(()),
@@ -647,6 +651,62 @@ mod tests {
             assert!(
                 matches!(env.as_slice(), [UnparsedSegment::String(before), UnparsedSegment::VariableReference(_), UnparsedSegment::String(after)] if before == "env(safe-area-inset-left, " && after == ")")
             );
+        });
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn only_a_complete_pending_shorthand_keeps_the_original_substitution() {
+        use crate::properties::PropertyId;
+        use crate::typed_om::TypedValue;
+        use std::ops::ControlFlow;
+        with_detached_style_context(|context| {
+            let id = PropertyId::parse_enabled_for_all_content("margin").unwrap();
+            let parse = |text: &str| {
+                crate::properties::parse_cssom_declaration_list(
+                    context,
+                    &mut cssparser::Parser::new(text),
+                )
+            };
+            let shorthand = id.as_shorthand().unwrap();
+            assert!(
+                parse("all: initial")
+                    .cssom_shorthand_value(shorthand)
+                    .is_none()
+            );
+            assert_eq!(
+                parse("margin: 1px 2px")
+                    .cssom_shorthand_value(shorthand)
+                    .as_deref(),
+                Some("1px 2px")
+            );
+            let authored = crate::properties::parse_property_declaration_list(
+                context,
+                &mut cssparser::Parser::new(
+                    "margin:var(--m);margin-right:2px;all:initial !important",
+                ),
+                &[],
+            );
+            assert!(authored.cssom_declaration(&id).is_none());
+            assert!(authored.cssom_shorthand_value(shorthand).is_none());
+            let block = parse("margin: var(--offset, 2px)");
+            let pending = block.cssom_declaration(&id).unwrap();
+            assert_eq!(pending.name(), "margin");
+            assert!(
+                pending
+                    .visit_specified_items(&mut |item| {
+                        assert!(matches!(item.reify(), Some(TypedValue::Unparsed(_))));
+                        ControlFlow::Break(())
+                    })
+                    .is_break()
+            );
+            for text in [
+                "margin: var(--offset); margin-top: 2px",
+                "margin: var(--offset); margin-right: var(--offset)",
+                "margin: var(--offset); margin-top: 2px !important",
+            ] {
+                assert!(parse(text).cssom_declaration(&id).is_none());
+            }
         });
     }
 

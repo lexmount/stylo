@@ -596,6 +596,30 @@ impl PropertyDeclarationBlock {
         shorthand: ShorthandId,
         dest: &mut CssStringWriter,
     ) -> fmt::Result {
+        self.for_cascade().write_explicit_shorthand(shorthand, dest)
+    }
+
+    fn write_explicit_shorthand(
+        &self,
+        shorthand: ShorthandId,
+        dest: &mut CssStringWriter,
+    ) -> fmt::Result {
+        let Some(list) = self.shorthand_declarations(shorthand) else {
+            return Ok(());
+        };
+        // Step 1.2.3
+        // We don't print !important when serializing individual properties,
+        // so we treat this as a normal-importance property
+        match shorthand.get_shorthand_appendable_value(&list) {
+            Some(appendable_value) => append_declaration_value(dest, appendable_value),
+            None => Ok(()),
+        }
+    }
+
+    fn shorthand_declarations(
+        &self,
+        shorthand: ShorthandId,
+    ) -> Option<SmallVec<[&PropertyDeclaration; 10]>> {
         // Step 1.2.1 of
         // https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-getpropertyvalue
         let mut list = SmallVec::<[&_; 10]>::new();
@@ -604,7 +628,7 @@ impl PropertyDeclarationBlock {
         // Step 1.2.2
         for longhand in shorthand.longhands() {
             // Step 1.2.2.1
-            let declaration = self.get(PropertyDeclarationId::Longhand(longhand));
+            let declaration = self.get_explicit(PropertyDeclarationId::Longhand(longhand));
 
             // Step 1.2.2.2 & 1.2.2.3
             match declaration {
@@ -614,23 +638,17 @@ impl PropertyDeclarationBlock {
                         important_count += 1;
                     }
                 },
-                None => return Ok(()),
+                None => return None,
             }
         }
 
         // If there is one or more longhand with important, and one or more
         // without important, we don't serialize it as a shorthand.
         if important_count > 0 && important_count != list.len() {
-            return Ok(());
+            return None;
         }
 
-        // Step 1.2.3
-        // We don't print !important when serializing individual properties,
-        // so we treat this as a normal-importance property
-        match shorthand.get_shorthand_appendable_value(&list) {
-            Some(appendable_value) => append_declaration_value(dest, appendable_value),
-            None => Ok(()),
-        }
+        Some(list)
     }
 
     /// Find the value of the given property in this block and serialize it

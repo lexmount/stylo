@@ -286,9 +286,26 @@ impl PropertyDeclarationBlock {
     pub fn cssom_declaration(&self, property: &PropertyId) -> Option<CssomDeclaration<'_>> {
         match property.as_shorthand() {
             Ok(ShorthandId::All) => Some(CssomDeclaration::All(&self.compact_all.as_ref()?.value)),
-            Ok(_) => None,
+            Ok(shorthand) => {
+                let first = shorthand.longhands().next()?;
+                let declaration = self.get_explicit(PropertyDeclarationId::Longhand(first))?.0;
+                let value = declaration.with_variables_from_shorthand(shorthand)?;
+                // Reuse CSSOM's checks for completeness, equal importance and
+                // a single shared source after longhands have been edited.
+                let declarations = self.shorthand_declarations(shorthand)?;
+                shorthand.get_shorthand_appendable_value(&declarations)?;
+                Some(CssomDeclaration::Pending(shorthand, &value.variable_value))
+            },
             Err(id) => Some(CssomDeclaration::Property(self.get_explicit(id)?.0)),
         }
+    }
+
+    /// Reconstruct an opaque shorthand from authored declarations only.
+    /// Longhands implied by `all` are not entries in a specified style map.
+    pub fn cssom_shorthand_value(&self, shorthand: ShorthandId) -> Option<CssString> {
+        let mut text = CssString::new();
+        self.write_explicit_shorthand(shorthand, &mut text).ok()?;
+        (!text.is_empty()).then_some(text)
     }
 
     /// The declaration at an index, in the same order as CSSStyleDeclaration.
