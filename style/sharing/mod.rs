@@ -73,11 +73,12 @@ use crate::properties::ComputedValues;
 use crate::selector_map::RelevantAttributes;
 use crate::style_resolver::{PrimaryStyle, ResolvedElementStyles};
 use crate::stylist::Stylist;
+use crate::thread_buffer::{ThreadBuffer, UnusedBuffer};
 use crate::values::AtomIdent;
-use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use selectors::matching::{NeedsSelectorFlags, SelectorCaches, VisitedHandlingMode};
 use smallbitvec::SmallBitVec;
 use smallvec::SmallVec;
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::mem;
 use std::ops::Deref;
@@ -549,11 +550,10 @@ impl<E: TElement> SharingCache<E> {
 /// [2] https://github.com/rust-lang/rust/issues/13707
 type SharingCache<E> = SharingCacheBase<StyleSharingCandidate<E>>;
 type TypelessSharingCache = SharingCacheBase<StyleSharingCandidate<usize>>;
+type TypelessSharingCaches = [TypelessSharingCache; SHARING_MAX_LEVELS];
 
 thread_local! {
-    // See the comment on bloom.rs about why do we leak this.
-    static SHARING_CACHE_KEY: &'static AtomicRefCell<[TypelessSharingCache; SHARING_MAX_LEVELS]> =
-        Box::leak(Default::default());
+    static UNUSED_SHARING_CACHES: UnusedBuffer<TypelessSharingCaches> = const { Cell::new(None) };
 }
 
 /// A set of LRU caches of the last few nodes seen, one per DOM depth, so that we can try to
@@ -568,7 +568,7 @@ thread_local! {
 pub struct StyleSharingCache<E: TElement> {
     /// The per-depth LRU caches, with the type cast away to allow persisting the allocation across
     /// traversals.
-    cache_typeless: AtomicRefMut<'static, [TypelessSharingCache; SHARING_MAX_LEVELS]>,
+    cache_typeless: ThreadBuffer<TypelessSharingCaches>,
     /// Bind this structure to the lifetime of E, since that's what we effectively store.
     marker: PhantomData<SendElement<E>>,
 }
@@ -607,7 +607,7 @@ impl<E: TElement> StyleSharingCache<E> {
             mem::align_of::<SharingCache<E>>(),
             mem::align_of::<TypelessSharingCache>()
         );
-        let cache = SHARING_CACHE_KEY.with(|c| c.borrow_mut());
+        let cache = ThreadBuffer::take(&UNUSED_SHARING_CACHES);
         debug_assert!(cache.iter().all(|c| c.is_empty()));
         StyleSharingCache {
             cache_typeless: cache,

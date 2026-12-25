@@ -109,13 +109,13 @@ where
     // Declare the main-thread context, as well as the worker-thread contexts,
     // which we may or may not instantiate. It's important to declare the worker-
     // thread contexts first, so that they get dropped second. This matters because:
-    //   * ThreadLocalContexts borrow AtomicRefCells in TLS.
+    //   * ThreadLocalContexts take large buffers from TLS.
     //   * Dropping a ThreadLocalContext can run SequentialTasks.
     //   * Sequential tasks may call into functions like
     //     Servo_StyleSet_GetBaseComputedValuesForElement, which instantiate a
     //     ThreadLocalStyleContext on the main thread. If the main thread
-    //     ThreadLocalStyleContext has not released its TLS borrow by that point,
-    //     we'll panic on double-borrow.
+    //     ThreadLocalStyleContext has not given its buffers back by that point,
+    //     we'll allocate others.
     let mut scoped_tls = ScopedTLS::<ThreadLocalStyleContext<E>>::new(pool);
     // Process the nodes breadth-first. This helps keep similar traversal characteristics for the
     // style sharing cache.
