@@ -912,10 +912,8 @@ pub enum ScrollSnapStrictness {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct ScrollSnapType {
     axis: ScrollSnapAxis,
     strictness: ScrollSnapStrictness,
@@ -929,6 +927,16 @@ impl ScrollSnapType {
             axis: ScrollSnapAxis::Both,
             strictness: ScrollSnapStrictness::None,
         }
+    }
+}
+
+impl ToTyped for ScrollSnapType {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        if self.strictness == ScrollSnapStrictness::Mandatory {
+            return Err(());
+        }
+        dest.push(TypedValue::Keyword(KeywordValue(self.to_css_cssstring())));
+        Ok(())
     }
 }
 
@@ -1136,11 +1144,9 @@ pub enum OverflowAnchor {
     ToCss,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[css(comma)]
 #[repr(C)]
-#[typed(no_multiple_values)]
 /// Provides a rendering hint to the user agent, stating what kinds of changes
 /// the author expects to perform on the element.
 ///
@@ -1158,6 +1164,17 @@ pub struct WillChange {
     /// on the above field.
     #[css(skip)]
     pub bits: WillChangeBits,
+}
+
+impl ToTyped for WillChange {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        // Even one feature belongs to the compound alternative.
+        if !self.features.is_empty() {
+            return Err(());
+        }
+        dest.push(TypedValue::Keyword(KeywordValue("auto".into())));
+        Ok(())
+    }
 }
 
 impl WillChange {

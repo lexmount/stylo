@@ -4,20 +4,21 @@
 
 //! Specified values for font properties
 
+use crate::Atom;
 use crate::context::QuirksMode;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::typed_om::NumericBaseType;
+use crate::values::computed::Percentage as ComputedPercentage;
 use crate::values::computed::font::{FamilyName, FontFamilyList, SingleFontFamily};
 #[cfg(feature = "moli")]
 use crate::values::computed::font::{FontFamilyNameSyntax, GenericFontFamily};
-use crate::values::computed::Percentage as ComputedPercentage;
-use crate::values::computed::{font as computed, Length, NonNegativeLength};
 use crate::values::computed::{CSSPixelLength, Context, ToComputedValue};
+use crate::values::computed::{Length, NonNegativeLength, font as computed};
+use crate::values::generics::NonNegative;
 use crate::values::generics::font::{
     self as generics, FeatureTagValue, FontSettings, FontTag, GenericLineHeight, VariationValue,
 };
-use crate::values::generics::NonNegative;
 use crate::values::specified::calc::{Leaf, PercentageContext};
 use crate::values::specified::length::{FontBaseSize, LengthUnit, LineHeightBase, PX_PER_PT};
 use crate::values::specified::number::parse_number_with_clamping_mode;
@@ -25,9 +26,8 @@ use crate::values::specified::{AllowQuirks, Angle, Integer, LengthPercentage};
 use crate::values::specified::{
     NoCalcLength, NonNegativeLengthPercentage, NonNegativeNumber, NonNegativePercentage, Number,
 };
-use crate::values::{serialize_atom_identifier, CustomIdent, SelectorParseErrorKind};
-use crate::Atom;
-use cssparser::{match_ignore_ascii_case, Parser, Token};
+use crate::values::{CustomIdent, SelectorParseErrorKind, serialize_atom_identifier};
+use cssparser::{Parser, Token, match_ignore_ascii_case};
 #[cfg(feature = "gecko")]
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps, MallocUnconditionalSizeOf};
 use std::fmt::{self, Write};
@@ -365,15 +365,37 @@ impl SpecifiedFontStyle {
 }
 
 /// The specified value of the `font-style` property.
-#[derive(
-    Clone, Debug, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped,
-)]
+#[derive(Clone, Debug, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem)]
 #[allow(missing_docs)]
-#[typed(todo_derive_fields)]
 pub enum FontStyle {
     Specified(SpecifiedFontStyle),
     #[css(skip)]
     System(SystemFont),
+}
+
+impl crate::typed_om::ToTyped for FontStyle {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        let keyword = match self {
+            Self::Specified(generics::FontStyle::Italic) => "italic",
+            Self::Specified(generics::FontStyle::Oblique(angle)) => {
+                if *angle == Angle::zero() {
+                    "normal"
+                } else if *angle == SpecifiedFontStyle::default_angle() {
+                    "oblique"
+                } else {
+                    return Err(());
+                }
+            },
+            Self::System(..) => return Err(()),
+        };
+        dest.push(crate::typed_om::TypedValue::Keyword(
+            crate::typed_om::KeywordValue(keyword.into()),
+        ));
+        Ok(())
+    }
 }
 
 impl FontStyle {
@@ -1175,8 +1197,10 @@ bitflags! {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
+    ToTyped,
 )]
 #[repr(C, u8)]
+#[typed(skip_derive_fields)]
 /// Set of variant alternates
 pub enum VariantAlternates {
     /// Enables display of stylistic alternates
@@ -1218,7 +1242,6 @@ pub enum VariantAlternates {
     ToTyped,
 )]
 #[repr(transparent)]
-#[typed(todo_derive_fields)]
 /// List of Variant Alternates
 pub struct FontVariantAlternates(
     #[css(if_empty = "normal", iterable)] crate::OwnedSlice<VariantAlternates>,
@@ -1698,13 +1721,33 @@ pub enum FontSynthesisStyle {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 /// Allows authors to choose a palette from those supported by a color font
 /// (and potentially @font-palette-values overrides).
 pub struct FontPalette(Atom);
+
+impl crate::typed_om::ToTyped for FontPalette {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        let keyword = if self.0 == atom!("normal") {
+            "normal"
+        } else if self.0 == atom!("light") {
+            "light"
+        } else if self.0 == atom!("dark") {
+            "dark"
+        } else {
+            // Named palettes use the property-associated representation.
+            return Err(());
+        };
+        dest.push(crate::typed_om::TypedValue::Keyword(
+            crate::typed_om::KeywordValue(keyword.into()),
+        ));
+        Ok(())
+    }
+}
 
 #[allow(missing_docs)]
 impl FontPalette {

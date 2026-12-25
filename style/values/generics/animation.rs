@@ -4,6 +4,7 @@
 
 //! Generic values for properties related to animations and transitions.
 
+use crate::Zero;
 use crate::derives::*;
 use crate::typed_om::{KeywordValue, ToTyped, TypedValue};
 use crate::values::generics::length::GenericLengthPercentageOrAuto;
@@ -11,7 +12,6 @@ use crate::values::specified::animation::{
     ScrollAxis, ScrollFunction, TimelineName, TimelineRangeName,
 };
 use crate::values::specified::length::EqualsPercentage;
-use crate::Zero;
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ToCss};
 use thin_vec::ThinVec;
@@ -215,9 +215,16 @@ where
     }
 }
 
-impl<LengthPercent> ToTyped for ViewTimelineInset<LengthPercent> where
-    LengthPercent: PartialEq + ToTyped
+impl<LengthPercent> ToTyped for ViewTimelineInset<LengthPercent>
+where
+    LengthPercent: PartialEq + ToTyped,
 {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        if self.start != self.end {
+            return Err(());
+        }
+        self.start.to_typed(dest)
+    }
 }
 
 impl<LengthPercent> Default for ViewTimelineInset<LengthPercent> {

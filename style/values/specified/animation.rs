@@ -4,6 +4,7 @@
 
 //! Specified types for properties related to animations and transitions.
 
+use crate::Atom;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::properties::{NonCustomPropertyId, PropertyId, ShorthandId};
@@ -12,8 +13,7 @@ use crate::values::generics::animation as generics;
 use crate::values::generics::position::{IsTreeScoped, TreeScoped};
 use crate::values::specified::{LengthPercentage, NonNegativeNumber, Time};
 use crate::values::{AtomIdent, CustomIdent, DashedIdent, KeyframesName};
-use crate::Atom;
-use cssparser::{match_ignore_ascii_case, Parser};
+use cssparser::{Parser, match_ignore_ascii_case};
 use std::fmt::{self, Write};
 use style_traits::{
     CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo, StyleParseErrorKind, ToCss,
@@ -51,7 +51,21 @@ impl ToCss for TransitionProperty {
     }
 }
 
-impl ToTyped for TransitionProperty {}
+impl ToTyped for TransitionProperty {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        let keyword = match self {
+            Self::NonCustom(id) => id.name().into(),
+            Self::Custom(name) => style_traits::CssString::from(format!("--{name}")),
+            Self::Unsupported(ident) => return ident.to_typed(dest),
+        };
+        dest.push(TypedValue::Keyword(KeywordValue(keyword)));
+        Ok(())
+    }
+}
 
 impl Parse for TransitionProperty {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
@@ -637,7 +651,22 @@ impl ToCss for TimelineIdent {
     }
 }
 
-impl ToTyped for TimelineName {}
+impl ToTyped for TimelineName {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        let ident = &self.value;
+        let keyword = if ident.is_none() {
+            "none".into()
+        } else {
+            style_traits::CssString::from(ident.0.0.to_string())
+        };
+        dest.push(TypedValue::Keyword(KeywordValue(keyword)));
+        Ok(())
+    }
+}
 
 /// A specified value for the `animation-timeline` property.
 pub type AnimationTimeline = generics::GenericAnimationTimeline<LengthPercentage>;
@@ -724,7 +753,7 @@ impl ViewTransitionNameKeyword {
 
 impl IsTreeScoped for ViewTransitionNameKeyword {
     fn is_tree_scoped(&self) -> bool {
-        self.0 .0 != atom!("none")
+        self.0.0 != atom!("none")
     }
 }
 

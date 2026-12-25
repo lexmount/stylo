@@ -7,6 +7,7 @@
 //!
 //! [position]: https://drafts.csswg.org/css-backgrounds-3/#position
 
+use crate::Atom;
 use crate::derives::*;
 use crate::logical_geometry::{LogicalAxis, LogicalSide, PhysicalSide, WritingMode};
 use crate::parser::{Parse, ParserContext};
@@ -26,12 +27,11 @@ use crate::values::specified::align::AlignFlags;
 use crate::values::specified::percentage::NoCalcPercentage;
 use crate::values::specified::{AllowQuirks, Integer, LengthPercentage, NonNegativeNumber};
 use crate::values::{AtomIdent, DashedIdent};
-use crate::Atom;
-use cssparser::{match_ignore_ascii_case, Parser};
+use cssparser::{Parser, match_ignore_ascii_case};
 use num_traits::FromPrimitive;
 use selectors::parser::SelectorParseErrorKind;
 use servo_arc::Arc;
-use smallvec::{smallvec, SmallVec};
+use smallvec::{SmallVec, smallvec};
 use std::collections::hash_map::Entry;
 use std::fmt::{self, Write};
 use style_traits::arc_slice::ArcSlice;
@@ -414,11 +414,9 @@ impl AnchorName {
     ToCss,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(transparent)]
 #[css(comma)]
-#[typed(todo_derive_fields)]
 #[value_info(other_values = "all")]
 pub struct ScopedNameList(
     /// `none | all | <dashed-ident>#`
@@ -446,6 +444,23 @@ impl ScopedNameList {
             )))
         });
         ALL.clone()
+    }
+}
+
+impl crate::typed_om::ToTyped for ScopedNameList {
+    fn to_typed(&self, dest: &mut ThinVec<crate::typed_om::TypedValue>) -> Result<(), ()> {
+        let keyword = match self.0.len() {
+            0 => "none".into(),
+            // Keyword values store the decoded identifier. Their serializer
+            // escapes it, so CSS serialization here would escape it twice.
+            1 => style_traits::CssString::from(self.0[0].0.to_string()),
+            // Multiple names are one opaque value, not separate iterations.
+            _ => return Err(()),
+        };
+        dest.push(crate::typed_om::TypedValue::Keyword(
+            crate::typed_om::KeywordValue(keyword),
+        ));
+        Ok(())
     }
 }
 

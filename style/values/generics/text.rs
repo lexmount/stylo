@@ -4,8 +4,8 @@
 
 //! Generic types for text properties.
 
-use crate::derives::*;
 use crate::Zero;
+use crate::derives::*;
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, ToCss};
 
@@ -49,10 +49,8 @@ pub enum NumberOrAuto<N> {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct GenericHyphenateLimitChars<Integer> {
     /// Required minimum number of characters in a hyphenated word.
     pub total_word_length: NumberOrAuto<Integer>,
@@ -60,6 +58,25 @@ pub struct GenericHyphenateLimitChars<Integer> {
     pub pre_hyphen_length: NumberOrAuto<Integer>,
     /// Required minumum number of characters after the hyphen.
     pub post_hyphen_length: NumberOrAuto<Integer>,
+}
+
+impl<I: crate::typed_om::ToTyped> crate::typed_om::ToTyped for GenericHyphenateLimitChars<I> {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if !matches!(self.pre_hyphen_length, NumberOrAuto::Auto)
+            || !matches!(self.post_hyphen_length, NumberOrAuto::Auto)
+        {
+            return Err(());
+        }
+        match &self.total_word_length {
+            NumberOrAuto::Auto => dest.push(TypedValue::Keyword(KeywordValue("auto".into()))),
+            NumberOrAuto::Number(value) => return value.to_typed(dest),
+        }
+        Ok(())
+    }
 }
 
 impl<Integer: ToCss + PartialEq> ToCss for GenericHyphenateLimitChars<Integer> {
@@ -95,7 +112,6 @@ impl<Integer: ToCss + PartialEq> ToCss for GenericHyphenateLimitChars<Integer> {
     ToComputedValue,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
 pub struct GenericInitialLetter<Number, Integer> {
@@ -103,6 +119,25 @@ pub struct GenericInitialLetter<Number, Integer> {
     pub size: Number,
     /// The sink, >=1, if specified, 0 otherwise.
     pub sink: Integer,
+}
+
+impl<N: Zero + crate::typed_om::ToTyped, I: Zero> crate::typed_om::ToTyped
+    for GenericInitialLetter<N, I>
+{
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if self.size.is_zero() {
+            dest.push(TypedValue::Keyword(KeywordValue("normal".into())));
+            return Ok(());
+        }
+        if self.sink.is_zero() {
+            return self.size.to_typed(dest);
+        }
+        Err(())
+    }
 }
 
 pub use self::GenericInitialLetter as InitialLetter;

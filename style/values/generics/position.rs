@@ -18,13 +18,13 @@ use crate::derives::*;
 use crate::logical_geometry::PhysicalSide;
 use crate::parser::{Parse, ParserContext};
 use crate::rule_tree::CascadeLevel;
+use crate::values::DashedIdent;
 use crate::values::animated::ToAnimatedZero;
 use crate::values::computed::position::TryTacticAdjustment;
+use crate::values::generics::Optional;
 use crate::values::generics::box_::PositionProperty;
 use crate::values::generics::length::GenericAnchorSizeFunction;
 use crate::values::generics::ratio::Ratio;
-use crate::values::generics::Optional;
-use crate::values::DashedIdent;
 
 use crate::values::computed::Context;
 use crate::values::computed::ToComputedValue;
@@ -336,10 +336,8 @@ pub enum PreferredRatio<N> {
     ToCss,
     ToResolvedValue,
     ToShmem,
-    ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct GenericAspectRatio<N> {
     /// Specifiy auto or not.
     #[animation(constant)]
@@ -350,6 +348,20 @@ pub struct GenericAspectRatio<N> {
     #[css(field_bound)]
     #[distance(field_bound)]
     pub ratio: PreferredRatio<N>,
+}
+
+impl<N> crate::typed_om::ToTyped for GenericAspectRatio<N> {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if !matches!(self.ratio, PreferredRatio::None) {
+            return Err(());
+        }
+        dest.push(TypedValue::Keyword(KeywordValue("auto".into())));
+        Ok(())
+    }
 }
 
 pub use self::GenericAspectRatio as AspectRatio;

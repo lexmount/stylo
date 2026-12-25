@@ -102,6 +102,20 @@ impl AlignFlags {
     }
 }
 
+impl crate::typed_om::ToTyped for AlignFlags {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{KeywordValue, TypedValue};
+        if *self == Self::LAST_BASELINE || (!self.flags().is_empty() && *self != Self::LEGACY) {
+            return Err(());
+        }
+        dest.push(TypedValue::Keyword(KeywordValue(self.to_css_cssstring())));
+        Ok(())
+    }
+}
+
 impl ToCss for AlignFlags {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
     where
@@ -178,7 +192,6 @@ pub enum AxisDirection {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct ContentDistribution {
     primary: AlignFlags,
     // FIXME(https://github.com/w3c/csswg-drafts/issues/1002): This will need to
@@ -305,7 +318,6 @@ impl SpecifiedValueInfo for ContentDistribution {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct SelfAlignment(pub AlignFlags);
 
 impl SelfAlignment {
@@ -435,7 +447,6 @@ impl SpecifiedValueInfo for SelfAlignment {
     ToTyped,
 )]
 #[repr(C)]
-#[typed(todo_derive_fields)]
 pub struct ItemPlacement(pub AlignFlags);
 
 impl ItemPlacement {

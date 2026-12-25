@@ -7,15 +7,20 @@
 //! https://drafts.css-houdini.org/css-typed-om-1/
 
 use crate::derives::*;
+use crate::values::CSSFloat;
 use crate::values::computed::url::ComputedUrl;
 use crate::values::generics::transform::GenericMatrix3D;
 use crate::values::specified::url::SpecifiedUrl;
-use crate::values::CSSFloat;
 use crate::{One, Zero};
 use app_units::Au;
 use servo_arc::Arc;
 use style_traits::CssString;
 use thin_vec::ThinVec;
+
+#[cfg(feature = "servo")]
+mod computed;
+#[cfg(feature = "servo")]
+pub use computed::{ComputedItem, ComputedItemVisitor};
 
 pub mod numeric;
 pub mod numeric_declaration;
@@ -826,7 +831,9 @@ pub struct TypedValueList {
 ///   other internal bits, such as `contain: size`.
 ///
 /// * `#[typed(skip_derive_fields)]` on the type disables recursion for
-///   structs and data-carrying enum variants.
+///   structs and data-carrying enum variants. A single iterable field may
+///   still produce its `#[css(if_empty = "...")]` keyword without requiring
+///   its elements to implement `ToTyped`.
 ///
 /// * `#[css(skip)]`, `#[typed(skip)]`, or `#[typed(todo)]` on a variant cause
 ///   that variant to be treated as unsupported (the derived implementation

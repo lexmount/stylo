@@ -243,12 +243,15 @@ class Vector(object):
         separator='Comma',
         animation_type=None,
         simple_bindings=False,
+        typed_as_single=False,
     ):
         self.need_index = need_index
         self.none_value = none_value
         self.separator = separator
         self.animation_type = animation_type
         self.simple_bindings = simple_bindings
+        # A comma in the CSS grammar need not separate Typed OM values.
+        self.typed_as_single = typed_as_single or separator != 'Comma'
 
 
 class Keyword(object):
