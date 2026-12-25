@@ -741,8 +741,6 @@ impl Gradient {
                     let (color, mut p) = i.parse_nested_block(|i| {
                         let p = match_ignore_ascii_case! { &function,
                             "color-stop" => {
-                                // TODO(Bug 2037751) - Enable calc()-expressions that can only be resolved at
-                                // computed value time (due to relative lengths, sibling-index(), etc.).
                                 let Some(p) = NumberOrPercentage::parse(context, i)?.to_percentage() else {
                                     return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
                                 };

@@ -1323,6 +1323,37 @@ mod tests {
     }
 
     #[test]
+    fn webkit_gradient_keeps_deferred_numeric_stop_offsets() {
+        let mut block = CssDeclarationBlock::default();
+        for offset in [
+            "calc(0.5 + 0.001 * sign(1em - 1px))",
+            "calc(50% + 0.001% * sign(1em - 1px))",
+        ] {
+            let image = format!(
+                "-webkit-gradient(linear, left top, left bottom, color-stop({offset}, blue))"
+            );
+            assert_ne!(
+                block.set_property("background-image", &image, false),
+                CssSetResult::ParseError,
+                "{offset}"
+            );
+            let value = block.property_value("background-image").unwrap();
+            assert!(value.contains("sign("), "{value}");
+            assert!(value.contains('%'), "{value}");
+        }
+        for offset in ["calc(2px)", "calc(bad)", "calc(1% + 2em)"] {
+            let image = format!(
+                "-webkit-gradient(linear, left top, left bottom, color-stop({offset}, blue))"
+            );
+            assert_eq!(
+                block.set_property("background-image", &image, false),
+                CssSetResult::ParseError,
+                "{offset}"
+            );
+        }
+    }
+
+    #[test]
     fn trig_math_preserves_percentage_type_instead_of_accepting_number_arguments() {
         for value in [
             "calc(1px * pow(tan(atan2(50%, 1px)), 1))",
