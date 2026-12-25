@@ -425,7 +425,7 @@ pub struct ParsedCssomProperty {
     importance: Importance,
     declarations: SourcePropertyDeclaration,
     #[cfg(feature = "moli")]
-    specified_units: Vec<crate::properties::SpecifiedUnit>,
+    specified_inputs: Vec<crate::properties::SpecifiedInput>,
 }
 
 impl ParsedCssomProperty {
@@ -459,7 +459,7 @@ impl ParsedCssomProperty {
             },
             declarations,
             #[cfg(feature = "moli")]
-            specified_units: Vec::new(),
+            specified_inputs: Vec::new(),
         })
     }
 
@@ -618,22 +618,47 @@ impl ParsedCssomProperty {
     /// Attach the CSSUnitValue inputs for this property. Keep only the
     /// numeric leaves whose double or original unit would otherwise be lost.
     #[cfg(feature = "moli")]
-    pub fn retain_specified_units(&mut self, inputs: &[crate::properties::SpecifiedUnit]) {
+    pub fn retain_specified_inputs(&mut self, inputs: &[crate::properties::SpecifiedInput]) {
+        use crate::properties::{LonghandId, SpecifiedInput, SpecifiedInputValue};
         use crate::typed_om::TypedValue;
         use std::ops::ControlFlow;
-        self.specified_units.clear();
-        if inputs.is_empty() || self.property.longhand_id().is_none() {
+        self.specified_inputs.clear();
+        let Some(id) = self.property.longhand_id() else {
+            return;
+        };
+        if inputs.is_empty() {
             return;
         }
         let mut retained = Vec::new();
         let mut inputs = inputs.iter().peekable();
         let mut index = 0;
         let _ = self.visit_specified_items(&mut |item| {
-            if let Some(input) = inputs.next_if(|input| input.index == index)
-                && let Some(TypedValue::Numeric(value)) = item.reify()
-                && let Some(unit) = input.retained_for(&value)
-            {
-                retained.push(unit);
+            if let Some(input) = inputs.next_if(|input| input.index == index) {
+                let value = match &input.value {
+                    SpecifiedInputValue::Unit(unit) => match item.reify() {
+                        Some(TypedValue::Numeric(value)) => unit
+                            .retained_for(&value)
+                            .or_else(|| {
+                                // The CSS grammar erases unitless SVG coordinates
+                                // and treats column-rule widths as an opaque list.
+                                (id == LonghandId::ColumnRuleWidth
+                                    || (unit.unit == "number"
+                                        && matches!(
+                                            id,
+                                            LonghandId::StrokeWidth
+                                                | LonghandId::StrokeDashoffset
+                                                | LonghandId::StrokeDasharray
+                                        )))
+                                .then(|| unit.clone())
+                            })
+                            .map(SpecifiedInputValue::Unit),
+                        _ => None,
+                    },
+                    other => Some(other.clone()),
+                };
+                if let Some(value) = value {
+                    retained.push(SpecifiedInput { index, value });
+                }
             }
             index += 1;
             if inputs.peek().is_none() {
@@ -642,7 +667,7 @@ impl ParsedCssomProperty {
                 ControlFlow::Continue(())
             }
         });
-        self.specified_units = retained;
+        self.specified_inputs = retained;
     }
 
     /// Prepare a CSSOM replacement while preserving the source of pending shorthands.
@@ -654,7 +679,7 @@ impl ParsedCssomProperty {
     ) -> bool {
         target.reuse_pending_shorthand_source(&mut self.declarations);
         self.prepare_for_update(target, updates)
-            || target.specified_units_differ(&self.property, &self.specified_units)
+            || target.specified_inputs_differ(&self.property, &self.specified_inputs)
     }
 
     /// Apply an update prepared against the same declarations and block.
@@ -665,10 +690,10 @@ impl ParsedCssomProperty {
     ) {
         target.update(self.declarations.drain(), self.importance, updates);
         #[cfg(feature = "moli")]
-        if !self.specified_units.is_empty()
+        if !self.specified_inputs.is_empty()
             && let Some(id) = self.property.longhand_id()
         {
-            target.save_specified_units(id, self.specified_units);
+            target.save_specified_inputs(id, self.specified_inputs);
         }
     }
 
