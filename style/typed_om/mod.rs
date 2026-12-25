@@ -8,9 +8,9 @@
 
 use crate::derives::*;
 use crate::values::CSSFloat;
-use crate::values::computed::url::ComputedUrl;
+use crate::values::computed::image::Image as ComputedImage;
 use crate::values::generics::transform::GenericMatrix3D;
-use crate::values::specified::url::SpecifiedUrl;
+use crate::values::specified::image::Image as SpecifiedImage;
 use crate::{One, Zero};
 use app_units::Au;
 use servo_arc::Arc;
@@ -722,17 +722,17 @@ pub type TransformValue = ThinVec<TransformComponent>;
 #[derive(Clone, Debug, ToCss)]
 #[repr(C)]
 pub enum ImageValue {
-    /// A specified image URL value.
+    /// A specified image, including generated images.
     ///
     /// Relative URLs are preserved and continue to resolve against the
     /// originating stylesheet or document when later used.
-    Specified(SpecifiedUrl),
+    Specified(SpecifiedImage),
 
-    /// A computed image URL value.
+    /// A computed image, including generated images.
     ///
     /// Computed URLs are already resolved according to normal CSS computed
     /// value processing.
-    Computed(ComputedUrl),
+    Computed(ComputedImage),
 }
 
 /// A property-agnostic representation of a value, used by Typed OM.
