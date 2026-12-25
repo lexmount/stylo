@@ -13,7 +13,7 @@ use crate::derives::*;
 #[cfg(feature = "gecko")]
 use crate::gecko_bindings::structs::{AnchorPosOffsetResolutionParams, GeckoFontMetrics};
 use crate::logical_geometry::{PhysicalAxis, PhysicalSide};
-use crate::typed_om::{NumericBaseType, ToTyped, TypedValue};
+use crate::typed_om::{NumericBaseType, ToTyped};
 use crate::values::animated::{
     Animate, Context as AnimatedContext, Procedure, ToAnimatedValue, ToAnimatedZero,
 };
@@ -37,7 +37,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt::{self, Write};
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 pub use super::calc::{CalcPercentageLeaf, ComputedLeaf};
 
@@ -514,7 +513,7 @@ impl ToCss for LengthPercentage {
 }
 
 impl ToTyped for LengthPercentage {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         self.unpack().to_typed(dest)
     }
 }

@@ -6,7 +6,7 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{ToTyped, TypedValue};
+use crate::typed_om::ToTyped;
 use crate::values::computed::border::BorderSideWidth as ComputedBorderSideWidth;
 use crate::values::computed::{Context, ToComputedValue};
 use crate::values::generics::border::{
@@ -22,7 +22,6 @@ use app_units::Au;
 use cssparser::Parser;
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, ParseError, ToCss};
-use thin_vec::ThinVec;
 
 /// A specified value for a single side of a `border-style` property.
 ///
@@ -79,7 +78,7 @@ impl ToTyped for BorderImageWidth {
     // should be reified into Typed OM. The current behavior follows existing
     // WPT coverage (border-image-width.html). Syncing spec with UA/WPT
     // behavior tracked in https://github.com/w3c/csswg-drafts/issues/13907
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if !self.all_sides_equal() {
             return Err(());
         }
@@ -100,7 +99,7 @@ impl ToTyped for BorderImageSlice {
     // should be reified into Typed OM. The current behavior follows existing
     // WPT coverage (border-image-slice.html). Syncing spec with UA/WPT
     // behavior tracked in https://github.com/w3c/csswg-drafts/issues/13907
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.fill {
             return Err(());
         }

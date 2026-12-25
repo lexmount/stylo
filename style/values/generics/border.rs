@@ -104,10 +104,7 @@ pub struct GenericBorderCornerRadius<L>(
 pub use self::GenericBorderCornerRadius as BorderCornerRadius;
 
 impl<L: PartialEq + crate::typed_om::ToTyped> crate::typed_om::ToTyped for BorderCornerRadius<L> {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.0.width != self.0.height {
             return Err(());
         }

@@ -448,7 +448,7 @@ impl ScopedNameList {
 }
 
 impl crate::typed_om::ToTyped for ScopedNameList {
-    fn to_typed(&self, dest: &mut ThinVec<crate::typed_om::TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let keyword = match self.0.len() {
             0 => "none".into(),
             // Keyword values store the decoded identifier. Their serializer

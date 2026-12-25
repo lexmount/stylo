@@ -5,11 +5,10 @@
 //! Specified frequency values.
 
 use crate::derives::*;
-use crate::typed_om::{NumericType, ToTyped, TypedValue, UnitValue};
+use crate::typed_om::{NumericType, ToTyped, UnitValue};
 use cssparser::match_ignore_ascii_case;
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 /// The unit of a `<frequency>` value.
 #[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq, PartialOrd, ToShmem)]
@@ -64,7 +63,7 @@ impl ToCss for Hertz {
 }
 
 impl ToTyped for Hertz {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         UnitValue {
             numeric_type: NumericType::frequency(),
             value: self.0,

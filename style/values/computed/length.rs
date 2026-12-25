@@ -27,7 +27,6 @@ use app_units::Au;
 use std::fmt::{self, Write};
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 use style_traits::{CSSPixel, CssString, CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 pub use super::image::Image;
 pub use super::length_percentage::{LengthPercentage, NonNegativeLengthPercentage};
@@ -274,7 +273,7 @@ impl ToCss for CSSPixelLength {
 }
 
 impl ToTyped for CSSPixelLength {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         dest.push(TypedValue::Numeric(NumericValue::Unit(UnitValue {
             numeric_type: NumericType::length(),
             value: self.0,

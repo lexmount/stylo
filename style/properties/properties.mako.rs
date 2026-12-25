@@ -28,7 +28,10 @@ use style_traits::{CssStringWriter, CssWriter, KeywordsCollectFn, ParseError, Sp
 use crate::derives::*;
 use crate::stylesheets::{CssRuleType, CssRuleTypes, Origin};
 use crate::logical_geometry::{LogicalAxis, LogicalCorner, LogicalSide};
-use crate::typed_om::{ToTyped, TypedValueList};
+use crate::typed_om::TypedValueList;
+% if engine != "servo":
+use crate::typed_om::ToTyped;
+% endif
 use crate::use_counters::UseCounters;
 use crate::rule_tree::StrongRuleNode;
 use crate::values::{
@@ -275,6 +278,9 @@ impl PropertyDeclaration {
 
     /// Like the method on ToTyped.
     pub fn to_typed_value_list(&self) -> Option<TypedValueList> {
+        % if engine == "servo":
+        TypedValueList::collect_items(|visit| self.visit_specified_items(visit))
+        % else:
         use self::PropertyDeclaration::*;
 
         match *self {
@@ -284,6 +290,7 @@ impl PropertyDeclaration {
             }
             % endfor
         }
+        % endif
     }
 
     % if engine == "servo":
@@ -2020,6 +2027,9 @@ impl ComputedValues {
         &self,
         property_id: LonghandId,
     ) -> Option<TypedValueList> {
+        % if engine == "servo":
+        TypedValueList::collect_items(|visit| self.visit_computed_items(property_id, visit))
+        % else:
         let property_id = property_id.to_physical(self.writing_mode);
         match property_id {
             % for specified_type, props in groupby(data.longhands, key=lambda x: x.specified_type()):
@@ -2037,6 +2047,7 @@ impl ComputedValues {
             }
             % endfor
         }
+        % endif
     }
 
     /// Returns the given longhand's resolved value as a property declaration.

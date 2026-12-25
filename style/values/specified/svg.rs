@@ -132,10 +132,7 @@ pub const PAINT_ORDER_MASK: u8 = 0b11;
 pub struct SVGPaintOrder(pub u8);
 
 impl crate::typed_om::ToTyped for SVGPaintOrder {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if *self != Self::normal() {
             return Err(());
         }

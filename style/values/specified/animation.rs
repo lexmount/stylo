@@ -52,10 +52,7 @@ impl ToCss for TransitionProperty {
 }
 
 impl ToTyped for TransitionProperty {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         use crate::typed_om::{KeywordValue, TypedValue};
         let keyword = match self {
             Self::NonCustom(id) => id.name().into(),
@@ -663,10 +660,7 @@ impl ToCss for TimelineIdent {
 }
 
 impl ToTyped for TimelineName {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         use crate::typed_om::{KeywordValue, TypedValue};
         let ident = &self.value;
         let keyword = if ident.is_none() {
@@ -754,10 +748,7 @@ impl Parse for ViewTimelineInset {
 pub struct ViewTransitionNameKeyword(AtomIdent);
 
 impl ToTyped for ViewTransitionNameKeyword {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         CustomIdent(self.0.0.clone()).to_typed(dest)
     }
 }

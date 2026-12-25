@@ -511,7 +511,7 @@ pub struct GenericTransform<T>(#[css(if_empty = "none", iterable)] pub crate::Ow
 pub use self::GenericTransform as Transform;
 
 impl<T: ToTransformComponent> ToTyped for Transform<T> {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.0.is_empty() {
             dest.push(TypedValue::Keyword(KeywordValue(CssString::from("none"))));
             return Ok(());

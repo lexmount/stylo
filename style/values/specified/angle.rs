@@ -18,7 +18,6 @@ use std::f32::consts::PI;
 use std::fmt::{self, Write};
 use std::ops::Neg;
 use style_traits::{CssString, CssWriter, ParseError, SpecifiedValueInfo, ToCss};
-use thin_vec::ThinVec;
 
 /// Number of degrees per radian.
 const DEG_PER_RAD: f32 = 180.0 / PI;
@@ -99,7 +98,7 @@ impl ToCss for NoCalcAngle {
 }
 
 impl ToTyped for NoCalcAngle {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let numeric_type = NumericType::angle();
         let value = self.unitless_value();
         let unit = CssString::from(self.unit());
@@ -227,7 +226,7 @@ impl ToCss for Angle {
 }
 
 impl ToTyped for Angle {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self.0.unpack() {
             Unpacked::Inline(unit, value) => NoCalcAngle::new(unit, value).to_typed(dest),
             Unpacked::Boxed(calc) => calc.to_typed(dest),

@@ -317,10 +317,7 @@ pub struct TextOverflow {
 }
 
 impl crate::typed_om::ToTyped for TextOverflow {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if !self.sides_are_logical {
             return Err(());
         }

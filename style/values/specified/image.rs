@@ -34,14 +34,13 @@ use std::cmp::Ordering;
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssType, CssWriter, KeywordsCollectFn, ParseError};
 use style_traits::{SpecifiedValueInfo, StyleParseErrorKind, ToCss};
-use thin_vec::ThinVec;
 
 /// Specified values for an image according to CSS-IMAGES.
 /// <https://drafts.csswg.org/css-images/#image-values>
 pub type Image = generic::Image<Gradient, SpecifiedUrl, Color, Percentage, Resolution>;
 
 impl ToTyped for Image {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         dest.push(match self {
             Self::None => TypedValue::Keyword(KeywordValue(CssString::from("none"))),
             _ => TypedValue::Image(ImageValue::Specified(self.clone())),

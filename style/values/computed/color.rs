@@ -13,7 +13,6 @@ use crate::values::generics::color::{
 };
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 pub use crate::values::specified::color::{ColorScheme, ForcedColorAdjust, PrintColorAdjust};
 
@@ -46,7 +45,7 @@ impl ToCss for Color {
 }
 
 impl ToTyped for Color {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match *self {
             Self::CurrentColor => {
                 dest.push(TypedValue::Keyword(KeywordValue(CssString::from(

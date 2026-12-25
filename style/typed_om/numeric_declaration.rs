@@ -13,7 +13,6 @@ use crate::values::specified::{
 };
 use cssparser::{Parser, Token};
 use style_traits::{ParseError, StyleParseErrorKind};
-use thin_vec::ThinVec;
 
 /// A numeric declaration, with or without a `calc()` expression.
 #[derive(Clone, ToTyped)]
@@ -31,7 +30,7 @@ pub enum NumericDeclaration {
 }
 
 impl ToTyped for UnitValue {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         dest.push(TypedValue::Numeric(NumericValue::Unit(self.clone())));
         Ok(())
     }

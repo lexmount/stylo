@@ -773,6 +773,60 @@ pub enum TypedValue {
     Image(ImageValue),
 }
 
+/// Destination for typed components. A compound value can roll back the
+/// components it emitted if it cannot be represented as a single item.
+pub trait TypedValueSink {
+    /// Append a reified component.
+    fn push(&mut self, value: TypedValue);
+    /// Count the components emitted so far.
+    fn checkpoint(&self) -> usize;
+    /// Discard components after a previous checkpoint.
+    fn truncate(&mut self, checkpoint: usize);
+}
+
+impl TypedValueSink for ThinVec<TypedValue> {
+    fn push(&mut self, value: TypedValue) {
+        ThinVec::push(self, value);
+    }
+
+    fn checkpoint(&self) -> usize {
+        self.len()
+    }
+
+    fn truncate(&mut self, checkpoint: usize) {
+        ThinVec::truncate(self, checkpoint);
+    }
+}
+
+/// Keep the first component inline for both first-value and exactly-one reads.
+/// Counting subsequent components is enough to distinguish a compound item.
+#[derive(Default)]
+struct FirstValue {
+    first: Option<TypedValue>,
+    count: usize,
+}
+
+impl TypedValueSink for FirstValue {
+    fn push(&mut self, value: TypedValue) {
+        if self.count == 0 {
+            self.first = Some(value);
+        }
+        self.count += 1;
+    }
+
+    fn checkpoint(&self) -> usize {
+        self.count
+    }
+
+    fn truncate(&mut self, checkpoint: usize) {
+        debug_assert!(checkpoint <= self.count);
+        self.count = checkpoint;
+        if checkpoint == 0 {
+            self.first = None;
+        }
+    }
+}
+
 /// A list of property-agnostic values used by the Typed OM.
 ///
 /// `TypedValueList` is the internal counterpart of CSS value lists exposed by
@@ -889,7 +943,7 @@ pub trait ToTyped {
     ///
     /// Returning `Err(())` indicates that the value cannot be represented as
     /// a property-agnostic Typed OM value.
-    fn to_typed(&self, _dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, _dest: &mut dyn TypedValueSink) -> Result<(), ()> {
         Err(())
     }
 
@@ -900,9 +954,9 @@ pub trait ToTyped {
     /// `None` if the value is unrepresentable, in which case consumers
     /// produce a property-tied CSSStyleValue instead.
     fn to_typed_value(&self) -> Option<TypedValue> {
-        let mut dest = ThinVec::new();
+        let mut dest = FirstValue::default();
         self.to_typed(&mut dest).ok()?;
-        dest.into_iter().next()
+        dest.first
     }
 
     /// Attempt to convert `self` into a [`NumericValue`].
@@ -933,7 +987,7 @@ impl<T> ToTyped for &T
 where
     T: ToTyped + ?Sized,
 {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn TypedValueSink) -> Result<(), ()> {
         (*self).to_typed(dest)
     }
 }
@@ -942,7 +996,7 @@ impl<T> ToTyped for Box<T>
 where
     T: ?Sized + ToTyped,
 {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn TypedValueSink) -> Result<(), ()> {
         (**self).to_typed(dest)
     }
 }
@@ -951,13 +1005,13 @@ impl<T> ToTyped for Arc<T>
 where
     T: ?Sized + ToTyped,
 {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn TypedValueSink) -> Result<(), ()> {
         (**self).to_typed(dest)
     }
 }
 
 impl ToTyped for Au {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn TypedValueSink) -> Result<(), ()> {
         let numeric_type = NumericType::length();
         let value = self.to_f32_px();
         let unit = CssString::from("px");
@@ -973,7 +1027,7 @@ impl ToTyped for Au {
 macro_rules! impl_to_typed_for_predefined_type {
     ($name: ty) => {
         impl<'a> ToTyped for $name {
-            fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+            fn to_typed(&self, dest: &mut dyn TypedValueSink) -> Result<(), ()> {
                 dest.push(TypedValue::Numeric(NumericValue::Unit(UnitValue {
                     numeric_type: NumericType::number(),
                     value: *self as f32,

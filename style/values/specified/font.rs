@@ -374,10 +374,7 @@ pub enum FontStyle {
 }
 
 impl crate::typed_om::ToTyped for FontStyle {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let keyword = match self {
             Self::Specified(generics::FontStyle::Italic) => "italic",
             Self::Specified(generics::FontStyle::Oblique(angle)) => {
@@ -1736,10 +1733,7 @@ pub enum FontSynthesisStyle {
 pub struct FontPalette(Atom);
 
 impl crate::typed_om::ToTyped for FontPalette {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let keyword = if self.0 == atom!("normal") {
             "normal"
         } else if self.0 == atom!("light") {

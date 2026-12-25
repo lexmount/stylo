@@ -307,10 +307,7 @@ pub struct GenericLineClamp<I> {
 }
 
 impl<I> crate::typed_om::ToTyped for GenericLineClamp<I> {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         use crate::typed_om::{KeywordValue, TypedValue};
         if !self.is_none() || self.webkit_legacy {
             return Err(());
@@ -490,10 +487,7 @@ pub struct GenericOverflowClipMargin<L> {
 pub use self::GenericOverflowClipMargin as OverflowClipMargin;
 
 impl<L: Zero + crate::typed_om::ToTyped> crate::typed_om::ToTyped for GenericOverflowClipMargin<L> {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if self.visual_box == OverflowClipMarginBox::PaddingBox {
             return self.offset.to_typed(dest);
         }

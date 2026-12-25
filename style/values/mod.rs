@@ -21,7 +21,6 @@ use precomputed_hash::PrecomputedHash;
 use selectors::parser::SelectorParseErrorKind;
 use std::fmt::{self, Debug, Write};
 use style_traits::{CssString, CssWriter, ParseError, StyleParseErrorKind, ToCss};
-use thin_vec::ThinVec;
 use to_shmem::impl_trivial_to_shmem;
 
 pub use crate::url::CssUrl;
@@ -514,7 +513,10 @@ where
 }
 
 /// Reify a percentage.
-pub fn reify_percentage(value: CSSFloat, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+pub fn reify_percentage(
+    value: CSSFloat,
+    dest: &mut dyn crate::typed_om::TypedValueSink,
+) -> Result<(), ()> {
     let numeric_value = NumericValue::Unit(UnitValue {
         numeric_type: NumericType::percent(),
         value: value * 100.,
@@ -661,7 +663,7 @@ impl ToCss for CustomIdent {
 }
 
 impl ToTyped for CustomIdent {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         // CSSKeywordValue stores the identifier. Only its stringifier escapes it.
         let s = CssString::from(self.0.to_string());
         dest.push(TypedValue::Keyword(KeywordValue(s)));
@@ -830,7 +832,7 @@ impl ToCss for KeyframesName {
 }
 
 impl ToTyped for KeyframesName {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         let name = if self.is_none() {
             "none".into()
         } else {

@@ -22,7 +22,6 @@ use crate::values::{CSSFloat, CSSInteger, ComputeSquaredDistance};
 use crate::Zero;
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 pub use crate::values::specified::text::{
     HyphenateCharacter, LineBreak, MozControlCharacterVisibility, OverflowWrap, RubyPosition,
@@ -160,7 +159,7 @@ impl ToTyped for LetterSpacing {
     // should be reified into Typed OM. The current behavior follows existing
     // WPT coverage (letter-spacing.html). Syncing spec with UA/WPT behavior
     // tracked in https://github.com/w3c/csswg-drafts/issues/13907
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         if !self.0.has_percentage() && self.0.is_zero() {
             dest.push(TypedValue::Keyword(KeywordValue(CssString::from("normal"))));
             return Ok(());

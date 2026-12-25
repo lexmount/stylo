@@ -11,7 +11,6 @@ use crate::Zero;
 use std::fmt::{self, Write};
 use std::ops::AddAssign;
 use style_traits::{CssString, CssWriter, ToCss};
-use thin_vec::ThinVec;
 
 /// A computed `<time>` value.
 #[derive(
@@ -56,7 +55,7 @@ impl ToCss for Time {
 }
 
 impl ToTyped for Time {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         dest.push(TypedValue::Numeric(NumericValue::Unit(UnitValue {
             numeric_type: NumericType::time(),
             value: self.seconds(),

@@ -4,7 +4,7 @@
 
 //! Borrowed, independently reifiable items of a specified or computed property.
 
-use super::{ToTyped, TypedValue};
+use super::{FirstValue, ToTyped, TypedValue, TypedValueList};
 use crate::properties_and_values::value::{ComputedValue, ComputedValueComponent, ValueInner};
 use std::ops::ControlFlow;
 use style_traits::ToCss;
@@ -22,11 +22,12 @@ pub trait StyleItem {
 
 impl<T: ToTyped + ToCss> StyleItem for T {
     fn reify(&self) -> Option<TypedValue> {
-        let mut values = self.to_typed_value_list()?.values;
-        if values.len() != 1 {
+        let mut value = FirstValue::default();
+        self.to_typed(&mut value).ok()?;
+        if value.count != 1 {
             return None;
         }
-        values.pop()
+        value.first
     }
 
     fn css_text(&self) -> String {
@@ -36,6 +37,25 @@ impl<T: ToTyped + ToCss> StyleItem for T {
 
 /// Return `Break(())` to avoid visiting subsequent list items.
 pub type StyleItemVisitor<'a> = dyn FnMut(&dyn StyleItem) -> ControlFlow<()> + 'a;
+
+impl TypedValueList {
+    /// Adapter for callers of the original all-or-nothing list API. Consume
+    /// the same logical boundaries as the streaming visitors.
+    pub(crate) fn collect_items(
+        walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
+    ) -> Option<Self> {
+        let mut values = ThinVec::new();
+        walk(&mut |item| {
+            let Some(value) = item.reify() else {
+                return ControlFlow::Break(());
+            };
+            values.push(value);
+            ControlFlow::Continue(())
+        })
+        .continue_value()?;
+        Some(Self { values })
+    }
+}
 
 /// A list without explicit members can represent a keyword such as none.
 pub(crate) fn visit_list<T: StyleItem>(
@@ -62,7 +82,7 @@ impl ComputedValue {
 }
 
 impl ToTyped for ComputedValueComponent {
-    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         match self {
             Self::Length(value) => value.to_typed(dest),
             Self::Number(value) => value.to_typed(dest),
@@ -112,6 +132,48 @@ mod tests {
 
     fn initial_style() -> Arc<ComputedValues> {
         ComputedValues::initial_values_with_font_override(style_structs::Font::initial_values())
+    }
+
+    #[test]
+    fn first_value_and_list_sinks_preserve_rollback_and_cardinality() {
+        use super::super::{KeywordValue, TypedValueSink};
+        let keyword = |s: &str| TypedValue::Keyword(KeywordValue(s.into()));
+        let mut first = FirstValue::default();
+        let mut list = ThinVec::new();
+        for sink in [&mut first as &mut dyn TypedValueSink, &mut list] {
+            let start = sink.checkpoint();
+            sink.push(keyword("one"));
+            let previous = sink.checkpoint();
+            sink.push(keyword("two"));
+            sink.truncate(previous);
+            assert_eq!(sink.checkpoint(), 1);
+            sink.truncate(start);
+            assert_eq!(sink.checkpoint(), 0);
+            sink.push(keyword("three"));
+        }
+        assert!(matches!(first.first, Some(TypedValue::Keyword(k)) if k.0 == "three"));
+        assert!(matches!(&list[..], [TypedValue::Keyword(k)] if k.0 == "three"));
+    }
+
+    #[test]
+    fn property_lists_use_the_same_item_boundaries_as_visitors() {
+        use crate::moli_declaration_block::{ParsedCssomProperty, with_detached_style_context};
+        let style = initial_style();
+        let list = style
+            .property_value_to_typed_value_list(LonghandId::Width)
+            .unwrap();
+        assert!(matches!(&list.values[..], [TypedValue::Keyword(k)] if k.0 == "auto"));
+        with_detached_style_context(|context| {
+            for (text, expected) in [("10px, cover", Some(2)), ("10px 5px, cover", None)] {
+                let property =
+                    ParsedCssomProperty::parse("background-size", text, false, context).unwrap();
+                let mut block = crate::properties::PropertyDeclarationBlock::new();
+                let id = property.property().clone();
+                property.append_to_declaration_list(&mut block);
+                let list = block.property_value_to_typed_value_list(&id).unwrap();
+                assert_eq!(list.map(|l| l.values.len()), expected);
+            }
+        });
     }
 
     #[test]

@@ -61,10 +61,7 @@ pub struct GenericHyphenateLimitChars<Integer> {
 }
 
 impl<I: crate::typed_om::ToTyped> crate::typed_om::ToTyped for GenericHyphenateLimitChars<I> {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         use crate::typed_om::{KeywordValue, TypedValue};
         if !matches!(self.pre_hyphen_length, NumberOrAuto::Auto)
             || !matches!(self.post_hyphen_length, NumberOrAuto::Auto)
@@ -124,10 +121,7 @@ pub struct GenericInitialLetter<Number, Integer> {
 impl<N: Zero + crate::typed_om::ToTyped, I: Zero> crate::typed_om::ToTyped
     for GenericInitialLetter<N, I>
 {
-    fn to_typed(
-        &self,
-        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
-    ) -> Result<(), ()> {
+    fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         use crate::typed_om::{KeywordValue, TypedValue};
         if self.size.is_zero() {
             dest.push(TypedValue::Keyword(KeywordValue("normal".into())));
