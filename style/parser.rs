@@ -241,6 +241,16 @@ impl<'a> ParserContext<'a> {
 ///  * `#[parse(parse_fn = "function")]` can be used to specify a function other than Parser::parse
 ///    for a particular variant.
 pub trait Parse: Sized {
+    /// Construct the specified grammar directly from a Typed OM scalar.
+    /// Grammars with extra syntax or context checks can defer to their parser.
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        _context: &ParserContext,
+        _unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        None
+    }
+
     /// Parse a value of this type.
     ///
     /// Returns an error on failure.

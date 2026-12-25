@@ -19,6 +19,11 @@ use crate::{
     stylesheets::{CssRuleType, Namespaces, Origin, UrlExtraData},
 };
 
+#[cfg(feature = "moli")]
+mod typed;
+#[cfg(feature = "moli")]
+pub use typed::{TypedInput, canonical_unit};
+
 /// A borrowed specified declaration in the authored CSSOM list.
 #[derive(Clone, Copy)]
 pub enum CssomDeclaration<'a> {
@@ -241,6 +246,15 @@ impl ParsedCssomProperty {
         context: &ParserContext<'_>,
     ) -> Option<Self> {
         let property = PropertyId::parse(name, context).ok()?;
+        Self::parse_value(property, value, important, context)
+    }
+
+    fn parse_value(
+        property: PropertyId,
+        value: &str,
+        important: bool,
+        context: &ParserContext<'_>,
+    ) -> Option<Self> {
         let mut declarations = SourcePropertyDeclaration::default();
         if !value.is_empty() {
             Parser::new(value)

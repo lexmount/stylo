@@ -306,6 +306,43 @@ impl PropertyDeclaration {
     }
     % endif
 
+    /// Only explicit, nonempty lists can participate in an append. A pending
+    /// substitution or a CSS-wide keyword applies to the property as a whole.
+    #[cfg(feature = "moli")]
+    pub(crate) fn typed_list_len(&self) -> Option<usize> {
+        match self {
+            % for p in data.longhands:
+            % if p.typed_om_list:
+            Self::${p.camel_case}(value) if !value.0.is_empty() => Some(value.0.len()),
+            % endif
+            % endfor
+            _ => None,
+        }
+    }
+
+    /// Combine parsed lists without serializing their individual members.
+    #[cfg(feature = "moli")]
+    pub(crate) fn join_typed_lists(mut parts: Vec<Self>) -> Option<Self> {
+        if parts.len() == 1 {
+            return parts.pop();
+        }
+        match parts.first()? {
+            % for p in data.longhands:
+            % if p.typed_om_list:
+            Self::${p.camel_case}(_) => {
+                let mut items = Vec::with_capacity(parts.len());
+                for part in parts {
+                    let Self::${p.camel_case}(value) = part else { return None };
+                    items.extend(value.0);
+                }
+                Some(Self::${p.camel_case}(longhands::${p.ident}::SpecifiedValue(items.into()).maybe_boxed()))
+            },
+            % endif
+            % endfor
+            _ => None,
+        }
+    }
+
     /// Returns the color value of a given property, for high-contrast-mode tweaks.
     pub(super) fn color_value(&self) -> Option<&crate::values::specified::Color> {
         static COLOR_PROPERTIES: LonghandIdSet = ${longhand_id_set(lambda p: p.predefined_type == "Color")};
@@ -918,6 +955,36 @@ impl LonghandId {
         % endfor
         ];
         (PARSE_PROPERTY[self as usize])(context, input)
+    }
+
+    /// Use the specified type's scalar conversion for the same grammar the
+    /// longhand parser uses. Nonstandard parse methods retain their checks.
+    #[cfg(feature = "moli")]
+    pub(crate) fn from_typed_unit(
+        self,
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<PropertyDeclaration> {
+        use crate::parser::Parse;
+        match self {
+            % for p in data.longhands:
+            % if p.predefined_type and (not p.vector or p.typed_om_list) and p.parse_method in ("parse", "parse_size_for_width_or_height", "parse_non_negative"):
+            Self::${p.camel_case} => {
+                % if p.parse_method == "parse_non_negative":
+                if unit.value < 0. {
+                    return None;
+                }
+                % endif
+                let item = <crate::values::specified::${p.predefined_type} as Parse>::from_typed_unit(context, unit)?;
+                % if p.vector:
+                let item = longhands::${p.ident}::SpecifiedValue(vec![item].into());
+                % endif
+                Some(PropertyDeclaration::${p.camel_case}(item.maybe_boxed()))
+            },
+            % endif
+            % endfor
+            _ => None,
+        }
     }
 
     /// Return the relevant data to map a particular logical property into physical.

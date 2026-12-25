@@ -331,6 +331,19 @@ impl Parse for NonNegativeNumberOrPercentage {
 pub struct Opacity(NumberOrPercentage);
 
 impl Parse for Opacity {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        _context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        let value = match unit.unit.as_str() {
+            "number" => unit.value as f32,
+            "percent" => (unit.value / 100.) as f32,
+            _ => return None,
+        };
+        Some(Self(NumberOrPercentage::Number(Number::new(value))))
+    }
+
     /// Opacity accepts <number> | <percentage>, so we parse it as NumberOrPercentage,
     /// and then convert into an Number if it's a non-calc Percentage.
     /// https://drafts.csswg.org/css-color-4/#serializing-opacity-values

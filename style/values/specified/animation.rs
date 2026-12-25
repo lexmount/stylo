@@ -169,6 +169,17 @@ impl TransitionBehavior {
 pub type AnimationDuration = generics::GenericAnimationDuration<Time>;
 
 impl Parse for AnimationDuration {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        if unit.value < 0. {
+            return None;
+        }
+        Time::from_typed_unit(context, unit).map(Self::Time)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if crate::pref!("layout.css.scroll-driven-animations.enabled")
             && input.try_parse(|i| i.expect_ident_matching("auto")).is_ok()

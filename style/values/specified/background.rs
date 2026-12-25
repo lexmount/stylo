@@ -21,6 +21,17 @@ use thin_vec::ThinVec;
 pub type BackgroundSize = GenericBackgroundSize<NonNegativeLengthPercentage>;
 
 impl Parse for BackgroundSize {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        Some(Self::ExplicitSize {
+            width: NonNegativeLengthPercentageOrAuto::from_typed_unit(context, unit)?,
+            height: NonNegativeLengthPercentageOrAuto::auto(),
+        })
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(width) = input.try_parse(|i| NonNegativeLengthPercentageOrAuto::parse(context, i))
         {

@@ -2222,6 +2222,14 @@ impl Inset {
 }
 
 impl Parse for Inset {
+    #[cfg(feature = "moli")]
+    fn from_typed_unit(
+        context: &ParserContext,
+        unit: &crate::properties::SpecifiedUnit,
+    ) -> Option<Self> {
+        LengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_quirky(context, input, AllowQuirks::No)
     }
