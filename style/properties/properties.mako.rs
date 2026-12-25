@@ -296,7 +296,9 @@ impl PropertyDeclaration {
         match *self {
             <% lists = {p.camel_case for p in data.longhands if p.typed_om_list} %>
             % for variant in data.declaration_variants:
-            % if variant["name"] in lists:
+            % if variant["name"] in ("AnimationTimingFunction", "TransitionTimingFunction"):
+            Self::${variant["name"]}(ref value) => crate::typed_om::visit_easings(value, &value.0, visit),
+            % elif variant["name"] in lists:
             Self::${variant["name"]}(ref value) => crate::typed_om::visit_list(value, &value.0, visit),
             % else:
             Self::${variant["name"]}(ref value) => visit(value),
@@ -1958,7 +1960,12 @@ impl ComputedValues {
             % for prop in data.longhands:
             % if not prop.logical:
             <% field = "self.get_{}().{}".format(prop.style_struct.name_lower, prop.ident) %>
-            % if prop.typed_om_list:
+            % if prop.predefined_type == "TimingFunction":
+            LonghandId::${prop.camel_case} => {
+                let value = &${field};
+                crate::typed_om::visit_easings(value, &value.0, visit)
+            },
+            % elif prop.typed_om_list:
             LonghandId::${prop.camel_case} => {
                 let value = &${field};
                 crate::typed_om::visit_list(value, &value.0, visit)

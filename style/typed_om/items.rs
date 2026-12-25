@@ -6,6 +6,7 @@
 
 use super::{ToTyped, TypedValue};
 use crate::properties_and_values::value::{ComputedValue, ComputedValueComponent, ValueInner};
+use crate::values::generics::easing::TimingFunction;
 use std::ops::ControlFlow;
 use style_traits::ToCss;
 use thin_vec::ThinVec;
@@ -47,6 +48,25 @@ pub(crate) fn visit_list<T: StyleItem>(
         return visit(list);
     }
     members.iter().try_for_each(|item| visit(item))
+}
+
+/// Keywords have independent Typed OM representations. If a timing
+/// function is present the entire list is one property-specific style value.
+pub(crate) fn visit_easings<I, N, L>(
+    list: &dyn StyleItem,
+    members: &[TimingFunction<I, N, L>],
+    visit: &mut StyleItemVisitor<'_>,
+) -> ControlFlow<()>
+where
+    TimingFunction<I, N, L>: StyleItem,
+{
+    if members
+        .iter()
+        .any(|v| !matches!(v, TimingFunction::Keyword(_)))
+    {
+        return visit(list);
+    }
+    visit_list(list, members, visit)
 }
 
 impl ComputedValue {
