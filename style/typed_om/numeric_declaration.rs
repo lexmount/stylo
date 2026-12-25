@@ -4,16 +4,16 @@
 
 //! Typed OM Numeric Declaration.
 
-use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::typed_om::numeric::NoCalcNumeric;
+use crate::typed_om::{NumericType, NumericValue, ToTyped, TypedValue, UnitValue};
 use crate::values::specified::calc::{CalcNode, CalcParseFlags, PercentageContext};
 use crate::values::specified::{
     NoCalcAngle, NoCalcLength, NoCalcNumber, NoCalcPercentage, NoCalcTime,
 };
 use cssparser::{Parser, Token};
-use style_traits::values::specified::AllowedNumericType;
 use style_traits::{ParseError, StyleParseErrorKind};
+use thin_vec::ThinVec;
 
 /// A numeric declaration, with or without a `calc()` expression.
 #[derive(Clone, ToTyped)]
@@ -21,10 +21,20 @@ pub enum NumericDeclaration {
     /// A numeric value without a `calc()` expression.
     NoCalc(NoCalcNumeric),
 
+    /// A dimension with no corresponding NoCalcNumeric variant.
+    Dimension(UnitValue),
+
     /// A numeric value represented by a `calc()` expression.
     ///
     /// <https://drafts.csswg.org/css-values/#calc-notation>
     Calc(CalcNode),
+}
+
+impl ToTyped for UnitValue {
+    fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        dest.push(TypedValue::Numeric(NumericValue::Unit(self.clone())));
+        Ok(())
+    }
 }
 
 impl Parse for NumericDeclaration {
@@ -59,35 +69,75 @@ impl Parse for NumericDeclaration {
                     return Ok(Self::NoCalc(NoCalcNumeric::Time(time)));
                 }
 
-                Err(ParseError::unexpected_token())
-
-                // Step 3.
-
-                // TODO: A type should be created from unit and if that fails, the failure
-                // should be propagated here.
+                let numeric_type = NumericType::try_from_unit(unit)
+                    .map_err(|()| ParseError::unexpected_token())?;
+                if numeric_type.matches_number() || numeric_type.matches_percentage() {
+                    return Err(ParseError::unexpected_token());
+                }
+                Ok(Self::Dimension(UnitValue {
+                    numeric_type,
+                    value,
+                    unit: unit.to_ascii_lowercase().as_str().into(),
+                }))
             },
 
             Token::Function(ref name) => {
                 let function = CalcNode::math_function(context, name)?;
-                let node = CalcNode::parse(
+                let mut node = CalcNode::parse(
                     context,
                     input,
                     function,
                     CalcParseFlags::new(PercentageContext::allowed()),
                 )?;
 
-                let allow_all_types = AllowedNumericType::All;
-                let _ = node
-                    .clone()
-                    .into_length_or_percentage(allow_all_types)
+                // CSSNumericValue.parse accepts any consistent numeric type,
+                // including products that do not fit a property grammar.
+                node.numeric_type()
                     .map_err(|()| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;
-
-                // TODO: Add support for other values represented by a `calc()` expression.
-
+                node.simplify_and_sort();
                 Ok(Self::Calc(node))
             },
 
             _ => Err(ParseError::unexpected_token()),
         }
+    }
+}
+
+#[cfg(all(test, feature = "moli"))]
+mod tests {
+    use super::*;
+    use crate::typed_om::ToTyped;
+
+    #[test]
+    fn numeric_calculations_do_not_require_a_length_context() {
+        crate::moli_declaration_block::with_detached_style_context(|context| {
+            let parse = |css| {
+                Parser::new(css)
+                    .parse_entirely(|input| NumericDeclaration::parse(context, input))
+                    .ok()?
+                    .to_numeric_value()
+            };
+            for css in [
+                "3Hz",
+                "2fr",
+                "1dpi",
+                "calc(96dpi + 1dppx)",
+                "calc(1 + 2)",
+                "calc(1s + 2ms)",
+                "calc(1deg + 2rad)",
+                "calc(25% + 2px)",
+            ] {
+                assert!(parse(css).is_some(), "{css}");
+            }
+            for css in [
+                "1number",
+                "1percent",
+                "1unknown",
+                "calc(1s + 2deg)",
+                "calc(2px * 3s + 1%)",
+            ] {
+                assert!(parse(css).is_none(), "{css}");
+            }
+        });
     }
 }

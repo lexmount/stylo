@@ -8,12 +8,12 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
+use crate::values::CSSFloat;
 use crate::values::computed::resolution::Resolution as ComputedResolution;
 use crate::values::computed::{Context, ToComputedValue};
 use crate::values::specified::calc::{CalcNode, CalcNumeric, Leaf, PercentageContext};
 use crate::values::tagged_numeric::{NumericUnion, Unpacked};
-use crate::values::CSSFloat;
-use cssparser::{match_ignore_ascii_case, Parser, Token};
+use cssparser::{Parser, Token, match_ignore_ascii_case};
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, ParseError, SpecifiedValueInfo, StyleParseErrorKind, ToCss};
 
@@ -110,6 +110,21 @@ impl NoCalcResolution {
     pub fn parse_dimension(value: CSSFloat, unit: &str) -> Result<Self, ()> {
         let unit = ResolutionUnit::from_str(unit)?;
         Ok(Self::new(unit, value))
+    }
+}
+
+impl crate::typed_om::ToTyped for NoCalcResolution {
+    fn to_typed(
+        &self,
+        dest: &mut thin_vec::ThinVec<crate::typed_om::TypedValue>,
+    ) -> Result<(), ()> {
+        use crate::typed_om::{NumericType, UnitValue};
+        UnitValue {
+            numeric_type: NumericType::resolution(),
+            value: self.value,
+            unit: self.unit.as_str().into(),
+        }
+        .to_typed(dest)
     }
 }
 
