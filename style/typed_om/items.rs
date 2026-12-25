@@ -183,6 +183,35 @@ mod tests {
         assert_eq!(single.css_text(), "10px");
     }
 
+    #[cfg(feature = "moli")]
+    #[test]
+    fn generated_images_are_independent_of_their_property() {
+        use crate::moli_declaration_block::{ParsedCssomProperty, with_detached_style_context};
+        use crate::typed_om::ImageValue;
+        with_detached_style_context(|context| {
+            let layers = ParsedCssomProperty::parse(
+                "background-image",
+                "url(a.png), linear-gradient(red, orange), none",
+                false,
+                context,
+            )
+            .unwrap();
+            let mut count = 0;
+            let _ = layers.visit_specified_items(&mut |item| {
+                match item.reify().unwrap() {
+                    TypedValue::Image(ImageValue::Specified(image)) => {
+                        assert_eq!(image.to_css_string(), item.css_text());
+                        count += 1;
+                    },
+                    TypedValue::Keyword(keyword) => assert_eq!(keyword.0, "none"),
+                    _ => unreachable!(),
+                }
+                ControlFlow::Continue(())
+            });
+            assert_eq!(count, 2);
+        });
+    }
+
     #[test]
     fn registered_transforms_are_a_single_item_in_source_order() {
         use crate::properties_and_values::syntax::Multiplier;

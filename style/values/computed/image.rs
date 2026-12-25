@@ -33,17 +33,11 @@ pub type Image = generic::GenericImage<Gradient, ComputedUrl, Color, Percentage,
 
 impl ToTyped for Image {
     fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
-        match *self {
-            Image::None => {
-                dest.push(TypedValue::Keyword(KeywordValue(CssString::from("none"))));
-                Ok(())
-            },
-            Image::Url(ref url) => {
-                dest.push(TypedValue::Image(ImageValue::Computed(url.clone())));
-                Ok(())
-            },
-            _ => Err(()),
-        }
+        dest.push(match self {
+            Self::None => TypedValue::Keyword(KeywordValue(CssString::from("none"))),
+            _ => TypedValue::Image(ImageValue::Computed(self.clone())),
+        });
+        Ok(())
     }
 }
 
