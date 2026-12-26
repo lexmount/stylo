@@ -34,6 +34,10 @@ pub(crate) use typed::SpecifiedItem;
 #[cfg(feature = "moli")]
 pub use typed::{SpecifiedInput, TypedInput};
 #[cfg(feature = "moli")]
+mod opaque;
+#[cfg(feature = "moli")]
+pub use opaque::OpaqueValue;
+#[cfg(feature = "moli")]
 mod values;
 #[cfg(feature = "moli")]
 pub use values::StyleMapValue;

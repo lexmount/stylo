@@ -45,6 +45,7 @@ impl SpecifiedItem {
 /// property-bound values from objects whose class constrains their grammar.
 pub enum TypedInput {
     Text(String),
+    Opaque(Arc<OpaqueValue>),
     Unparsed(String),
     Keyword(String),
     Unit { value: f64, unit: String },
@@ -152,6 +153,7 @@ impl ParsedCssomProperty {
             specified_items: Vec::new(),
         };
         match input {
+            TypedInput::Opaque(value) => value.prepare(property, context),
             TypedInput::Text(text) => Self::parse_typed_text(property.clone(), text, context),
             TypedInput::Unparsed(text) => {
                 let parsed = parse(text)?;

@@ -327,6 +327,22 @@ impl PropertyDeclaration {
         }
     }
 
+    /// Keep just the layer that was exposed as an opaque CSSStyleValue.
+    #[cfg(feature = "moli")]
+    pub(crate) fn typed_item_at(&self, index: usize) -> Self {
+        match self {
+            % for p in data.longhands:
+            % if p.typed_om_list:
+            Self::${p.camel_case}(value) if value.0.len() > 1 => {
+                let item = value.0[index].clone();
+                Self::${p.camel_case}(longhands::${p.ident}::SpecifiedValue(vec![item].into()).maybe_boxed())
+            },
+            % endif
+            % endfor
+            _ => self.clone(),
+        }
+    }
+
     /// Combine parsed lists without serializing their individual members.
     #[cfg(feature = "moli")]
     pub(crate) fn join_typed_lists(mut parts: Vec<Self>) -> Option<Self> {
@@ -2062,6 +2078,20 @@ impl ComputedValues {
         property_id: LonghandId,
         visit: &mut crate::typed_om::StyleItemVisitor<'_>,
     ) -> std::ops::ControlFlow<()> {
+        self.visit_computed_items_with_snapshot(property_id, &mut |item, _| visit(item))
+    }
+
+    /// Supply a lazy declaration for just the borrowed item. In particular,
+    /// get() on a long list never converts the unused tail to specified values.
+    pub(crate) fn visit_computed_items_with_snapshot(
+        &self,
+        property_id: LonghandId,
+        visit: &mut dyn FnMut(
+            &dyn crate::typed_om::StyleItem,
+            &dyn Fn() -> PropertyDeclaration,
+        ) -> std::ops::ControlFlow<()>,
+    ) -> std::ops::ControlFlow<()> {
+        let single = || self.computed_or_resolved_declaration(property_id, None);
         match property_id.to_physical(self.writing_mode) {
             % for prop in data.longhands:
             % if not prop.logical:
@@ -2070,22 +2100,32 @@ impl ComputedValues {
             LonghandId::${prop.camel_case} => {
                 let value = &${field};
                 if value.0.is_empty() {
-                    return visit(value);
+                    return visit(value, &single);
                 }
                 // Resolve only the embedded colors. A full ToResolvedValue
                 // pass would also unzoom the lengths of every layer.
                 use longhands::${prop.ident}::computed_value::{List, UnderlyingList};
                 let layers = value.0.iter().map(|v| v.with_computed_color(self));
                 let shadows = List(UnderlyingList::from_iter(layers));
-                visit(&shadows)
+                visit(&shadows, &|| {
+                    let value = longhands::${prop.ident}::SpecifiedValue::from_computed_value(&shadows);
+                    PropertyDeclaration::${prop.camel_case}(value.maybe_boxed())
+                })
             },
             % elif prop.typed_om_list:
             LonghandId::${prop.camel_case} => {
                 let value = &${field};
-                crate::typed_om::visit_list(value, &value.0, visit)
+                if value.0.is_empty() {
+                    return visit(value, &single);
+                }
+                value.0.iter().try_for_each(|item| visit(item, &|| {
+                    let item = ToComputedValue::from_computed_value(item);
+                    let value = longhands::${prop.ident}::SpecifiedValue(vec![item].into());
+                    PropertyDeclaration::${prop.camel_case}(value.maybe_boxed())
+                }))
             },
             % else:
-            LonghandId::${prop.camel_case} => visit(&${field}),
+            LonghandId::${prop.camel_case} => visit(&${field}, &single),
             % endif
             % endif
             % endfor

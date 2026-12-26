@@ -14,14 +14,14 @@ pub enum StyleMapValue {
     Typed(TypedValue),
     SpecifiedCalculation(NumericValue),
     Specified(SpecifiedInput),
-    Opaque(String),
+    Opaque(OpaqueValue),
 }
 
 impl StyleMapValue {
     pub fn from_item(item: &dyn StyleItem) -> Self {
         match item.reify() {
             Some(value) => Self::Typed(value),
-            None => Self::Opaque(item.css_text()),
+            None => Self::Opaque(OpaqueValue::text(item.css_text())),
         }
     }
 
@@ -58,15 +58,14 @@ impl CssomDeclaration<'_> {
         block: &PropertyDeclarationBlock,
         visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
-        let units = match self {
-            Self::Property(decl) => decl
-                .id()
-                .as_longhand()
-                .map(|id| block.specified_items(id))
-                .unwrap_or_default(),
-            _ => &[],
+        let (declaration, units) = if let Self::Property(decl) = self
+            && let Some(id) = decl.id().as_longhand()
+        {
+            (Some(decl), block.specified_items(id))
+        } else {
+            (None, &[][..])
         };
-        visit_values(units, |f| self.visit_specified_items(f), visit)
+        visit_values(declaration, units, |f| self.visit_specified_items(f), visit)
     }
 }
 
@@ -148,6 +147,9 @@ impl ParsedCssomProperty {
         visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         visit_values(
+            self.property
+                .longhand_id()
+                .and_then(|_| self.declarations.declarations.first()),
             &self.specified_items,
             |f| self.visit_specified_items(f),
             visit,
@@ -156,14 +158,21 @@ impl ParsedCssomProperty {
 }
 
 fn visit_values(
+    declaration: Option<&PropertyDeclaration>,
     units: &[SpecifiedItem],
     walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
     visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    visit_items(units, walk, |item, input| {
+    visit_items(units, walk, |index, item, input| {
         visit(match input {
             Some(input) => StyleMapValue::Specified(input.clone()),
-            None => StyleMapValue::from_item(item),
+            None => match declaration {
+                Some(decl) => item
+                    .reify()
+                    .map(StyleMapValue::Typed)
+                    .unwrap_or_else(|| StyleMapValue::Opaque(OpaqueValue::item(decl, index))),
+                None => StyleMapValue::from_item(item),
+            },
         })
     })
 }
@@ -171,14 +180,15 @@ fn visit_values(
 fn visit_items(
     units: &[SpecifiedItem],
     walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
-    mut visit: impl FnMut(&dyn StyleItem, Option<&SpecifiedInput>) -> ControlFlow<()>,
+    mut visit: impl FnMut(usize, &dyn StyleItem, Option<&SpecifiedInput>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     let mut units = units.iter().peekable();
     let mut index = 0;
     walk(&mut |item| {
         let input = units.next_if(|unit| unit.index == index);
+        visit(index, item, input.map(|it| &it.input))?;
         index += 1;
-        visit(item, input.map(|it| &it.input))
+        ControlFlow::Continue(())
     })
 }
 
@@ -206,7 +216,7 @@ impl SpecifiedItem {
         visit_items(
             inputs,
             |f| decl.visit_specified_items(f),
-            |item, input| {
+            |_, item, input| {
                 if !text.is_empty() {
                     text.push_str(", ");
                 }

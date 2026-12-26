@@ -57,8 +57,22 @@ impl ImageValue {
             Self::Specified(value) => value.clone(),
             Self::Computed(value) => Image::from_computed_value(value),
         };
+        image.rebase_for_typed_write(context, cors_mode)?;
+        Some(image)
+    }
+}
+
+#[cfg(feature = "moli")]
+impl Image {
+    /// An image can occur on its own or inside another property, such as a
+    /// cursor or a background layer. Both use the destination's URL context.
+    pub(crate) fn rebase_for_typed_write(
+        &mut self,
+        context: &ParserContext,
+        cors_mode: CorsMode,
+    ) -> Option<()> {
         let mut pending = smallvec::SmallVec::<[&mut Image; 4]>::new();
-        pending.push(&mut image);
+        pending.push(self);
         while let Some(item) = pending.pop() {
             match item {
                 Image::Url(url) => *url = url.for_typed_write(context, cors_mode)?,
@@ -83,8 +97,7 @@ impl ImageValue {
                 Image::Gradient(_) | Image::PaintWorklet(_) | Image::Image(_) | Image::None => {},
             }
         }
-        drop(pending);
-        Some(image)
+        Some(())
     }
 }
 

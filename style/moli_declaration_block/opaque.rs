@@ -1,0 +1,231 @@
+//! A property-bound CSSStyleValue owns only its declarations. Keeping the
+//! source block or computed style alive would retain every unrelated property.
+
+use super::*;
+use crate::properties::{ComputedValues, LonghandId};
+use std::ops::ControlFlow;
+
+mod urls;
+
+/// Only Stylo can construct a snapshot of declarations valid for a property.
+/// In particular, a single list member is never backed by its siblings.
+pub struct OpaqueValue(Contents);
+
+enum Contents {
+    Longhand(PropertyDeclaration),
+    Shorthand(ShorthandId, Box<[PropertyDeclaration]>),
+    Text(String),
+}
+
+impl OpaqueValue {
+    pub(super) fn item(declaration: &PropertyDeclaration, index: usize) -> Self {
+        Self(Contents::Longhand(declaration.typed_item_at(index)))
+    }
+
+    /// Registered custom properties and compatibility values without a
+    /// declaration still need the destination grammar on write.
+    pub fn text(text: String) -> Self {
+        Self(Contents::Text(text))
+    }
+
+    pub fn css_text(&self) -> Option<String> {
+        let mut text = CssString::new();
+        match &self.0 {
+            Contents::Longhand(decl) => decl.to_css(&mut text).ok()?,
+            Contents::Shorthand(id, declarations) => {
+                let refs = declarations.iter().collect::<SubpropertiesVec<_>>();
+                append_declaration_value(&mut text, id.get_shorthand_appendable_value(&refs)?)
+                    .ok()?;
+            },
+            Contents::Text(value) => return Some(value.clone()),
+        }
+        Some(text)
+    }
+
+    pub(super) fn prepare(
+        &self,
+        property: &PropertyId,
+        context: &ParserContext,
+    ) -> Option<ParsedCssomProperty> {
+        let mut declarations = SourcePropertyDeclaration::default();
+        let mut push = |item: &PropertyDeclaration| {
+            let mut decl = item.clone();
+            urls::rebase(&mut decl, context)?;
+            declarations.push(decl);
+            Some(())
+        };
+        match &self.0 {
+            Contents::Text(text) => {
+                return ParsedCssomProperty::parse_typed_text(property.clone(), text, context);
+            },
+            Contents::Longhand(decl) => {
+                // An individual system font component has no standalone CSS value.
+                if matches!(decl, PropertyDeclaration::SystemFont(_))
+                    || decl.id().as_longhand()? != property.longhand_id()?
+                {
+                    return None;
+                }
+                push(decl)?;
+            },
+            Contents::Shorthand(id, items) => {
+                // CSSOM addresses legacy single-property grammars by the
+                // canonical longhand (for example -webkit-perspective).
+                if property.as_shorthand().ok() != Some(*id) {
+                    let [item] = items.as_ref() else { return None };
+                    if !id.is_legacy_shorthand()
+                        || item.id().as_longhand()? != property.longhand_id()?
+                    {
+                        return None;
+                    }
+                }
+                for item in items {
+                    push(item)?;
+                }
+            },
+        }
+        Some(ParsedCssomProperty {
+            property: property.clone(),
+            importance: Importance::Normal,
+            declarations,
+            specified_items: Vec::new(),
+        })
+    }
+}
+
+impl StyleMapValue {
+    /// Store the same enabled longhands, in CSSOM order, whether the value
+    /// came from parse(), from a declaration block, or from a computed style.
+    pub(crate) fn shorthand(
+        id: ShorthandId,
+        declarations: impl Iterator<Item = PropertyDeclaration>,
+    ) -> Self {
+        Self::Opaque(OpaqueValue(Contents::Shorthand(id, declarations.collect())))
+    }
+}
+
+impl ParsedCssomProperty {
+    pub fn shorthand_style_value(&self) -> Option<StyleMapValue> {
+        let id = self.property.as_shorthand().ok()?;
+        if id == ShorthandId::All {
+            return None;
+        }
+        let items = id
+            .longhands()
+            .map(|lh| self.find_declaration(PropertyDeclarationId::Longhand(lh)))
+            .collect::<Option<SubpropertiesVec<_>>>()?;
+        Some(StyleMapValue::shorthand(id, items.into_iter().cloned()))
+    }
+}
+
+impl ComputedValues {
+    pub fn visit_computed_style_values(
+        &self,
+        id: LonghandId,
+        visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        self.visit_computed_items_with_snapshot(id, &mut |item, snapshot| {
+            visit(match item.reify() {
+                Some(value) => StyleMapValue::Typed(value),
+                None => {
+                    let mut decl = snapshot();
+                    // The computed origin exposes all three axes, even when
+                    // the specified serializer would omit a zero depth.
+                    if let PropertyDeclaration::TransformOrigin(origin) = &mut decl {
+                        use crate::values::computed::ToComputedValue;
+                        origin.depth = Some(ToComputedValue::from_computed_value(
+                            &self.clone_transform_origin().depth,
+                        ));
+                    }
+                    StyleMapValue::Opaque(OpaqueValue(Contents::Longhand(decl)))
+                },
+            })
+        })
+    }
+
+    pub fn computed_shorthand_style_value(&self, id: ShorthandId) -> Option<StyleMapValue> {
+        id.has_computed_value().then(|| {
+            StyleMapValue::shorthand(
+                id,
+                id.longhands()
+                    .map(|lh| self.computed_or_resolved_declaration(lh, None)),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::properties::{NonCustomPropertyId, style_structs};
+    use servo_arc::Arc;
+
+    #[test]
+    fn opaque_initial_values_preserve_the_css_of_each_computed_item() {
+        let style = ComputedValues::initial_values_with_font_override(
+            style_structs::Font::initial_values(),
+        );
+        for id in NonCustomPropertyId::iter()
+            .filter(|id| PropertyId::parse_enabled_for_all_content(id.name()).is_ok())
+        {
+            let mut expected = Vec::new();
+            let mut actual = Vec::new();
+            if let Some(lh) = id.as_longhand() {
+                let _ = style.visit_computed_items(lh, &mut |item| {
+                    if item.reify().is_none() {
+                        expected.push(item.css_text());
+                    }
+                    ControlFlow::Continue(())
+                });
+                let _ = style.visit_computed_style_values(lh, &mut |item| {
+                    if let StyleMapValue::Opaque(value) = item {
+                        actual.push(value.css_text().unwrap());
+                    }
+                    ControlFlow::Continue(())
+                });
+            } else if let Some(sh) = id.as_shorthand()
+                && let Some(StyleMapValue::Opaque(value)) = style.computed_shorthand_style_value(sh)
+            {
+                let mut text = String::new();
+                style
+                    .computed_or_resolved_property_value(id.to_property_id(), None, &mut text)
+                    .unwrap();
+                expected.push(text);
+                actual.push(value.css_text().unwrap());
+            }
+            assert_eq!(actual, expected, "{}", id.name());
+        }
+    }
+
+    #[test]
+    fn native_snapshots_cannot_be_written_to_an_unrelated_property() {
+        with_detached_style_context(|context| {
+            for (name, css, other) in [
+                ("margin", "10px 5%", "padding"),
+                ("color", "red", "background-color"),
+                ("background-size", "4px 5px, 7px 8px", "mask-size"),
+            ] {
+                let parsed = ParsedCssomProperty::parse_typed(name, css, context).unwrap();
+                let mut values = Vec::new();
+                let _ = parsed.visit_style_values(&mut |item| {
+                    values.push(item);
+                    ControlFlow::Continue(())
+                });
+                values.extend(parsed.shorthand_style_value());
+                assert!(!values.is_empty());
+                let inputs: Vec<_> = values
+                    .into_iter()
+                    .map(|item| {
+                        let StyleMapValue::Opaque(value) = item else {
+                            panic!("{name}")
+                        };
+                        TypedInput::Opaque(Arc::new(value))
+                    })
+                    .collect();
+                let write =
+                    |prop| ParsedCssomProperty::from_typed(prop, &inputs, false, None, context);
+                assert!(write(other).is_none(), "{other}");
+                assert_eq!(write(name).unwrap().value().as_deref(), Some(css));
+            }
+        });
+    }
+}
