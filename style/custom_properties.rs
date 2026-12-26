@@ -397,10 +397,11 @@ pub(crate) fn compute_variable_value(
     .ok()
 }
 
-// For all purposes, we want values to be considered equal if their css text is equal.
+// Committing an animation or setting a literal can change whether the value
+// may be used in a URL even when its serialized text stays the same.
 impl PartialEq for VariableValue {
     fn eq(&self, other: &Self) -> bool {
-        self.css == other.css
+        self.css == other.css && self.explicitly_attr_tainted == other.explicitly_attr_tainted
     }
 }
 
