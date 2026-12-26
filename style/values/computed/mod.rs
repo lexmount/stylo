@@ -25,7 +25,7 @@ use crate::dom::ElementContext;
 use crate::font_metrics::{FontMetrics, FontMetricsOrientation};
 #[cfg(feature = "gecko")]
 use crate::properties;
-use crate::properties::{ComputedValues, StyleBuilder};
+use crate::properties::{ComputedValues, CustomDeclaration, StyleBuilder};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
 use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
 use crate::rule_cache::RuleCacheConditions;
@@ -190,6 +190,7 @@ pub mod ui;
 pub mod url;
 
 pub(crate) type ResolveCustomFunction<'a> = dyn Fn(
+        &FunctionScope<'_>,
         &Atom,
         &VariableValue,
         Option<&FxHashMap<Prefix, Namespace>>,
@@ -218,7 +219,10 @@ pub(crate) struct FunctionDependencyProbe {
     pub(crate) pending: RefCell<Option<Name>>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct FunctionScope<'a> {
+    pub(crate) caller: Option<&'a FunctionScope<'a>>,
+    pub(crate) locals: Option<&'a PrecomputedHashMap<Name, CustomDeclaration>>,
     pub(crate) caller_bindings: Option<FunctionCallerBindings<'a>>,
     pub(crate) parent_variables: &'a ComputedCustomProperties,
     pub(crate) registrations: &'a PrecomputedHashMap<Name, PropertyDescriptors>,
@@ -232,10 +236,11 @@ impl FunctionScope<'_> {
             .and_then(|values| values.get_for_cssom(name))
     }
 
-    /// Ask the caller to finish an inherited property's cascade before using it.
+    /// Ask the caller to finish cascading a binding before using it in a function.
     pub(crate) fn awaits_caller_binding(
         &self,
         name: &Name,
+        registration: &PropertyDescriptors,
         value: &ComputedRegisteredValue,
     ) -> bool {
         let Some(bindings) = self.caller_bindings else {
@@ -244,7 +249,9 @@ impl FunctionScope<'_> {
         let Some(value) = value.as_universal() else {
             return false;
         };
-        if !value.has_references()
+        // Even a literal can still be awaiting computation (e.g. a registered
+        // color). Only universal registrations can keep an unparsed value.
+        if (registration.is_universal() && !value.has_references())
             || !bindings
                 .values
                 .get_for_cssom(name)
@@ -357,12 +364,19 @@ impl<'a> Context<'a> {
     where
         'a: 'registration,
     {
-        if let Some(ref scope) = self.function_scope {
-            scope
-                .registrations
-                .get(name)
-                .unwrap_or_else(|| PropertyDescriptors::unregistered())
-        } else if let Some(registration) = self
+        let mut frame = self.function_scope.as_ref();
+        while let Some(scope) = frame {
+            // Assigning to a parameter retains its type. A new local is untyped
+            // and shadows any parameter or registered property further out.
+            if let Some(registration) = scope.registrations.get(name) {
+                return registration;
+            }
+            if scope.locals.is_some_and(|locals| locals.contains_key(name)) {
+                return PropertyDescriptors::unregistered();
+            }
+            frame = scope.caller;
+        }
+        if let Some(registration) = self
             .local_registrations
             .as_ref()
             .and_then(|map| map.get(name))

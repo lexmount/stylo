@@ -676,13 +676,13 @@ pub(crate) fn inherited_custom_property_value<'a>(
     stylist: &'a Stylist,
     context: &'a computed::Context<'_>,
 ) -> Option<&'a ComputedRegisteredValue> {
+    let registration = stylist.get_custom_property_registration(name);
     if let Some(ref scope) = context.function_scope {
         return scope
             .parent_variables
             .get_for_cssom(name)
-            .filter(|value| !scope.awaits_caller_binding(name, value));
+            .filter(|value| !scope.awaits_caller_binding(name, registration, value));
     }
-    let registration = stylist.get_custom_property_registration(name);
     let properties = if let Some(info) = &context.container_info {
         info.inherited_style()
             .map(|style| style.custom_properties())
@@ -2830,7 +2830,7 @@ fn substitute_one_reference<'a>(
         let bindings = &substitution_functions.custom_properties;
         let (css, tainted) = match computed_context.function_scope {
             Some(ref scope) => {
-                (scope.resolve)(name, &arguments.value, namespaces.as_ref(), bindings)
+                (scope.resolve)(scope, name, &arguments.value, namespaces.as_ref(), bindings)
             },
             None => computed_context.resolve_style_function.ok_or(())?(
                 computed_context,
@@ -2875,7 +2875,7 @@ fn substitute_one_reference<'a>(
                     !computed_context
                         .function_scope
                         .as_ref()
-                        .is_some_and(|scope| scope.awaits_caller_binding(&name, value))
+                        .is_some_and(|scope| scope.awaits_caller_binding(&name, registration, value))
                 });
             match value {
                 None => None,
