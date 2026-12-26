@@ -279,7 +279,18 @@ impl ParsedCssomProperty {
         important: bool,
         context: &ParserContext<'_>,
     ) -> Option<Self> {
-        let property = PropertyId::parse(name, context).ok()?;
+        let property = PropertyId::parse_unchecked(name, context.use_counters).ok()?;
+        Self::parse_by_id(property, value, important, context)
+    }
+
+    /// Reuse a resolved name without bypassing the destination rule's restrictions.
+    pub fn parse_by_id(
+        property: PropertyId,
+        value: &str,
+        important: bool,
+        context: &ParserContext<'_>,
+    ) -> Option<Self> {
+        let property = property.validate_for_context(context).ok()?;
         let input = (!value.is_empty()).then(|| Parser::new(value));
         Self::parse_input(property, input, important, context)
     }
@@ -687,6 +698,38 @@ mod tests {
         parse_declaration_block, property_value_by_id, with_detached_style_context,
     };
     use crate::properties::PropertyDeclarationBlock;
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn resolved_properties_obey_destination_rules_and_quirks() {
+        use super::{CssRuleType, PropertyId, QuirksMode, TypedInput, detached_rule_context};
+
+        let standards = detached_rule_context(CssRuleType::Style, QuirksMode::NoQuirks);
+        let quirks = detached_rule_context(CssRuleType::Style, QuirksMode::Quirks);
+        let position = detached_rule_context(CssRuleType::PositionTry, QuirksMode::NoQuirks);
+        for (name, value, context, allowed) in [
+            ("ToP", "2px", &position, true),
+            ("color", "red", &position, false),
+            ("--Sample", "red", &position, false),
+            ("--Sample", "red", &standards, true),
+            ("width", "12", &standards, false),
+            ("width", "12", &quirks, true),
+        ] {
+            let id = PropertyId::parse(name, &standards).unwrap();
+            let cssom = ParsedCssomProperty::parse_by_id(id.clone(), value, false, context);
+            let typed = ParsedCssomProperty::from_typed_by_id(
+                id,
+                &[TypedInput::Text(value.into())],
+                false,
+                None,
+                context,
+            );
+            assert_eq!(cssom.is_some(), allowed, "CSSOM {name}");
+            assert_eq!(typed.is_some(), allowed, "Typed OM {name}");
+        }
+        let empty = PropertyId::Custom(crate::Atom::from(""));
+        assert!(ParsedCssomProperty::parse_by_id(empty, "", false, &standards).is_none());
+    }
 
     #[test]
     fn single_keywords_preserve_compound_grammar_boundaries() {

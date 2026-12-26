@@ -483,13 +483,19 @@ impl PropertyId {
     /// context.
     #[inline]
     pub fn parse(name: &str, context: &ParserContext) -> Result<Self, ()> {
-        let id = Self::parse_unchecked(name, context.use_counters)?;
-        if !id.allowed_in(context)
-            || (context.stylesheet_origin == Origin::Author && !id.has_public_spelling())
+        Self::parse_unchecked(name, context.use_counters)?.validate_for_context(context)
+    }
+
+    /// Apply the destination rule and origin checks to a previously resolved property.
+    #[inline]
+    pub(crate) fn validate_for_context(self, context: &ParserContext) -> Result<Self, ()> {
+        if matches!(&self, Self::Custom(name) if name.is_empty())
+            || !self.allowed_in(context)
+            || (context.stylesheet_origin == Origin::Author && !self.has_public_spelling())
         {
             return Err(());
         }
-        Ok(id)
+        Ok(self)
     }
 
     /// Parses a property name, and returns an error if it's unknown or isn't allowed in this
