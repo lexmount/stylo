@@ -4,7 +4,7 @@
 use super::*;
 use crate::derives::ToShmem;
 use crate::properties::{CSSWideKeyword, SpecifiedUnit};
-use crate::typed_om::expression::{MathOperator, NumericNode};
+use crate::typed_om::expression::{MathOperator, NumericNode, NumericUnit};
 use crate::typed_om::{ImageValue, NumericValue, TypedValue};
 use servo_arc::Arc;
 use std::ops::ControlFlow;
@@ -117,6 +117,15 @@ impl ParsedCssomProperty {
             Parser::new(text).next().ok()?;
             Self::parse_value(property.clone(), text, false, context)
         };
+        let parse_calculation = |nodes: &[NumericNode]| {
+            let expression = TypedCalculation::new(nodes, remaining)?;
+            Self::parse_value(
+                property.clone(),
+                expressions::CALC,
+                false,
+                &context.with_typed_math(&expression),
+            )
+        };
         let single = |decl| Self {
             property: property.clone(),
             importance: Importance::Normal,
@@ -149,8 +158,8 @@ impl ParsedCssomProperty {
                 let mut parsed = if let Some(decl) = direct {
                     single(decl)
                 } else {
-                    // More complex grammars and deferred range checks use the
-                    // property parser, preserving the original double.
+                    // Composite grammars may accept a scalar without a calculation.
+                    // Keep the CSSUnitValue representation when they do.
                     let suffix = match unit.as_str() {
                         "number" => "",
                         "percent" => "%",
@@ -158,11 +167,17 @@ impl ParsedCssomProperty {
                         _ => return None,
                     };
                     let text = format!("{value}{suffix}");
-                    parse(&text).or_else(|| {
+                    Self::parse_value(property.clone(), &text, false, context).or_else(|| {
+                        // A range-restricted value defers clamping to computed
+                        // value time. Reuse the native math path for its operand.
+                        let parsed = parse_calculation(&[NumericNode::Unit(NumericUnit {
+                            value,
+                            unit: unit.clone(),
+                        })])?;
                         let (canonical, ratio) = canonical_unit(unit);
                         source.value = original * ratio;
                         source.unit = canonical.into();
-                        parse(&format!("calc({text})"))
+                        Some(parsed)
                     })?
                 };
                 let TypedValue::Numeric(numeric) = parsed.single_typed_item()? else {
@@ -194,13 +209,7 @@ impl ParsedCssomProperty {
             },
             TypedInput::Math(nodes) => {
                 let id = property.longhand_id()?;
-                let expression = TypedCalculation::new(nodes, remaining)?;
-                let mut parsed = Self::parse_value(
-                    property.clone(),
-                    expressions::CALC,
-                    false,
-                    &context.with_typed_math(&expression),
-                )?;
+                let mut parsed = parse_calculation(nodes)?;
                 let TypedValue::Numeric(value) = parsed.single_typed_item()? else {
                     return None;
                 };
@@ -321,6 +330,33 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(typed.value(), parsed.value(), "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn deferred_scalars_share_the_native_math_grammar() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        with_detached_style_context(|context| {
+            for (name, value, unit, text) in [
+                ("width", -1.25, "cm", "calc(-1.25cm)"),
+                ("min-height", -2.5, "percent", "calc(-2.5%)"),
+                ("animation-duration", -1.25, "ms", "calc(-1.25ms)"),
+                ("order", 1.5, "number", "calc(1.5)"),
+            ] {
+                let native = ParsedCssomProperty::from_typed(
+                    name,
+                    &[scalar(value, unit)],
+                    false,
+                    None,
+                    context,
+                )
+                .unwrap_or_else(|| panic!("{name}"));
+                let parsed = ParsedCssomProperty::parse(name, text, false, context).unwrap();
+                assert_eq!(
+                    native.declarations.declarations[0], parsed.declarations.declarations[0],
+                    "{name}"
+                );
             }
         });
     }
