@@ -4,17 +4,12 @@
 //! Stylo while accepting the small set of runtime facts that Moli can
 //! provide without a full layout engine.
 
-use std::borrow::Cow;
 use std::sync::Once;
 
-use cssparser::{Parser, Token};
-use style_traits::ParsingMode;
+use cssparser::Parser;
 
 use crate::{
-    context::QuirksMode,
-    custom_properties::AttrTaint,
-    parser::ParserContext,
-    stylesheets::{CssRuleType, Namespaces, Origin, UrlExtraData},
+    moli_declaration_block::with_detached_style_context,
     values::{
         generics::calc::{CalcUnits, MinMaxOp, ModRemOp, RoundingStrategy},
         specified::{
@@ -374,27 +369,14 @@ fn resolve_unitless_length(raw: &str, unitless: UnitlessLength) -> Option<f64> {
 
 fn parse_stylo_numeric_node(raw: &str, units: CalcUnits) -> Option<CalcNode> {
     ensure_moli_numeric_prefs();
-    // CalcNode::parse is Stylo's public numeric AST boundary. Wrapping plain
-    // dimensions and percentages in calc() lets this adapter use that same
-    // boundary without unpacking NumericUnion's private storage variants.
-    let wrapped = format!("calc({})", raw.trim());
-    with_stylo_numeric_context(ParsingMode::DEFAULT, |context| {
-        let input = &wrapped;
-        let mut parser = Parser::new(input);
-        let _location = parser.current_source_location();
-        let token = parser.next().ok()?.clone();
-        let Token::Function(name) = token else {
-            return None;
-        };
-        let function = CalcNode::math_function(context, &name).ok()?;
-        let node =
-            CalcNode::parse(context, &mut parser, function, CalcParseFlags::new(units)).ok()?;
-        parser.expect_exhausted().ok()?;
-        if !units.contains(node.unit().ok()?) {
-            return None;
-        }
-        Some(node)
-    })?
+    with_detached_style_context(|context| {
+        let node = Parser::new(raw.trim())
+            .parse_entirely(|input| {
+                CalcNode::parse_argument(context, input, CalcParseFlags::new(units))
+            })
+            .ok()?;
+        units.contains(node.unit().ok()?).then_some(node)
+    })
 }
 
 fn ensure_moli_numeric_prefs() {
@@ -402,25 +384,6 @@ fn ensure_moli_numeric_prefs() {
     ENABLE.call_once(|| {
         static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
     });
-}
-
-fn with_stylo_numeric_context<R>(
-    parsing_mode: ParsingMode,
-    f: impl FnOnce(&ParserContext) -> R,
-) -> Option<R> {
-    let url_data = UrlExtraData::from(url::Url::parse("about:blank").ok()?);
-    let context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(CssRuleType::Style),
-        parsing_mode,
-        QuirksMode::NoQuirks,
-        Cow::Owned(Namespaces::default()),
-        None,
-        None,
-        AttrTaint::default(),
-    );
-    Some(f(&context))
 }
 
 fn eval_calc_node(
@@ -697,20 +660,6 @@ fn resolve_no_calc_length(length: &NoCalcLength, context: CssNumericContext) -> 
     }
 }
 
-pub fn starts_with_supported_math_function(raw: &str) -> bool {
-    let input = raw.trim();
-    let mut parser = Parser::new(input);
-    with_stylo_numeric_context(ParsingMode::DEFAULT, |context| {
-        let _location = parser.current_source_location();
-        matches!(
-            parser.next(),
-            Ok(Token::Function(name))
-                if CalcNode::math_function(context, name).is_ok()
-        )
-    })
-    .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -718,7 +667,6 @@ mod tests {
         UnitlessAngle, UnitlessLength, css_number_value_is_supported, css_time_value_is_supported,
         parse_angle_degrees, parse_number, parse_px_length, resolve_css_number,
         resolve_css_numeric, resolve_length_percentage, resolve_time_seconds,
-        starts_with_supported_math_function,
     };
 
     fn assert_close(actual: f64, expected: f64) {
@@ -733,17 +681,16 @@ mod tests {
         use crate::parser::Parse;
         use crate::values::specified::Percentage;
         use cssparser::Parser;
-        use style_traits::{ParsingMode, ToCss};
+        use style_traits::ToCss;
 
-        super::with_stylo_numeric_context(ParsingMode::DEFAULT, |context| {
+        super::with_detached_style_context(|context| {
             let mut input = Parser::new("clamp(50%, 80%, 70%)");
             let value = Percentage::parse(context, &mut input).unwrap();
             input.expect_exhausted().unwrap();
             assert_eq!(value.to_css_string(), "clamp(50%, 80%, 70%)");
             assert_eq!(value.resolve(), Some(0.7));
             assert_eq!(value.to_css_string(), "clamp(50%, 80%, 70%)");
-        })
-        .unwrap();
+        });
     }
 
     #[test]
@@ -751,9 +698,8 @@ mod tests {
         use crate::parser::Parse;
         use crate::values::specified::LengthPercentage;
         use cssparser::Parser;
-        use style_traits::ParsingMode;
 
-        super::with_stylo_numeric_context(ParsingMode::DEFAULT, |context| {
+        super::with_detached_style_context(|context| {
             for (css, valid) in [
                 ("calc(5px / 2)", true),
                 ("calc((10% + 1em) * 0.5)", true),
@@ -766,8 +712,7 @@ mod tests {
                     .and_then(|value| input.expect_exhausted().map(|_| value).map_err(Into::into));
                 assert_eq!(parsed.is_ok(), valid, "{css}");
             }
-        })
-        .unwrap();
+        });
     }
 
     #[test]
@@ -818,9 +763,17 @@ mod tests {
     }
 
     #[test]
+    fn numeric_arguments_consume_exactly_the_source() {
+        let length = |source| parse_px_length(source, UnitlessLength::ZeroOnly);
+        assert_eq!(length(" 3px "), Some(3.0));
+        assert_eq!(length("min(5px, calc(1px + 2px))"), Some(3.0));
+        for invalid in ["", "1px 2px", "1px)", "2px, 3px", "1s", "min(3px, 2px))"] {
+            assert_eq!(length(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
     fn css_math_uses_stylo_parser_for_extended_functions_and_unit_algebra() {
-        assert!(starts_with_supported_math_function("calc(1px + 2px)"));
-        assert!(starts_with_supported_math_function("round(up, 2.2px, 1px)"));
         assert_close(
             parse_px_length("abs(-2px)", UnitlessLength::ZeroOnly).unwrap(),
             2.0,
