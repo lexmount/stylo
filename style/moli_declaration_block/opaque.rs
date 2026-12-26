@@ -5,6 +5,7 @@ use super::*;
 use crate::properties::{ComputedValues, LonghandId};
 use std::ops::ControlFlow;
 
+mod resolved;
 mod urls;
 
 /// Only Stylo can construct a snapshot of declarations valid for a property.
