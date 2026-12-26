@@ -70,11 +70,11 @@ use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::{CascadeInputs, SharedStyleContext, StyleContext};
 use crate::dom::{SendElement, TElement, TNode};
 use crate::properties::ComputedValues;
+use crate::scoped_tls::{BufferSlot, ScopedBuffer};
 use crate::selector_map::RelevantAttributes;
 use crate::style_resolver::{PrimaryStyle, ResolvedElementStyles};
 use crate::stylist::Stylist;
 use crate::values::AtomIdent;
-use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use selectors::matching::{NeedsSelectorFlags, SelectorCaches, VisitedHandlingMode};
 use smallbitvec::SmallBitVec;
 use smallvec::SmallVec;
@@ -535,7 +535,7 @@ impl<E: TElement> SharingCache<E> {
     }
 }
 
-/// Style sharing caches are are large allocations, so we store them in thread-local
+/// Style sharing caches are large allocations, so we store them in thread-local
 /// storage such that they can be reused across style traversals. Ideally, we'd just
 /// stack-allocate these buffers with uninitialized memory, but right now rustc can't
 /// avoid memmoving the entire cache during setup, which gets very expensive. See
@@ -549,11 +549,18 @@ impl<E: TElement> SharingCache<E> {
 /// [2] https://github.com/rust-lang/rust/issues/13707
 type SharingCache<E> = SharingCacheBase<StyleSharingCandidate<E>>;
 type TypelessSharingCache = SharingCacheBase<StyleSharingCandidate<usize>>;
+type SharingCaches = [TypelessSharingCache; SHARING_MAX_LEVELS];
 
 thread_local! {
-    // See the comment on bloom.rs about why do we leak this.
-    static SHARING_CACHE_KEY: &'static AtomicRefCell<[TypelessSharingCache; SHARING_MAX_LEVELS]> =
-        Box::leak(Default::default());
+    static SHARING_CACHE_KEY: BufferSlot<SharingCaches> = Default::default();
+}
+
+// Keep initialization of the large array off the insertion path's stack.
+#[inline(never)]
+fn take_sharing_caches() -> ScopedBuffer<SharingCaches> {
+    let caches = ScopedBuffer::take(&SHARING_CACHE_KEY);
+    debug_assert!(caches.iter().all(|c| c.is_empty()));
+    caches
 }
 
 /// A set of LRU caches of the last few nodes seen, one per DOM depth, so that we can try to
@@ -566,9 +573,9 @@ thread_local! {
 /// Note that these caches only live for the duration of one traversal so storing nodes here
 /// temporarily is safe.
 pub struct StyleSharingCache<E: TElement> {
-    /// The per-depth LRU caches, with the type cast away to allow persisting the allocation across
-    /// traversals.
-    cache_typeless: AtomicRefMut<'static, [TypelessSharingCache; SHARING_MAX_LEVELS]>,
+    /// Acquire the per-depth caches on first insertion. Disabled sharing and
+    /// lookups in an empty traversal never need storage.
+    cache_typeless: Option<ScopedBuffer<SharingCaches>>,
     /// Bind this structure to the lifetime of E, since that's what we effectively store.
     marker: PhantomData<SendElement<E>>,
 }
@@ -586,18 +593,14 @@ impl<E: TElement> Default for StyleSharingCache<E> {
 }
 
 impl<E: TElement> StyleSharingCache<E> {
-    fn cache_mut_at(&mut self, index: usize) -> &mut SharingCache<E> {
-        let base: &mut TypelessSharingCache = &mut self.cache_typeless[index % SHARING_MAX_LEVELS];
+    fn cache_mut_at(caches: &mut SharingCaches, index: usize) -> &mut SharingCache<E> {
+        let base = &mut caches[index % SHARING_MAX_LEVELS];
+        // The layout is checked in new(). Only this traversal inserts E, and
+        // Drop clears every entry before the allocation can be reused.
         unsafe { mem::transmute(base) }
     }
 
-    /// Create a new style sharing candidate cache.
-
-    // Forced out of line to limit stack frame sizes after extra inlining from
-    // https://github.com/rust-lang/rust/pull/43931
-    //
-    // See https://github.com/servo/servo/pull/18420#issuecomment-328769322
-    #[inline(never)]
+    /// Create an empty style sharing candidate cache.
     pub fn new() -> Self {
         assert_eq!(
             mem::size_of::<SharingCache<E>>(),
@@ -607,10 +610,8 @@ impl<E: TElement> StyleSharingCache<E> {
             mem::align_of::<SharingCache<E>>(),
             mem::align_of::<TypelessSharingCache>()
         );
-        let cache = SHARING_CACHE_KEY.with(|c| c.borrow_mut());
-        debug_assert!(cache.iter().all(|c| c.is_empty()));
         StyleSharingCache {
-            cache_typeless: cache,
+            cache_typeless: None,
             marker: PhantomData,
         }
     }
@@ -629,6 +630,10 @@ impl<E: TElement> StyleSharingCache<E> {
         dom_depth: usize,
         shared_context: &SharedStyleContext,
     ) {
+        if shared_context.options.disable_style_sharing_cache {
+            return;
+        }
+
         let parent = match element.traversal_parent() {
             Some(element) => element,
             None => {
@@ -674,7 +679,8 @@ impl<E: TElement> StyleSharingCache<E> {
         );
         debug_assert_eq!(element.as_node().depth(), dom_depth);
 
-        let cache = self.cache_mut_at(dom_depth);
+        let caches = self.cache_typeless.get_or_insert_with(take_sharing_caches);
+        let cache = Self::cache_mut_at(caches, dom_depth);
         if cache.dom_depth != dom_depth {
             debug!(
                 "Clearing cache because depth changed from {:?} to {:?}, element: {:?}",
@@ -695,8 +701,10 @@ impl<E: TElement> StyleSharingCache<E> {
 
     /// Clear the style sharing candidate cache (all depths).
     pub fn clear(&mut self) {
-        for c in &mut *self.cache_typeless {
-            c.clear();
+        if let Some(caches) = &mut self.cache_typeless {
+            for cache in caches.iter_mut() {
+                cache.clear();
+            }
         }
     }
 
@@ -731,7 +739,7 @@ impl<E: TElement> StyleSharingCache<E> {
 
         let dom_depth = bloom_filter.matching_depth();
         debug_assert_eq!(target.element.as_node().depth(), dom_depth);
-        let cache = self.cache_mut_at(dom_depth);
+        let cache = Self::cache_mut_at(self.cache_typeless.as_mut()?, dom_depth);
         if cache.dom_depth != dom_depth {
             debug!(
                 "{:?} Cannot share style: cache holds depth {:?}, not {:?}",
@@ -919,7 +927,7 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
-        let cache = self.cache_mut_at(dom_depth);
+        let cache = Self::cache_mut_at(self.cache_typeless.as_mut()?, dom_depth);
         if cache.dom_depth != dom_depth {
             return None;
         }
