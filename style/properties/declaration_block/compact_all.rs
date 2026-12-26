@@ -308,6 +308,32 @@ impl PropertyDeclarationBlock {
         (!text.is_empty()).then_some(text)
     }
 
+    /// Query the authored list without allocating a value or expanding `all`.
+    pub fn has_cssom_value(&self, property: &PropertyId) -> bool {
+        match property.as_shorthand() {
+            Ok(ShorthandId::All) if self.compact_all.is_some() => true,
+            Ok(shorthand) => self.has_cssom_shorthand(shorthand),
+            Err(id) => self.property_ids.contains(id),
+        }
+    }
+
+    /// Whether `cssom_shorthand_value` can reconstruct a shorthand from the
+    /// explicit longhands, including a shared pending substitution.
+    pub fn has_cssom_shorthand(&self, shorthand: ShorthandId) -> bool {
+        let Some(list) = self.shorthand_declarations(shorthand) else {
+            return false;
+        };
+        match shorthand.get_shorthand_appendable_value(&list) {
+            Some(AppendableValue::DeclarationsForShorthand(id, decls)) => {
+                id.has_longhands_value(decls)
+            },
+            Some(AppendableValue::Css(css)) => !css.is_empty(),
+            Some(AppendableValue::SystemFont(_)) => true,
+            Some(AppendableValue::Declaration(_)) => unreachable!("expected a shorthand"),
+            None => false,
+        }
+    }
+
     /// The declaration at an index, in the same order as CSSStyleDeclaration.
     pub fn cssom_declaration_at(&self, index: usize) -> Option<CssomDeclaration<'_>> {
         let offset = match &self.compact_all {
@@ -318,5 +344,85 @@ impl PropertyDeclarationBlock {
         Some(CssomDeclaration::Property(
             self.declarations.get(index - offset)?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::moli_declaration_block::with_detached_style_context;
+    use crate::properties::{parse_cssom_declaration_list, style_structs};
+
+    #[test]
+    fn typed_om_has_uses_only_representable_explicit_declarations() {
+        with_detached_style_context(|context| {
+            for (text, name, expected) in [
+                ("margin: 1px 2px", "margin", true),
+                ("margin-top: 1px", "margin", false),
+                ("margin: initial; margin-top: inherit", "margin", false),
+                ("margin: 1px; margin-top: 1px !important", "margin", false),
+                ("margin: var(--m)", "margin", true),
+                ("margin: var(--m); margin-top: var(--m)", "margin", false),
+                ("all: initial", "margin", false),
+                ("all: initial", "margin-left", false),
+                ("all: initial; margin: 2px", "all", true),
+                ("all: initial; margin: 2px", "margin", true),
+                ("all: var(--x)", "all", true),
+                ("gap: 2px", "grid-gap", true),
+                ("border: solid; border-top-color: red", "border", false),
+                (
+                    "background: none; background-size: auto, cover",
+                    "background",
+                    false,
+                ),
+            ] {
+                let block = parse_cssom_declaration_list(context, &mut Parser::new(text));
+                let id = PropertyId::parse_enabled_for_all_content(name).unwrap();
+                assert_eq!(block.has_cssom_value(&id), expected, "{text} / {name}");
+                if let Ok(shorthand) = id.as_shorthand() {
+                    assert_eq!(
+                        block.has_cssom_shorthand(shorthand),
+                        block.cssom_shorthand_value(shorthand).is_some(),
+                        "{text} / {name}",
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn typed_om_has_matches_each_enabled_shorthand_serializer() {
+        let style = ComputedValues::initial_values_with_font_override(
+            style_structs::Font::initial_values(),
+        );
+        for id in NonCustomPropertyId::iter().filter(|id| id.enabled_for_all_content()) {
+            let Some(shorthand) = id.as_shorthand() else {
+                continue;
+            };
+            let mut text = String::new();
+            style
+                .computed_or_resolved_property_value(id.to_property_id(), None, &mut text)
+                .unwrap();
+            assert_eq!(
+                shorthand.has_computed_value(),
+                !text.is_empty(),
+                "{shorthand:?}"
+            );
+            if shorthand == ShorthandId::All {
+                continue;
+            }
+            let declarations = shorthand
+                .longhands()
+                .map(|longhand| style.computed_or_resolved_declaration(longhand, None))
+                .collect::<Vec<_>>();
+            let refs = declarations.iter().collect::<Vec<_>>();
+            text.clear();
+            shorthand.longhands_to_css(&refs, &mut text).unwrap();
+            assert_eq!(
+                shorthand.has_longhands_value(&refs),
+                !text.is_empty(),
+                "{shorthand:?}"
+            );
+        }
     }
 }
