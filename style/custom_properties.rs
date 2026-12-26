@@ -2349,7 +2349,7 @@ fn substitute_internal<'a>(
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
     traversal: &mut SubstitutionTraversal,
-    attr_taint: Option<&mut AttrTaint>,
+    mut attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     #[cfg(feature = "moli")]
     if let Some(level) = variable_value.references.function_scope {
@@ -2358,7 +2358,7 @@ fn substitute_internal<'a>(
             ancestors: 0,
         });
     }
-    do_substitute_chunk(
+    let mut result = do_substitute_chunk(
         &variable_value.css,
         /* start = */ 0,
         /* end = */ variable_value.css.len(),
@@ -2371,8 +2371,17 @@ fn substitute_internal<'a>(
         &variable_value.references.refs,
         attribute_tracker,
         traversal,
-        attr_taint,
-    )
+        attr_taint.as_deref_mut(),
+    )?;
+    // A value committed by an animation can already be tainted even if
+    // substitution has removed every reference to the original attribute.
+    if variable_value.explicitly_attr_tainted {
+        result.attr_tainted = true;
+        if let Some(taint) = attr_taint {
+            *taint = AttrTaint::new_fully_tainted(result.css.len());
+        }
+    }
+    Ok(result)
 }
 
 /// Replace var(), env(), and attr() functions, returning the resulting CSS string.
