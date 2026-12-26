@@ -851,80 +851,118 @@ impl CustomAnimatedValue {
 
     pub(crate) fn from_declaration(
         declaration: &properties::CustomDeclaration,
-        context: &mut computed::Context,
+        context: &computed::Context,
+        attribute_tracker: &mut crate::dom::AttributeTracker,
+        mut lookup: Option<crate::custom_properties::PropertyDependencyLookup<'_>>,
     ) -> Option<Self> {
-        let computed_value = match declaration.value {
-            properties::CustomDeclarationValue::Unparsed(ref value) => Some({
-                debug_assert!(
-                    context.builder.stylist.is_some(),
-                    "Need a Stylist to get property registration!"
-                );
-                let registration = context
-                    .builder
-                    .stylist
-                    .unwrap()
-                    .get_custom_property_registration(&declaration.name);
-                if registration.is_universal() {
-                    // FIXME: Do we need to perform substitution here somehow?
-                    ComputedValue::universal(Arc::clone(value))
-                } else {
-                    let mut input = CSSParser::new(&value.css);
-                    SpecifiedValue::compute(
-                        &mut input,
-                        registration,
-                        None,
-                        &value.url_data,
-                        context,
-                        AllowComputationallyDependent::Yes,
-                        /* attr_taint */ Default::default(),
-                    )
-                    .unwrap_or_else(|_| ComputedValue::universal(Arc::clone(value)))
-                }
-            }),
-            properties::CustomDeclarationValue::Parsed(ref v) => Some(v.to_computed_value(context)),
-            properties::CustomDeclarationValue::CSSWideKeyword(keyword) => {
-                let stylist = context.builder.stylist.unwrap();
-                let registration = stylist.get_custom_property_registration(&declaration.name);
-                match keyword {
-                    CSSWideKeyword::Initial => stylist
-                        .get_custom_property_initial_values()
-                        .get(registration, &declaration.name),
-                    CSSWideKeyword::Inherit => context
-                        .builder
-                        .inherited_custom_properties()
-                        .get(registration, &declaration.name),
-                    CSSWideKeyword::Unset => {
-                        if registration.inherits() {
-                            context
-                                .builder
-                                .inherited_custom_properties()
-                                .get(registration, &declaration.name)
-                        } else {
-                            stylist
-                                .get_custom_property_initial_values()
-                                .get(registration, &declaration.name)
-                        }
-                    },
-                    // FIXME(emilio, bug 1533327): I think revert (and
-                    // revert-layer) handling is not fine here, but what to
-                    // do instead?
-                    //
-                    // Seems we'd need the computed value as if it was
-                    // revert, somehow. Returning `None` seems fine for now...
-                    //
-                    // Note that once this is fixed, this method should be
-                    // able to return `Self` instead of Option<Self>`.
-                    CSSWideKeyword::Revert
-                    | CSSWideKeyword::RevertRule
-                    | CSSWideKeyword::RevertLayer => return None,
-                }
-                .cloned()
+        use crate::custom_properties::{
+            PropertyDependencyLookup, custom_property_dependencies_ready,
+            substitute_with_property_lookup,
+        };
+
+        let name = &declaration.name;
+        let computed = |value| {
+            Some(Self {
+                name: name.clone(),
+                value: Some(value),
+            })
+        };
+        let value = match &declaration.value {
+            CustomDeclarationValue::Parsed(value) => {
+                return computed(value.to_computed_value(context));
+            },
+            CustomDeclarationValue::CSSWideKeyword(keyword) => {
+                return Self::from_keyword(name, *keyword, context);
+            },
+            CustomDeclarationValue::Unparsed(value) => value,
+        };
+
+        let stylist = context
+            .builder
+            .stylist
+            .expect("Need a Stylist to get property registration!");
+        let registration = stylist.get_custom_property_registration(name);
+        let universal = || computed(ComputedValue::universal(Arc::clone(value)));
+        if registration.is_universal() {
+            return universal();
+        }
+
+        // Resolve only the references selected by substitution. Their values
+        // can introduce relative units or discard an unused fallback.
+        let substitute = cfg!(feature = "moli") && value.has_references();
+        let resolved;
+        let (css, attr_taint) = if substitute {
+            let Ok(result) = substitute_with_property_lookup(
+                value,
+                &context.builder.substitution_functions,
+                stylist,
+                context,
+                attribute_tracker,
+                lookup
+                    .as_mut()
+                    .map(|lookup| &mut **lookup as PropertyDependencyLookup<'_>),
+            ) else {
+                return Self::from_keyword(name, CSSWideKeyword::Unset, context);
+            };
+            resolved = result.css;
+            (resolved.as_ref(), result.attr_taint)
+        } else {
+            (value.css.as_str(), AttrTaint::default())
+        };
+        let mut input = CSSParser::new(css);
+        if substitute && let Ok(keyword) = input.try_parse(CSSWideKeyword::parse) {
+            return Self::from_keyword(name, keyword, context);
+        }
+        if cfg!(feature = "moli")
+            && let Some(lookup) = lookup
+            && !custom_property_dependencies_ready(
+                registration,
+                value,
+                css,
+                context.is_root_element(),
+                lookup,
+            )
+        {
+            return None;
+        }
+
+        match SpecifiedValue::compute(
+            &mut input,
+            registration,
+            None,
+            &value.url_data,
+            context,
+            AllowComputationallyDependent::Yes,
+            attr_taint,
+        ) {
+            Ok(value) => computed(value),
+            Err(()) if substitute => Self::from_keyword(name, CSSWideKeyword::Unset, context),
+            Err(()) => universal(),
+        }
+    }
+
+    fn from_keyword(
+        name: &crate::custom_properties::Name,
+        keyword: CSSWideKeyword,
+        context: &computed::Context,
+    ) -> Option<Self> {
+        let stylist = context.builder.stylist.unwrap();
+        let registration = stylist.get_custom_property_registration(name);
+        let inherit = match keyword {
+            CSSWideKeyword::Initial => false,
+            CSSWideKeyword::Inherit => true,
+            CSSWideKeyword::Unset => registration.inherits(),
+            // FIXME(bug 1533327): Revert requires the value from an earlier cascade.
+            CSSWideKeyword::Revert | CSSWideKeyword::RevertRule | CSSWideKeyword::RevertLayer => {
+                return None;
             },
         };
-        Some(Self {
-            name: declaration.name.clone(),
-            value: computed_value,
-        })
+        let values = if inherit {
+            context.builder.inherited_custom_properties()
+        } else {
+            stylist.get_custom_property_initial_values()
+        };
+        Some(Self::from_computed(name, values.get(registration, name)))
     }
 
     pub(crate) fn to_declaration(&self) -> properties::PropertyDeclaration {

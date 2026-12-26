@@ -268,7 +268,7 @@ impl AnimationValue {
         )
     }
 
-    /// Resolves standard keyframe declarations with a lookup for pending animated dependencies.
+    /// Resolve keyframe declarations with a lookup for pending animated dependencies.
     pub fn from_declaration_with_property_lookup(
         decl: &PropertyDeclaration,
         context: &mut Context,
@@ -424,6 +424,8 @@ impl AnimationValue {
                 AnimationValue::Custom(CustomAnimatedValue::from_declaration(
                     declaration,
                     context,
+                    attribute_tracker,
+                    lookup,
                 )?)
             },
             _ => return None // non animatable properties will get included because of shorthands. ignore.
