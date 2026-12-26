@@ -66,7 +66,7 @@ fn channel<T: ColorComponentType>(
         ColorChannel::None => Some(ColorComponent::None),
         ColorChannel::Unit(v) => unit(v).map(ColorComponent::Value),
         ColorChannel::Math(nodes) => {
-            TypedCalculation::parse(nodes, context, remaining, |ctx, mut input| {
+            TypedCalculation::parse(nodes, context, remaining, false, |ctx, mut input| {
                 ColorComponent::parse(ctx, &mut input, false, ChannelKeyword::empty(), percentages)
                     .ok()
             })
