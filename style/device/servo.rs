@@ -181,7 +181,19 @@ impl Device {
         _element: Option<()>,
     ) -> NonNegativeLength {
         (match font.line_height {
-            // TODO: compute `normal` from the font metrics
+            #[cfg(feature = "moli")]
+            LineHeight::Normal => {
+                let size = font.font_size.used_size();
+                self.query_font_metrics(
+                    false,
+                    font,
+                    size,
+                    QueryFontMetricsFlags::USE_USER_FONT_SET,
+                    true,
+                )
+                .normal_line_height_or_default(size)
+            },
+            #[cfg(not(feature = "moli"))]
             LineHeight::Normal => CSSPixelLength::new(0.),
             LineHeight::Number(number) => font.font_size.computed_size() * number.0,
             LineHeight::Length(length) => length.0,

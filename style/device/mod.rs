@@ -168,9 +168,12 @@ impl Device {
             || previous.writing_mode != style.writing_mode
             || previous.get_font().clone_font_size() != font_size
             || line_height_likely_changed(Some(&previous), style))
+            // A normal root line height is a font metric. Resolve it along with
+            // rex/rch on first use, so publishing a root never forces font I/O.
+            && !(cfg!(feature = "moli") && font.clone_line_height().is_normal())
             && {
                 let line_height = self.calc_line_height(font, style.writing_mode, None).0;
-                #[cfg(feature = "servo")]
+                #[cfg(all(feature = "servo", not(feature = "moli")))]
                 let line_height = if font.clone_line_height().is_normal() {
                     use crate::values::specified::font::{
                         FONT_MEDIUM_LINE_HEIGHT_PX, FONT_MEDIUM_PX,
@@ -215,6 +218,16 @@ impl Device {
     /// Get the line height of the root element (for rlh)
     pub fn root_line_height(&self) -> Length {
         self.used_root_line_height.store(true, Ordering::Relaxed);
+        #[cfg(feature = "moli")]
+        if self
+            .root_style
+            .read()
+            .get_font()
+            .clone_line_height()
+            .is_normal()
+        {
+            self.ensure_root_font_metrics_updated();
+        }
         Length::new(f32::from_bits(
             self.root_line_height.load(Ordering::Relaxed),
         ))
@@ -312,6 +325,13 @@ impl Device {
         );
 
         let mut root_font_metrics_changed = false;
+        #[cfg(feature = "moli")]
+        if root_style.get_font().clone_line_height().is_normal() {
+            let height = root_font_metrics.normal_line_height_or_default(root_font_size);
+            let bits = root_effective_zoom.unzoom(height.px()).to_bits();
+            root_font_metrics_changed |=
+                self.root_line_height.swap(bits, Ordering::Relaxed) != bits;
+        }
         root_font_metrics_changed |= self.set_root_font_metrics_ex(
             root_effective_zoom.unzoom(root_font_metrics.x_height_or_default(root_font_size).px()),
         );

@@ -12,6 +12,9 @@ use crate::values::computed::Length;
 /// value of certain CSS units like `ex`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontMetrics {
+    /// The first available face's line spacing at the requested size.
+    #[cfg(feature = "moli")]
+    pub normal_line_height: Option<Length>,
     /// The x-height of the font.
     pub x_height: Option<Length>,
     /// The zero advance. This is usually writing mode dependent
@@ -33,6 +36,8 @@ pub struct FontMetrics {
 impl Default for FontMetrics {
     fn default() -> Self {
         FontMetrics {
+            #[cfg(feature = "moli")]
+            normal_line_height: None,
             x_height: None,
             zero_advance_measure: None,
             cap_height: None,
@@ -45,6 +50,14 @@ impl Default for FontMetrics {
 }
 
 impl FontMetrics {
+    /// Line spacing for normal line-height, retaining Servo's fallback if no face matched.
+    #[cfg(feature = "moli")]
+    pub fn normal_line_height_or_default(&self, size: Length) -> Length {
+        use crate::values::specified::font::{FONT_MEDIUM_LINE_HEIGHT_PX, FONT_MEDIUM_PX};
+        self.normal_line_height
+            .unwrap_or_else(|| size * (FONT_MEDIUM_LINE_HEIGHT_PX / FONT_MEDIUM_PX))
+    }
+
     /// Returns the x-height, computing a fallback value if not present
     pub fn x_height_or_default(&self, reference_font_size: Length) -> Length {
         // https://drafts.csswg.org/css-values/#ex
