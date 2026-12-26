@@ -477,7 +477,7 @@ impl ToComputedValue for specified::LengthPercentage {
                 specified::LengthPercentage::Length(ToComputedValue::from_computed_value(l))
             },
             Unpacked::Percentage(p) => {
-                specified::LengthPercentage::Percentage(NoCalcPercentage::new(p.0))
+                specified::LengthPercentage::Percentage(NoCalcPercentage::from_computed_value(&p))
             },
             Unpacked::Calc(c) => {
                 // We simplify before constructing the LengthPercentage if
