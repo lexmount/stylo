@@ -633,10 +633,19 @@ pub fn parse_declarations(css_text: &str) -> PropertyDeclarationBlock {
 
 /// Construct the parser context for a CSSOM style rule.
 pub fn style_context(url_data: &UrlExtraData, quirks_mode: QuirksMode) -> ParserContext<'_> {
+    author_rule_context(url_data, quirks_mode, CssRuleType::Style)
+}
+
+/// An author rule with an explicit base URL, outside a stylesheet namespace map.
+pub fn author_rule_context(
+    url_data: &UrlExtraData,
+    quirks_mode: QuirksMode,
+    rule: CssRuleType,
+) -> ParserContext<'_> {
     ParserContext::new(
         Origin::Author,
         url_data,
-        Some(CssRuleType::Style),
+        Some(rule),
         ParsingMode::DEFAULT,
         quirks_mode,
         Cow::Owned(Namespaces::default()),
@@ -646,10 +655,21 @@ pub fn style_context(url_data: &UrlExtraData, quirks_mode: QuirksMode) -> Parser
     )
 }
 
+/// Parse without a document. Share only the immutable URL. Parser state,
+/// including the random-function index, is local to each parse.
+pub fn detached_rule_context(rule: CssRuleType, mode: QuirksMode) -> ParserContext<'static> {
+    static BASE: std::sync::LazyLock<UrlExtraData> = std::sync::LazyLock::new(|| {
+        UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"))
+    });
+    author_rule_context(&BASE, mode, rule)
+}
+
 /// Run a standalone declaration parse in standards mode.
 pub fn with_detached_style_context<T>(f: impl FnOnce(&ParserContext<'_>) -> T) -> T {
-    let url_data = UrlExtraData::from(url::Url::parse("about:blank").unwrap());
-    f(&style_context(&url_data, QuirksMode::NoQuirks))
+    f(&detached_rule_context(
+        CssRuleType::Style,
+        QuirksMode::NoQuirks,
+    ))
 }
 
 #[cfg(test)]
