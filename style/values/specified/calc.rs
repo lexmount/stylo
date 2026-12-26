@@ -146,9 +146,14 @@ pub struct RandomRange {
 }
 
 impl RandomRange {
-    pub(crate) fn sample(&self, context: &computed::Context) -> f32 {
+    /// Resolve both bounds with the same units and font basis as the enclosing expression.
+    pub(crate) fn sample<L: CalcNodeLeaf>(
+        &self,
+        context: &computed::Context,
+        compute_leaf: impl Fn(&Leaf) -> L,
+    ) -> f32 {
         let resolve = |node: &CalcNode| {
-            node.to_computed_value(Some(context), None)
+            node.map_leaves(&compute_leaf)
                 .resolve()
                 .ok()
                 .and_then(|leaf| leaf.canonical_value())
@@ -229,7 +234,8 @@ impl Leaf {
             },
             Self::Random(range) => match context {
                 Some(cx) => {
-                    Self::new_from_typed_value(range.sample(cx), self.numeric_type()).unwrap()
+                    let value = range.sample(cx, |l| l.to_computed_value(Some(cx), None));
+                    Self::new_from_typed_value(value, self.numeric_type()).unwrap()
                 },
                 None => self.clone(),
             },

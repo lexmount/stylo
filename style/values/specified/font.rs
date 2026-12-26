@@ -1052,12 +1052,8 @@ impl FontSize {
                 size
             },
             FontSize::Length(LengthPercentage::Calc(ref calc)) => {
-                let (value, contains_length) = calc.to_computed_value_with_zoom(
-                    context,
-                    |abs| context.maybe_zoom_text(abs),
-                    base_size,
-                    line_height_base,
-                );
+                let (value, contains_length) =
+                    calc.compute_zoomed_with_units(context, base_size, line_height_base);
                 let size = value.resolve(base_size.resolve(context).computed_size());
                 if cfg!(feature = "moli") && !contains_length && value.has_percentage() {
                     info = KeywordInfo::relative(context, size, 1.);

@@ -804,32 +804,18 @@ impl PartialEq for CalcLengthPercentage {
 }
 
 impl specified::CalcLengthPercentage {
-    /// Compute the value and whether it contained a length before simplification.
-    pub(crate) fn to_computed_value_with_zoom<F>(
-        &self,
+    fn compute_leaf(
+        leaf: &specified::calc::Leaf,
         context: &Context,
-        zoom_fn: F,
-        base_size: FontBaseSize,
-        line_height_base: LineHeightBase,
-    ) -> (LengthPercentage, bool)
-    where
-        F: Fn(Length) -> Length,
-    {
+        compute_length: &impl Fn(specified::length::NoCalcLength) -> Length,
+    ) -> ComputedLeaf {
         use crate::values::specified::calc::Leaf;
 
-        let compute_leaf = |leaf: &Leaf| match *leaf {
+        match *leaf {
             Leaf::Percentage(p) => {
                 ComputedLeaf::Percentage(CalcPercentageLeaf::new(p.get(), p.hint))
             },
-            Leaf::Length(l) => ComputedLeaf::Length({
-                let result =
-                    l.to_computed_value_with_base_size(context, base_size, line_height_base);
-                if l.should_zoom_text() {
-                    zoom_fn(result)
-                } else {
-                    result
-                }
-            }),
+            Leaf::Length(l) => ComputedLeaf::Length(compute_length(l)),
             Leaf::Number(n) => ComputedLeaf::Number(n.get()),
             Leaf::Angle(a) => {
                 ComputedLeaf::Angle(specified::Angle::new(a).to_computed_value(context))
@@ -843,19 +829,27 @@ impl specified::CalcLengthPercentage {
             },
             Leaf::Random(ref range) => {
                 use crate::values::generics::calc::CalcNodeLeaf;
-                ComputedLeaf::new_from_typed_value(range.sample(context), leaf.numeric_type())
+                let value =
+                    range.sample(context, |l| Self::compute_leaf(l, context, compute_length));
+                ComputedLeaf::new_from_typed_value(value, leaf.numeric_type())
                     .expect("checked random range type")
             },
             Leaf::TreeCountingFunction(t) => {
                 ComputedLeaf::Number(t.to_computed_value(context) as f32)
             },
-        };
+        }
+    }
 
+    fn compute_with_lengths(
+        &self,
+        context: &Context,
+        compute_length: impl Fn(specified::length::NoCalcLength) -> Length,
+    ) -> (LengthPercentage, bool) {
         // A function such as random() can produce a length. Check its computed
         // type here, before new_calc folds away zero lengths like 100% + 0px.
         let mut contains_length = false;
         let node = self.0.node.map_leaves(|leaf| {
-            let computed = compute_leaf(leaf);
+            let computed = Self::compute_leaf(leaf, context, &compute_length);
             contains_length |= matches!(computed, ComputedLeaf::Length(_));
             computed
         });
@@ -866,6 +860,23 @@ impl specified::CalcLengthPercentage {
         )
     }
 
+    /// Return the zoomed value and whether it contained a length before simplification.
+    pub(crate) fn compute_zoomed_with_units(
+        &self,
+        context: &Context,
+        base_size: FontBaseSize,
+        line_height_base: LineHeightBase,
+    ) -> (LengthPercentage, bool) {
+        self.compute_with_lengths(context, |l| {
+            let result = l.to_computed_value_with_base_size(context, base_size, line_height_base);
+            if l.should_zoom_text() {
+                context.maybe_zoom_text(result)
+            } else {
+                result
+            }
+        })
+    }
+
     /// Compute font-size or line-height taking into account text-zoom if necessary.
     pub fn to_computed_value_zoomed(
         &self,
@@ -873,13 +884,8 @@ impl specified::CalcLengthPercentage {
         base_size: FontBaseSize,
         line_height_base: LineHeightBase,
     ) -> LengthPercentage {
-        self.to_computed_value_with_zoom(
-            context,
-            |abs| context.maybe_zoom_text(abs),
-            base_size,
-            line_height_base,
-        )
-        .0
+        self.compute_zoomed_with_units(context, base_size, line_height_base)
+            .0
     }
 
     /// Compute the value into pixel length as CSSFloat without context,
@@ -950,13 +956,8 @@ impl specified::CalcLengthPercentage {
 
     /// Compute the calc using the current font-size and line-height. (and without text-zoom).
     pub fn to_computed_value(&self, context: &Context) -> LengthPercentage {
-        self.to_computed_value_with_zoom(
-            context,
-            |abs| abs,
-            FontBaseSize::CurrentStyle,
-            LineHeightBase::CurrentStyle,
-        )
-        .0
+        self.compute_with_lengths(context, |l| l.to_computed_value(context))
+            .0
     }
 
     #[inline]
