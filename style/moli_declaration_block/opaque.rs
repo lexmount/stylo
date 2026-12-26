@@ -195,16 +195,6 @@ impl ComputedValues {
             })
         })
     }
-
-    pub fn computed_shorthand_style_value(&self, id: ShorthandId) -> Option<StyleMapValue> {
-        id.has_computed_value().then(|| {
-            StyleMapValue::shorthand(
-                id,
-                id.longhands()
-                    .map(|lh| self.computed_or_resolved_declaration(lh, None)),
-            )
-        })
-    }
 }
 
 #[cfg(test)]
@@ -237,7 +227,8 @@ mod tests {
                     ControlFlow::Continue(())
                 });
             } else if let Some(sh) = id.as_shorthand()
-                && let Some(StyleMapValue::Opaque(value)) = style.computed_shorthand_style_value(sh)
+                && sh.has_computed_value()
+                && let Some(StyleMapValue::Opaque(value)) = style.computed_map_shorthand(sh)
             {
                 let mut text = String::new();
                 style

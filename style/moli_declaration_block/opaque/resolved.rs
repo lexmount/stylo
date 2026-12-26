@@ -104,8 +104,21 @@ impl ComputedValues {
         let Some(form) = shorthand_form(self, id) else {
             return CssString::new();
         };
+        // A string read needs only the visible components. Typed writes
+        // also need the reset declarations and the other sides.
+        if matches!(form, Form::NoImage) {
+            return "none".into();
+        }
         let mut text = CssString::new();
-        let items = self.resolved_shorthand_declarations(id, form);
+        let items = if matches!(form, Form::Border) {
+            let mut context = self.shorthand_context(id);
+            id.longhands()
+                .take(3)
+                .map(|lh| self.computed_or_resolved_declaration(lh, Some(&mut context)))
+                .collect()
+        } else {
+            self.resolved_shorthand_declarations(id, form)
+        };
         if form.serialize(id, &items, &mut text).is_err() {
             text.clear();
         }
@@ -128,7 +141,11 @@ impl ComputedValues {
 
     pub fn computed_map_shorthand(&self, id: ShorthandId) -> Option<StyleMapValue> {
         if id.has_computed_value() {
-            return self.computed_shorthand_style_value(id);
+            return Some(StyleMapValue::shorthand(
+                id,
+                id.longhands()
+                    .map(|lh| self.computed_or_resolved_declaration(lh, None)),
+            ));
         }
         let form = shorthand_form(self, id)?;
         let items = self.resolved_shorthand_declarations(id, form);
@@ -144,6 +161,14 @@ impl ComputedValues {
         ))))
     }
 
+    fn shorthand_context(&self, shorthand: ShorthandId) -> crate::values::resolved::Context<'_> {
+        crate::values::resolved::Context {
+            style: self,
+            for_property: PropertyId::NonCustom(shorthand.into()),
+            current_longhand: None,
+        }
+    }
+
     fn resolved_shorthand_declarations(
         &self,
         shorthand: ShorthandId,
@@ -157,18 +182,11 @@ impl ComputedValues {
             };
             return reset.declarations.into_iter().collect();
         }
-        let mut context = crate::values::resolved::Context {
-            style: self,
-            for_property: PropertyId::NonCustom(shorthand.into()),
-            current_longhand: None,
-        };
+        let mut context = self.shorthand_context(shorthand);
         let mut declarations = shorthand
             .longhands()
             .filter(|&id| {
-                shorthand != ShorthandId::Border
-                    || !ShorthandId::BorderImage
-                        .longhands()
-                        .any(|image| image == id)
+                shorthand != ShorthandId::Border || !id.is_longhand_of(ShorthandId::BorderImage)
             })
             .map(|id| self.computed_or_resolved_declaration(id, Some(&mut context)))
             .collect::<SmallVec<[_; 10]>>();
@@ -273,11 +291,8 @@ fn uniform_border(style: &ComputedValues, shorthand: ShorthandId) -> bool {
         ),
     ]
     .map(|(id, width, line, color)| {
-        let context = crate::values::resolved::Context {
-            style,
-            for_property: PropertyId::NonCustom(shorthand.into()),
-            current_longhand: Some(id),
-        };
+        let mut context = style.shorthand_context(shorthand);
+        context.current_longhand = Some(id);
         (
             width.clone().to_resolved_value(&context),
             line,
