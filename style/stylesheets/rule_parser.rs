@@ -367,7 +367,7 @@ impl AtRuleType {
                 }
 
                 // The font feature value at-rules supported within @font-feature-values.
-                if cfg!(feature = "gecko") && FontFeatureValuesBlockType::from_name(name).is_some() {
+                if cfg!(any(feature = "gecko", feature = "moli")) && FontFeatureValuesBlockType::from_name(name).is_some() {
                     return Some(Self::FontFeatureValuesBlock);
                 }
 
@@ -1273,4 +1273,25 @@ impl<'a, 'i> RuleBodyItemParser<'i, (), StyleParseErrorKind> for NestedRuleParse
     fn parse_declarations(&self) -> bool {
         self.can_parse_declarations()
     }
+}
+
+#[cfg(all(test, feature = "moli"))]
+#[test]
+fn support_queries_recognize_nested_font_feature_rules() {
+    use crate::moli_declaration_block::with_detached_style_context;
+    use crate::moli_rule_tree::parse_stylesheet_rule_views;
+    with_detached_style_context(|context| {
+        for name in [
+            "swash",
+            "annotation",
+            "styleset",
+            "stylistic",
+            "character-variant",
+            "ornaments",
+        ] {
+            assert!(AtRuleType::is_supported(name, context), "{name}");
+        }
+        assert!(!AtRuleType::is_supported("not-a-feature", context));
+    });
+    assert!(parse_stylesheet_rule_views("@swash { a: 2 }").is_empty());
 }
