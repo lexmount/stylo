@@ -214,7 +214,7 @@ impl PropertyDeclarationBlock {
                     .iter()
                     .find(|declaration| declaration.id() == PropertyDeclarationId::Longhand(id));
                 Some(match explicit {
-                    Some(value) => value.to_css(dest),
+                    Some(value) => self.write_property_value(value, dest),
                     None => dest.write_str(all.css()),
                 })
             },
@@ -233,7 +233,7 @@ impl PropertyDeclarationBlock {
                         && (importance != all.importance || !all.matches_declaration(declaration))
                 });
         if serialize_expanded {
-            return self.with_compact_all_for_cascade().to_css(dest);
+            return self.serialize_declarations(self.with_compact_all_for_cascade(), dest);
         }
 
         let mut first = true;

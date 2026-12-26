@@ -668,6 +668,18 @@ impl PropertyDeclarationBlock {
         Some(list)
     }
 
+    fn write_property_value(
+        &self,
+        value: &PropertyDeclaration,
+        dest: &mut CssStringWriter,
+    ) -> fmt::Result {
+        #[cfg(feature = "moli")]
+        if let Some(exact) = self.underflow_css(value) {
+            return dest.write_str(&exact);
+        }
+        value.to_css(dest)
+    }
+
     /// Find the value of the given property in this block and serialize it
     ///
     /// <https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-getpropertyvalue>
@@ -691,7 +703,7 @@ impl PropertyDeclarationBlock {
 
         if let Some((value, _importance)) = self.get(longhand_or_custom) {
             // Step 2
-            value.to_css(dest)
+            self.write_property_value(value, dest)
         } else {
             // Step 3
             Ok(())
@@ -1313,6 +1325,16 @@ impl PropertyDeclarationBlock {
         if self.compact_all.is_some() {
             return self.serialize_compact_all(dest);
         }
+        self.serialize_declarations(self, dest)
+    }
+
+    // An expanded 'all' may supply the declarations. Specified precision
+    // belongs to the original block and must stay out of its cascade cache.
+    fn serialize_declarations(
+        &self,
+        declarations: &Self,
+        dest: &mut CssStringWriter,
+    ) -> fmt::Result {
         let mut is_first_serialization = true; // trailing serializations should have a prepended space
 
         // Step 1 -> dest = result list
@@ -1326,8 +1348,21 @@ impl PropertyDeclarationBlock {
         // attempted to serialize appear here.
         let mut already_serialized = NonCustomPropertyIdSet::new();
 
+        // Shorthands only see the f32 declarations. Serialize their affected
+        // longhands separately to avoid losing a nonzero value to rounding.
+        #[cfg(feature = "moli")]
+        let underflow: SmallVec<[_; 1]> = self.underflow_longhands().collect();
+        #[cfg(feature = "moli")]
+        for id in &underflow {
+            for shorthand in id.shorthands() {
+                already_serialized.insert(shorthand.into());
+            }
+        }
+
         // Step 3
-        'declaration_loop: for (declaration, importance) in self.declaration_importance_iter() {
+        'declaration_loop: for (declaration, importance) in
+            declarations.declaration_importance_iter()
+        {
             // Step 3.1
             let property = declaration.id();
             let longhand_id = match property {
@@ -1389,7 +1424,7 @@ impl PropertyDeclarationBlock {
                 //     If all properties that map to shorthand are not present
                 //     in longhands, continue with the steps labeled shorthand
                 //     loop.
-                if !self.property_ids.contains_all_longhands(&longhands) {
+                if !declarations.property_ids.contains_all_longhands(&longhands) {
                     continue;
                 }
 
@@ -1405,7 +1440,7 @@ impl PropertyDeclarationBlock {
                 // Step 3.4.4:
                 //    Append all CSS declarations in longhands that have a
                 //    property name that maps to shorthand to current longhands.
-                for (declaration, importance) in self.declaration_importance_iter() {
+                for (declaration, importance) in declarations.declaration_importance_iter() {
                     let longhand = match declaration.id() {
                         PropertyDeclarationId::Longhand(id) => id,
                         PropertyDeclarationId::Custom(..) => continue,
@@ -1554,6 +1589,14 @@ impl PropertyDeclarationBlock {
             let value = declaration
                 .with_variables_from_shorthand(ShorthandId::All)
                 .map_or(value, |all| AppendableValue::Css(&all.variable_value.css));
+            #[cfg(feature = "moli")]
+            let exact = if underflow.contains(&longhand_id) {
+                self.underflow_css(declaration)
+            } else {
+                None
+            };
+            #[cfg(feature = "moli")]
+            let value = exact.as_deref().map_or(value, AppendableValue::Css);
             append_serialization(
                 dest,
                 &property,

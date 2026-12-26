@@ -432,7 +432,14 @@ impl ParsedCssomProperty {
                     append_declaration_value(&mut value, appendable).ok()?;
                 }
             },
-            Err(id) => self.find_declaration(id)?.to_css(&mut value).ok()?,
+            Err(id) => {
+                let decl = self.find_declaration(id)?;
+                #[cfg(feature = "moli")]
+                if let Some(exact) = SpecifiedItem::underflow_css(decl, &self.specified_items) {
+                    return Some(exact);
+                }
+                decl.to_css(&mut value).ok()?;
+            },
         }
         Some(value)
     }

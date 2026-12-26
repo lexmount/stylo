@@ -161,24 +161,29 @@ impl ParsedCssomProperty {
                 } else {
                     // Composite grammars may accept a scalar without a calculation.
                     // Keep the CSSUnitValue representation when they do.
-                    let suffix = match unit.as_str() {
-                        "number" => "",
-                        "percent" => "%",
-                        s if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic()) => s,
-                        _ => return None,
-                    };
+                    let suffix = source.suffix()?;
                     let text = format!("{value}{suffix}");
-                    parse(&text).or_else(|| {
-                        // A range-restricted value defers clamping to computed
-                        // value time. Reuse the native math path for its operand.
-                        let parsed = parse_calculation(&[NumericNode::Unit(NumericUnit {
-                            value,
-                            unit: unit.clone(),
-                        })])?;
-                        let (canonical, ratio) = canonical_unit(unit);
-                        source = SpecifiedUnit::calculation(original * ratio, canonical.into());
-                        Some(parsed)
-                    })?
+                    parse(&text)
+                        .filter(|parsed| {
+                            !source.underflows()
+                                || parsed.accepts_nonzero(
+                                    &text,
+                                    0..text.len() - suffix.len(),
+                                    value,
+                                    context,
+                                )
+                        })
+                        .or_else(|| {
+                            // A range-restricted value defers clamping to computed
+                            // value time. Reuse the native math path for its operand.
+                            let parsed = parse_calculation(&[NumericNode::Unit(NumericUnit {
+                                value,
+                                unit: unit.clone(),
+                            })])?;
+                            let (canonical, ratio) = canonical_unit(unit);
+                            source = SpecifiedUnit::calculation(original * ratio, canonical.into());
+                            Some(parsed)
+                        })?
                 };
                 let TypedValue::Numeric(numeric) = parsed.single_typed_item()? else {
                     return None;
