@@ -108,10 +108,6 @@ pub mod moli_numeric;
 #[cfg(feature = "servo")]
 #[allow(missing_docs)]
 pub mod moli_rule_tree;
-/// Moli-facing transform parser hooks.
-#[cfg(feature = "servo")]
-#[allow(missing_docs)]
-pub mod moli_transform;
 pub mod parallel;
 pub mod parser;
 pub mod piecewise_linear;

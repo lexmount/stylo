@@ -18,7 +18,7 @@ use crate::values::specified::angle::Angle as SpecifiedAngle;
 use crate::values::specified::length::Length as SpecifiedLength;
 use crate::values::specified::length::LengthPercentage as SpecifiedLengthPercentage;
 use crate::values::specified::number::Number as SpecifiedNumber;
-use crate::values::{computed, CSSFloat};
+use crate::values::{CSSFloat, computed};
 use crate::{One, Zero, ZeroNoPercent};
 use euclid::default::{Rect, Transform3D};
 use std::fmt::{self, Write};
@@ -670,6 +670,21 @@ impl ToFloat for SpecifiedNumber {
     }
 }
 
+#[cfg(feature = "servo")]
+impl ToFloat for f64 {
+    #[inline]
+    fn to_f32(&self) -> Result<f32, ()> {
+        // Rotation axes still use f32. Preserve the CSS numeric range when
+        // narrowing a finite DOMMatrix component for vector normalization.
+        Ok(self.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32)
+    }
+
+    #[inline]
+    fn to_f64(&self) -> Result<f64, ()> {
+        Ok(*self)
+    }
+}
+
 impl ToFloat for computed::Number {
     #[inline]
     fn to_f32(&self) -> Result<f32, ()> {
@@ -686,7 +701,7 @@ impl<Angle, Number, Length, Integer, LoP> ToMatrix
     for TransformOperation<Angle, Number, Length, Integer, LoP>
 where
     Angle: Zero + ToRadians + Clone,
-    Number: PartialEq + Clone + ToFloat + ToFloat,
+    Number: PartialEq + Clone + ToFloat,
     Length: ToAbsoluteLength,
     LoP: Zero + ToAbsoluteLength + ZeroNoPercent,
 {
