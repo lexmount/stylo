@@ -3422,9 +3422,10 @@ where
                     state.insert(SelectorParsingState::AFTER_PART_LIKE);
                 } else {
                     state.insert(SelectorParsingState::AFTER_NON_ELEMENT_BACKED_PSEUDO);
-                    if p.is_before_or_after() {
-                        state.insert(SelectorParsingState::AFTER_BEFORE_OR_AFTER_PSEUDO);
-                    }
+                    state.set(
+                        SelectorParsingState::AFTER_BEFORE_OR_AFTER_PSEUDO,
+                        p.is_before_or_after(),
+                    );
                 }
                 if !p.accepts_state_pseudo_classes() {
                     state.insert(SelectorParsingState::AFTER_NON_STATEFUL_PSEUDO_ELEMENT);
@@ -4835,6 +4836,8 @@ pub mod tests {
         assert!(parse("::before::before").is_err());
         assert!(parse("::after::after").is_err());
         assert!(parse("::marker::marker").is_err());
+        assert!(parse("::before::marker::marker").is_err());
+        assert!(parse("::after::marker::marker").is_err());
     }
 
     #[test]
