@@ -165,6 +165,14 @@ impl TransitionBehavior {
 /// A specified value for the `animation-duration` property.
 pub type AnimationDuration = generics::GenericAnimationDuration<Time>;
 
+impl AnimationDuration {
+    /// A nonzero delay needs an explicit duration in the first time slot.
+    pub(crate) fn included_in_shorthand(&self, delay: &Time) -> bool {
+        use crate::Zero;
+        !delay.is_zero() || (!self.is_auto() && !self.is_zero())
+    }
+}
+
 impl Parse for AnimationDuration {
     #[cfg(feature = "moli")]
     fn from_typed_unit(

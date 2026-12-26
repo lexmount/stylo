@@ -2502,9 +2502,9 @@ pub mod font {
     use crate::properties::longhands::{font_family, font_size};
     use crate::properties::longhands::{
         font_feature_settings, font_kerning, font_language_override, font_optical_sizing,
-        font_size_adjust, font_style, font_variant_alternates, font_variant_caps, font_variant_east_asian,
-        font_variant_emoji, font_variant_ligatures, font_variant_numeric, font_variant_position,
-        font_variation_settings, font_weight, font_width,
+        font_size_adjust, font_style, font_variant_alternates, font_variant_caps,
+        font_variant_east_asian, font_variant_emoji, font_variant_ligatures, font_variant_numeric,
+        font_variant_position, font_variation_settings, font_weight, font_width,
     };
     #[cfg(feature = "gecko")]
     use crate::values::specified::font::SystemFont;
@@ -2701,19 +2701,8 @@ pub mod font {
                 return Ok(());
             }
 
-            let font_width = match self.font_width {
-                FontWidth::Keyword(kw) => *kw,
-                FontWidth::Width(percentage) => {
-                    let computed = match percentage.compute() {
-                        Some(v) => v,
-                        None => return Ok(()),
-                    };
-                    match FontWidthKeyword::from_percentage(computed.0) {
-                        Some(kw) => kw,
-                        None => return Ok(()),
-                    }
-                },
-                FontWidth::System(..) => return Ok(()),
+            let Some(font_width) = self.font_width.shorthand_keyword() else {
+                return Ok(());
             };
 
             if self.font_variant_caps != &font_variant_caps::get_initial_specified_value()
@@ -2731,9 +2720,7 @@ pub mod font {
                 dest.write_char(' ')?;
             }
 
-            if self.font_weight != &FontWeight::normal()
-                && self.font_weight != &FontWeight::from_gecko_keyword(400)
-            {
+            if !self.font_weight.is_shorthand_default() {
                 self.font_weight.to_css(dest)?;
                 dest.write_char(' ')?;
             }
@@ -3483,8 +3470,8 @@ pub mod animation {
                     dest.write_str(", ")?;
                 }
 
-                let has_duration = !self.animation_duration.0[i].is_auto()
-                    && !self.animation_duration.0[i].is_zero();
+                let has_duration =
+                    self.animation_duration.0[i].included_in_shorthand(&self.animation_delay.0[i]);
                 let has_timing_function = !self.animation_timing_function.0[i].is_ease();
                 let has_delay = !self.animation_delay.0[i].is_zero();
                 let has_iteration_count = !self.animation_iteration_count.0[i].is_one();
@@ -3499,7 +3486,7 @@ pub mod animation {
 
                 let mut writer = SequenceWriter::new(dest, " ");
 
-                if has_duration || has_delay {
+                if has_duration {
                     writer.item(&self.animation_duration.0[i])?;
                 }
 
@@ -3772,7 +3759,8 @@ pub mod mask {
                 let has_clip = *clip != Clip::BorderBox;
 
                 if !has_other && !has_position && !has_origin && !has_clip {
-                    return image.to_css(dest);
+                    image.to_css(dest)?;
+                    continue;
                 }
 
                 let mut writer = SequenceWriter::new(dest, " ");
