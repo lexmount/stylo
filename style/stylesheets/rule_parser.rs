@@ -10,7 +10,7 @@ use crate::derives::*;
 use crate::error_reporting::ContextualParseError;
 use crate::font_face::parse_font_face_block;
 use crate::media_queries::MediaList;
-use crate::parser::{NestingContext, Parse, ParserContext};
+use crate::parser::{Parse, ParserContext};
 use crate::properties::declaration_block::{
     DeclarationParserState, PropertyDeclarationBlock, parse_property_declaration_list,
 };
@@ -32,8 +32,7 @@ use crate::stylesheets::{
     CustomMediaCondition, CustomMediaRule, DocumentRule, FontFeatureValuesRule,
     FontPaletteValuesRule, KeyframesRule, MarginRule, MarginRuleType, MediaRule, NamespaceRule,
     NestedDeclarationsRule, PageRule, PageSelectors, PositionTryRule, RulesMutateError,
-    StartingStyleRule, StyleRule, StylesheetContents, StylesheetLoader, SupportsRule,
-    ViewTransitionRule,
+    StartingStyleRule, StyleRule, StylesheetLoader, SupportsRule, ViewTransitionRule,
 };
 use crate::values::computed::font::FamilyName;
 use crate::values::{CssUrl, CustomIdent, DashedIdent, KeyframesName};
@@ -45,9 +44,8 @@ use cssparser::{
 };
 use selectors::parser::{ParseRelative, SelectorList};
 use servo_arc::Arc;
-use std::borrow::Cow;
 use style_traits::arc_slice::ArcSlice;
-use style_traits::{ParseError, ParsingMode, StyleParseErrorKind};
+use style_traits::{ParseError, StyleParseErrorKind};
 
 /// The information we need particularly to do CSSOM insertRule stuff.
 pub struct InsertRuleContext<'a> {
@@ -246,50 +244,6 @@ pub(crate) fn stylesheet_parser(css: &str) -> Parser<'_> {
     // cssparser's default 75 blocks truncates valid deep @scope sheets.
     input.set_nested_block_limit(128);
     input
-}
-
-pub(crate) fn parse_nested_rule_block(
-    css: &str,
-    rule_type: CssRuleType,
-    parent_stylesheet_contents: &StylesheetContents,
-    shared_lock: &SharedRwLock,
-    containing_rule_types: CssRuleTypes,
-    parse_relative_rule_type: Option<CssRuleType>,
-    wants_first_declaration_block: bool,
-) -> NestedParseResult {
-    let url_data = &parent_stylesheet_contents.url_data;
-    let namespaces = &parent_stylesheet_contents.namespaces;
-    let mut context = ParserContext::new(
-        parent_stylesheet_contents.origin,
-        url_data,
-        None,
-        ParsingMode::DEFAULT,
-        parent_stylesheet_contents.quirks_mode,
-        Cow::Borrowed(&*namespaces),
-        None,
-        None,
-        /* attr_taint */ Default::default(),
-    );
-    context.nesting_context = NestingContext::new(containing_rule_types, parse_relative_rule_type);
-
-    let mut input = stylesheet_parser(css);
-    let mut parser = TopLevelRuleParser {
-        context,
-        shared_lock,
-        loader: None,
-        state: State::Body,
-        dom_error: None,
-        insert_rule_context: None,
-        allow_import_rules: AllowImportRules::No,
-        declaration_parser_state: Default::default(),
-        first_declaration_block: Default::default(),
-        wants_first_declaration_block: false,
-        error_reporting_state: Default::default(),
-        rules: Default::default(),
-    };
-    parser
-        .nested()
-        .parse_nested(&mut input, rule_type, wants_first_declaration_block)
 }
 
 #[derive(Clone, Debug, MallocSizeOf, ToShmem)]
@@ -647,9 +601,9 @@ impl<'a, 'i> QualifiedRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
 #[derive(Deref, DerefMut)]
 struct NestedRuleParser<'a, 'i>(TopLevelRuleParser<'a, 'i>);
 
-pub(crate) struct NestedParseResult {
-    pub(crate) first_declaration_block: PropertyDeclarationBlock,
-    pub(crate) rules: Vec<CssRule>,
+struct NestedParseResult {
+    first_declaration_block: PropertyDeclarationBlock,
+    rules: Vec<CssRule>,
 }
 
 impl<'a, 'i> NestedRuleParser<'a, 'i> {
@@ -1279,7 +1233,8 @@ impl<'a, 'i> RuleBodyItemParser<'i, (), StyleParseErrorKind> for NestedRuleParse
 #[test]
 fn support_queries_recognize_nested_font_feature_rules() {
     use crate::moli_declaration_block::with_detached_style_context;
-    use crate::moli_rule_tree::parse_stylesheet_rule_views;
+    use crate::moli_rule_tree::tests::parse_sheet;
+    use crate::stylesheets::StylesheetInDocument;
     with_detached_style_context(|context| {
         for name in [
             "swash",
@@ -1293,5 +1248,7 @@ fn support_queries_recognize_nested_font_feature_rules() {
         }
         assert!(!AtRuleType::is_supported("not-a-feature", context));
     });
-    assert!(parse_stylesheet_rule_views("@swash { a: 2 }").is_empty());
+    let sheet = parse_sheet("@swash { a: 2 }");
+    let guard = sheet.shared_lock.read();
+    assert!(sheet.contents(&guard).rules(&guard).is_empty());
 }

@@ -189,12 +189,13 @@ impl<'i> RuleBodyItemParser<'i, FunctionResult, StyleParseErrorKind> for BodyPar
 
 #[cfg(test)]
 mod tests {
-    use crate::moli_rule_tree::parse_stylesheet_rule_views;
-    use crate::stylesheets::CssRuleType;
+    use crate::moli_rule_tree::tests::parse_sheet;
+    use crate::shared_lock::ToCssWithGuard;
+    use crate::stylesheets::{CssRuleType, StylesheetInDocument};
 
     #[test]
     fn function_rules_recover_and_serialize_in_source_order() {
-        let rules = parse_stylesheet_rule_views(
+        let sheet = parse_sheet(
             r#"
             @function color() { result: no; }
             @function --ignored(42) { result: no; }
@@ -212,14 +213,25 @@ mod tests {
             div { content: "@function --quoted() {}"; }
         "#,
         );
+        let guard = sheet.shared_lock.read();
+        let rules = sheet.contents(&guard).rules(&guard);
         assert_eq!(rules.len(), 3);
-        assert_eq!(rules[0].rule_type, CssRuleType::Function);
+        assert_eq!(rules[0].rule_type(), CssRuleType::Function);
+        let serialized = rules[0].to_css_string(&guard);
         assert_eq!(
-            rules[0].css_text,
+            serialized,
             r#"@function --name() { result: "a;b"; @container (width > 1px) { result: 5px; } result: last; }"#
         );
-        assert_eq!(rules[1].css_text, "@function --empty() { result: ; }");
-        assert_eq!(rules[2].rule_type, CssRuleType::Style);
-        assert_eq!(parse_stylesheet_rule_views(&rules[0].css_text), rules[..1]);
+        assert_eq!(
+            rules[1].to_css_string(&guard),
+            "@function --empty() { result: ; }"
+        );
+        assert_eq!(rules[2].rule_type(), CssRuleType::Style);
+        let reparsed = parse_sheet(&serialized);
+        let guard = reparsed.shared_lock.read();
+        let [rule] = reparsed.contents(&guard).rules(&guard) else {
+            panic!("expected one function")
+        };
+        assert_eq!(rule.to_css_string(&guard), serialized);
     }
 }
