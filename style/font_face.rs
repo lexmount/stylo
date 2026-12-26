@@ -211,6 +211,23 @@ impl DescriptorId {
     }
 }
 
+/// CSSOM declaration lists accept a trailing priority. Validate it before
+/// updating a descriptor, so a malformed declaration leaves earlier values intact.
+pub(crate) fn parse_descriptor_value<'i, T>(
+    input: &mut Parser<'i>,
+    priority: Option<&mut bool>,
+    parse: impl FnOnce(&mut Parser<'i>) -> Result<T, ParseError>,
+) -> Result<T, ParseError> {
+    let Some(priority) = priority else {
+        return input.parse_entirely(parse);
+    };
+    let value = input.parse_until_before(Delimiter::Bang, parse)?;
+    let important = input.try_parse(parse_important).is_ok();
+    input.expect_exhausted()?;
+    *priority = important;
+    Ok(value)
+}
+
 impl FontFaceRule {
     /// Returns an empty rule.
     pub fn empty(source_location: SourceLocation) -> Self {
@@ -223,23 +240,16 @@ impl FontFaceRule {
 
     /// Sets a descriptor from a CSSOM declaration, keeping priority outside
     /// the parsed descriptor value.
-    pub fn set_cssom_descriptor_declaration<'i, 't>(
+    pub fn set_cssom_descriptor_declaration(
         &mut self,
         id: DescriptorId,
         context: &ParserContext,
         input: &mut Parser,
     ) -> Result<bool, ParseError> {
-        // Validate the priority before committing an otherwise valid value.
-        // The forgiving style setter continues after a malformed declaration.
-        let value =
-            input.parse_until_before(Delimiter::Bang, |input| -> Result<_, ParseError> {
-                let start = input.position();
-                input.expect_no_error_token()?;
-                Ok(input.slice_from(start))
-            })?;
-        let important = input.try_parse(parse_important).is_ok();
-        input.expect_exhausted()?;
-        let value_changed = self.descriptors.set(id, context, &mut Parser::new(value))?;
+        let mut important = false;
+        let value_changed =
+            self.descriptors
+                .set_with_priority(id, context, input, Some(&mut important))?;
         let priority_changed = self.set_descriptor_importance(id, important);
         Ok(value_changed || priority_changed)
     }
@@ -643,4 +653,30 @@ impl ToCssWithGuard for FontFaceRule {
         self.write_descriptors_to_css(&mut CssWriter::new(dest))?;
         dest.write_char('}')
     }
+}
+
+#[cfg(all(test, feature = "servo"))]
+#[test]
+fn cssom_source_lists_recover_per_item_before_validating_priority() {
+    crate::moli_font_face::with_font_face_context(|context| {
+        let rule = crate::moli_rule_tree::parse_font_face_cssom_style(
+            context,
+            "src: local(Foo), url(bad url), local(Qux) !important;\n\
+             src: local(Discarded) !invalid; font-family: 'A!B';",
+        );
+        assert_eq!(
+            rule.descriptors.src.as_ref().unwrap().to_css_string(),
+            "local(Foo), local(Qux)"
+        );
+        assert!(rule.descriptor_is_important(DescriptorId::Src));
+        assert_eq!(
+            rule.descriptors
+                .font_family
+                .as_ref()
+                .unwrap()
+                .name
+                .to_string(),
+            "A!B"
+        );
+    });
 }
