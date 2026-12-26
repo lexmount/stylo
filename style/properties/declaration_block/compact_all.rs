@@ -302,7 +302,8 @@ impl PropertyDeclarationBlock {
 
     /// Reconstruct an opaque shorthand from authored declarations only.
     /// Longhands implied by `all` are not entries in a specified style map.
-    pub fn cssom_shorthand_value(&self, shorthand: ShorthandId) -> Option<CssString> {
+    #[cfg(test)]
+    pub(crate) fn cssom_shorthand_value(&self, shorthand: ShorthandId) -> Option<CssString> {
         let mut text = CssString::new();
         self.write_explicit_shorthand(shorthand, &mut text).ok()?;
         (!text.is_empty()).then_some(text)
@@ -317,21 +318,47 @@ impl PropertyDeclarationBlock {
         }
     }
 
-    /// Whether `cssom_shorthand_value` can reconstruct a shorthand from the
+    /// Whether CSSOM can reconstruct a shorthand from the
     /// explicit longhands, including a shared pending substitution.
     pub fn has_cssom_shorthand(&self, shorthand: ShorthandId) -> bool {
-        let Some(list) = self.shorthand_declarations(shorthand) else {
-            return false;
-        };
-        match shorthand.get_shorthand_appendable_value(&list) {
-            Some(AppendableValue::DeclarationsForShorthand(id, decls)) => {
-                id.has_longhands_value(decls)
-            },
-            Some(AppendableValue::Css(css)) => !css.is_empty(),
-            Some(AppendableValue::SystemFont(_)) => true,
-            Some(AppendableValue::Declaration(_)) => unreachable!("expected a shorthand"),
-            None => false,
+        self.style_map_shorthand(shorthand, |_, _| ()).is_some()
+    }
+
+    /// Capture only the explicit longhands of a representable shorthand.
+    pub fn shorthand_style_value(
+        &self,
+        shorthand: ShorthandId,
+    ) -> Option<crate::moli_declaration_block::StyleMapValue> {
+        use crate::moli_declaration_block::{OpaqueValue, StyleMapValue};
+        self.style_map_shorthand(shorthand, |list, value| {
+            // System fonts expose a synthetic font-variant value. Its
+            // components must never escape as individual system-font tags.
+            if let AppendableValue::Css(css) = value
+                && matches!(list.first(), Some(PropertyDeclaration::SystemFont(_)))
+            {
+                return StyleMapValue::Opaque(OpaqueValue::text(css.to_owned()));
+            }
+            StyleMapValue::shorthand(shorthand, list.iter().copied().cloned())
+        })
+    }
+
+    fn style_map_shorthand<T>(
+        &self,
+        shorthand: ShorthandId,
+        read: impl FnOnce(&[&PropertyDeclaration], AppendableValue<'_, '_>) -> T,
+    ) -> Option<T> {
+        if shorthand == ShorthandId::All {
+            return None;
         }
+        let list = self.shorthand_declarations(shorthand)?;
+        let value = shorthand.get_shorthand_appendable_value(&list)?;
+        let available = match value {
+            AppendableValue::DeclarationsForShorthand(id, decls) => id.has_longhands_value(decls),
+            AppendableValue::Css(css) => !css.is_empty(),
+            AppendableValue::SystemFont(_) => true,
+            AppendableValue::Declaration(_) => unreachable!("expected a shorthand"),
+        };
+        available.then(|| read(&list, value))
     }
 
     /// The declaration at an index, in the same order as CSSStyleDeclaration.
