@@ -1000,6 +1000,46 @@ impl VariableValue {
         }
     }
 
+    /// A single decoded CSSVariableReferenceValue with no fallback. Preserve
+    /// the spelling needed for substitution without tokenizing it again.
+    #[cfg(feature = "moli")]
+    pub(crate) fn variable_reference(name: &str, url_data: &UrlExtraData) -> Option<Self> {
+        let normalized;
+        let name = if name.contains('\0') {
+            normalized = name.replace('\0', "\u{fffd}");
+            &normalized
+        } else {
+            name
+        };
+        let variable = custom_property_name_from_ident(name)?;
+        let mut css = String::with_capacity(name.len() + 5);
+        css.push_str("var(");
+        cssparser::serialize_identifier(name, &mut css).ok()?;
+        css.push(')');
+
+        let mut value = Self::new(
+            css,
+            url_data,
+            TokenSerializationType::Function,
+            TokenSerializationType::Function,
+        );
+        value.references.flags = ReferenceFlags::VAR;
+        value.references.refs = vec![SubstitutionFunctionReference {
+            name: SubstitutionFunctionName::Static(variable),
+            start: 0,
+            end: value.css.len(),
+            prev_token_type: TokenSerializationType::Nothing,
+            next_token_type: TokenSerializationType::Nothing,
+            fallback: None,
+            attribute_data: AttributeData {
+                kind: AttributeType::None,
+                namespace: ParsedNamespace::Known(Namespace::default()),
+            },
+            substitution_kind: SubstitutionFunctionKind::Var,
+        }];
+        Some(value)
+    }
+
     fn push(
         &mut self,
         css: &str,
@@ -2442,6 +2482,26 @@ mod tests {
         let input = css;
         let mut parser = Parser::new(input);
         VariableValue::parse(&mut parser, None, &url_data).unwrap()
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn standalone_variable_matches_parsed_reference_metadata() {
+        let url = UrlExtraData::from(url::Url::parse("https://example.test/").unwrap());
+        for name in ["--x", "--å 雪", "--a\0b", "--a), var(--b", "--\\", "--\n2"] {
+            let direct = VariableValue::variable_reference(name, &url).unwrap();
+            let parsed = parse_variable_value(&direct.css);
+            assert_eq!(direct.references, parsed.references, "{name}");
+            assert_eq!(direct.first_token_type, parsed.first_token_type);
+            assert_eq!(direct.last_token_type, parsed.last_token_type);
+            assert_eq!(
+                direct.explicitly_attr_tainted,
+                parsed.explicitly_attr_tainted
+            );
+        }
+        for name in ["", "--", "not-a-custom-property"] {
+            assert!(VariableValue::variable_reference(name, &url).is_none());
+        }
     }
 
     #[cfg(feature = "moli")]
