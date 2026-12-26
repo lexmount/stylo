@@ -1131,7 +1131,13 @@ impl CalcNode {
             values[i] = Some(node);
         }
         let result = values[0].take().ok_or_else(invalid)?;
-        result.numeric_type_as_calc_type().map_err(|_| invalid())?;
+        let ty = result.numeric_type_as_calc_type().map_err(|_| invalid())?;
+        // Only coerce the complete SVG coordinate. A number multiplied
+        // by a length is already a length, and its factors stay unitless.
+        if expression.number_as_px && ty == CalcType::Number {
+            let px = Self::dimension(context, flags, 1., "px")?;
+            return Ok(Self::Product(vec![result, px].into()));
+        }
         Ok(result)
     }
 

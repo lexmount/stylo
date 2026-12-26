@@ -19,6 +19,8 @@ pub(crate) struct TypedCalculation<'a> {
     pub nodes: &'a [NumericNode],
     pub order: Vec<usize>,
     pub uses: Vec<usize>,
+    /// SVG coordinates interpret a unitless result in user units.
+    pub number_as_px: bool,
 }
 
 impl<'a> TypedCalculation<'a> {
@@ -45,7 +47,12 @@ impl<'a> TypedCalculation<'a> {
             sizes[i] = (size, depth);
         }
         remaining.set(remaining.get().checked_sub(sizes[0].0)?);
-        Some(Self { nodes, order, uses })
+        Some(Self {
+            nodes,
+            order,
+            uses,
+            number_as_px: false,
+        })
     }
 }
 
