@@ -1,19 +1,16 @@
 //! Moli-facing font capabilities and `@font-face` parsing hooks.
 
-use std::borrow::Cow;
-
 use cssparser::Parser;
-use style_traits::ParsingMode;
 
 use crate::{
     context::QuirksMode,
-    custom_properties::AttrTaint,
     font_face::{
         FontFaceSourceFormat, FontFaceSourceFormatKeyword, FontFaceSourceTechFlags, SourceList,
         UrlSource,
     },
+    moli_declaration_block::detached_rule_context,
     parser::{Parse, ParserContext},
-    stylesheets::{CssRuleType, Namespaces, Origin, UrlExtraData},
+    stylesheets::CssRuleType,
 };
 
 /// Parse a source list for which the caller resolves relative URLs.
@@ -74,19 +71,10 @@ fn supports_legacy_format_hint(format: &str) -> bool {
 }
 
 pub(crate) fn with_font_face_context<R>(f: impl FnOnce(&ParserContext) -> R) -> R {
-    let url_data = UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"));
-    let context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(CssRuleType::FontFace),
-        ParsingMode::DEFAULT,
+    f(&detached_rule_context(
+        CssRuleType::FontFace,
         QuirksMode::NoQuirks,
-        Cow::Owned(Namespaces::default()),
-        None,
-        None,
-        AttrTaint::default(),
-    );
-    f(&context)
+    ))
 }
 
 #[cfg(test)]
