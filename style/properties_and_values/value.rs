@@ -405,7 +405,7 @@ impl<Component: Animate> Animate for Value<Component> {
         Ok(Value {
             v,
             url_data: self.url_data.clone(),
-            attr_tainted: self.attr_tainted,
+            attr_tainted: self.attr_tainted || other.attr_tainted,
         })
     }
 }
@@ -926,6 +926,9 @@ impl CustomAnimatedValue {
             return None;
         }
 
+        // URL validation consumes the ranges below. Keep the whole-value
+        // taint for later var() substitutions of the sampled property.
+        let attr_tainted = value.explicitly_attr_tainted || !attr_taint.is_empty();
         match SpecifiedValue::compute(
             &mut input,
             registration,
@@ -935,7 +938,10 @@ impl CustomAnimatedValue {
             AllowComputationallyDependent::Yes,
             attr_taint,
         ) {
-            Ok(value) => computed(value),
+            Ok(mut value) => {
+                value.attr_tainted |= attr_tainted;
+                computed(value)
+            },
             Err(()) if substitute => Self::from_keyword(name, CSSWideKeyword::Unset, context),
             Err(()) => universal(),
         }
@@ -996,6 +1002,36 @@ mod tests {
             AttrTaint::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn registered_interpolation_preserves_attr_taint_from_either_endpoint() {
+        let url_data = UrlExtraData::from(url::Url::parse("https://example.test/").unwrap());
+        let number = |n| {
+            ComputedValue::new(
+                ValueInner::Component(ComputedValueComponent::Number(n)),
+                url_data.clone(),
+            )
+        };
+        let clean = number(2.);
+        let mut tainted = number(6.);
+        tainted.attr_tainted = true;
+        let midpoint = |a: &ComputedValue, b| {
+            a.animate(b, Procedure::Interpolate { progress: 0.5 })
+                .unwrap()
+        };
+        assert!(!midpoint(&clean, &clean).attr_tainted);
+        for value in [midpoint(&clean, &tainted), midpoint(&tainted, &clean)] {
+            assert!(value.attr_tainted);
+            assert_eq!(
+                value.v,
+                ValueInner::Component(ComputedValueComponent::Number(4.))
+            );
+            let CustomDeclarationValue::Parsed(decl) = value.to_declared_value() else {
+                panic!("expected a registered declaration");
+            };
+            assert!(decl.attr_tainted);
+        }
     }
 
     #[test]
