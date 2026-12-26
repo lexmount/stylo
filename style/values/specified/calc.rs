@@ -1522,7 +1522,7 @@ impl CalcNode {
         })
     }
 
-    fn parse_argument(
+    pub(crate) fn parse_argument(
         context: &ParserContext,
         input: &mut Parser,
         flags: CalcParseFlags,
