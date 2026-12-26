@@ -215,7 +215,8 @@ impl ParsedCssomProperty {
             Some(prepared(declarations))
         };
         let calculation = |nodes: &[NumericNode]| {
-            let plan = TypedCalculation::new(nodes, remaining)?;
+            let mut plan = TypedCalculation::new(nodes, remaining)?;
+            plan.number_as_px = property.longhand_id().is_some_and(is_stroke_coordinate);
             numeric(NumericInput::calculation(context, &plan))
         };
         let color = |value| {
@@ -593,6 +594,46 @@ mod tests {
     }
 
     #[test]
+    fn stroke_math_keeps_unitless_operands_and_only_converts_numeric_results() {
+        use crate::typed_om::expression::NumericUnit;
+
+        static_prefs::set_pref!("layout.unimplemented", true);
+        with_detached_style_context(|context| {
+            let parse = |name, op, unit: &str| {
+                let nodes = vec![
+                    NumericNode::Math(op, vec![1, 2]),
+                    NumericNode::Unit(NumericUnit {
+                        value: 2.,
+                        unit: "number".into(),
+                    }),
+                    NumericNode::Unit(NumericUnit {
+                        value: 3.,
+                        unit: unit.into(),
+                    }),
+                ];
+                ParsedCssomProperty::from_typed(
+                    name,
+                    &[TypedInput::Math(nodes)],
+                    false,
+                    None,
+                    context,
+                )
+            };
+            for name in ["stroke-width", "stroke-dashoffset", "stroke-dasharray"] {
+                let sum = parse(name, MathOperator::Sum, "number").unwrap();
+                assert!(
+                    matches!(&sum.specified_items[0].input, RetainedInput::Specified(SpecifiedInput::Math(nodes))
+                    if matches!(&nodes[2], NumericNode::Unit(v) if v.unit == "number"))
+                );
+                assert!(parse(name, MathOperator::Product, "px").is_some());
+                assert!(parse(name, MathOperator::Sum, "px").is_none());
+                assert!(parse(name, MathOperator::Product, "s").is_none());
+            }
+            assert!(parse("width", MathOperator::Sum, "number").is_none());
+        });
+    }
+
+    #[test]
     fn native_units_share_the_specified_grammar() {
         static_prefs::set_pref!("layout.unimplemented", true);
         static_prefs::set_pref!("layout.columns.enabled", true);
@@ -793,7 +834,8 @@ mod tests {
                     continue;
                 }
                 let name = id.name();
-                // Unitless SVG stroke coordinates use user units.
+                // Typed OM interprets numbers in SVG stroke coordinates as
+                // user units, including when a calculation returns a number.
                 let stroke = PropertyId::parse(name, ctx)
                     .ok()
                     .and_then(|p| p.longhand_id())
@@ -803,7 +845,11 @@ mod tests {
                     if name == "shape-image-threshold" && text.contains('%') {
                         return None;
                     }
-                    let parsed = ParsedCssomProperty::parse(name, text, false, ctx);
+                    let parsed = if stroke {
+                        ParsedCssomProperty::parse_typed(name, text, ctx)
+                    } else {
+                        ParsedCssomProperty::parse(name, text, false, ctx)
+                    };
                     parsed.filter(|p| matches!(p.single_typed_item(), Some(TypedValue::Numeric(_))))
                 };
                 for (text, input) in &expressions {
@@ -848,19 +894,11 @@ mod tests {
                     });
                     let calc = format!("calc({text})");
                     let deferred = numeric(&calc);
-                    let scalar_css = if stroke && unit == "number" && literal.is_none() {
-                        numeric(&format!("calc({text} * 1px)"))
-                    } else {
-                        None
-                    };
                     check(
                         name,
                         text,
                         &scalar(value, unit),
-                        literal
-                            .as_ref()
-                            .or(scalar_css.as_ref())
-                            .or(deferred.as_ref()),
+                        literal.as_ref().or(deferred.as_ref()),
                     );
                     let sum = expression(Sum, &[(value, unit)]);
                     if let Some(parsed) = check(name, &calc, &sum, deferred.as_ref()) {
