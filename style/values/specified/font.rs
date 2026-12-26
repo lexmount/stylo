@@ -1052,19 +1052,18 @@ impl FontSize {
                 size
             },
             FontSize::Length(LengthPercentage::Calc(ref calc)) => {
-                let value = calc.to_computed_value_zoomed(context, base_size, line_height_base);
-                let basis = base_size.resolve(context).computed_size();
-                #[cfg(feature = "moli")]
-                {
-                    let mut percentage_only = true;
-                    let size = value.resolve_observing_lengths(basis, || percentage_only = false);
-                    if percentage_only {
-                        info = KeywordInfo::relative(context, size, 1.);
-                    }
-                    size
+                let mut percentage_only = true;
+                let value = calc.to_computed_value_zoomed_observing_lengths(
+                    context,
+                    base_size,
+                    line_height_base,
+                    || percentage_only = false,
+                );
+                let size = value.resolve(base_size.resolve(context).computed_size());
+                if cfg!(feature = "moli") && percentage_only {
+                    info = KeywordInfo::relative(context, size, 1.);
                 }
-                #[cfg(not(feature = "moli"))]
-                value.resolve(basis)
+                size
             },
             FontSize::Keyword(i) => {
                 if i.kw.is_math() {

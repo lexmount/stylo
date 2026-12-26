@@ -316,24 +316,10 @@ impl LengthPercentage {
     /// Resolves the percentage.
     #[inline]
     pub fn resolve(&self, basis: Length) -> Length {
-        self.resolve_observing_lengths(basis, || {})
-    }
-
-    /// Notify the caller of explicit lengths while resolving the math tree.
-    /// A zero length also makes a percentage expression a mixed length.
-    #[inline]
-    pub(crate) fn resolve_observing_lengths(
-        &self,
-        basis: Length,
-        mut on_length: impl FnMut(),
-    ) -> Length {
         match self.unpack() {
-            Unpacked::Length(l) => {
-                on_length();
-                l
-            },
+            Unpacked::Length(l) => l,
             Unpacked::Percentage(p) => (basis * p.0).normalized(),
-            Unpacked::Calc(c) => c.resolve_observing_lengths(basis, on_length),
+            Unpacked::Calc(c) => c.resolve(basis),
         }
     }
 
@@ -656,11 +642,6 @@ impl CalcLengthPercentage {
     /// Resolves the percentage.
     #[inline]
     pub fn resolve(&self, basis: Length) -> Length {
-        self.resolve_observing_lengths(basis, || {})
-    }
-
-    #[inline]
-    fn resolve_observing_lengths(&self, basis: Length, mut on_length: impl FnMut()) -> Length {
         // unwrap() is fine because the conversion below is infallible.
         if let ComputedLeaf::Length(px) = self
             .node
@@ -668,9 +649,6 @@ impl CalcLengthPercentage {
                 Ok(if let ComputedLeaf::Percentage(p) = leaf {
                     ComputedLeaf::Length(Length::new(basis.px() * p.get()))
                 } else {
-                    if matches!(leaf, ComputedLeaf::Length(_)) {
-                        on_length();
-                    }
                     leaf.clone()
                 })
             })
@@ -831,6 +809,7 @@ impl specified::CalcLengthPercentage {
         &self,
         context: &Context,
         zoom_fn: F,
+        mut on_length: impl FnMut(),
         base_size: FontBaseSize,
         line_height_base: LineHeightBase,
     ) -> LengthPercentage
@@ -844,6 +823,7 @@ impl specified::CalcLengthPercentage {
                 ComputedLeaf::Percentage(CalcPercentageLeaf::new(p.get(), p.hint))
             },
             Leaf::Length(l) => ComputedLeaf::Length({
+                on_length();
                 let result =
                     l.to_computed_value_with_base_size(context, base_size, line_height_base);
                 if l.should_zoom_text() {
@@ -883,9 +863,22 @@ impl specified::CalcLengthPercentage {
         base_size: FontBaseSize,
         line_height_base: LineHeightBase,
     ) -> LengthPercentage {
+        self.to_computed_value_zoomed_observing_lengths(context, base_size, line_height_base, || {})
+    }
+
+    /// Observe lengths before computed-value simplification folds away 0px.
+    /// The font-size cascade distinguishes pure percentages from mixed math.
+    pub(crate) fn to_computed_value_zoomed_observing_lengths(
+        &self,
+        context: &Context,
+        base_size: FontBaseSize,
+        line_height_base: LineHeightBase,
+        on_length: impl FnMut(),
+    ) -> LengthPercentage {
         self.to_computed_value_with_zoom(
             context,
             |abs| context.maybe_zoom_text(abs),
+            on_length,
             base_size,
             line_height_base,
         )
@@ -962,6 +955,7 @@ impl specified::CalcLengthPercentage {
         self.to_computed_value_with_zoom(
             context,
             |abs| abs,
+            || {},
             FontBaseSize::CurrentStyle,
             LineHeightBase::CurrentStyle,
         )

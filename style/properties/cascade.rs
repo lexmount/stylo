@@ -1227,6 +1227,12 @@ impl<'a> Cascade<'a> {
             if self.seen.longhands.contains(prop) {
                 continue;
             }
+            // Zoom already scaled the inherited size before the font family
+            // was resolved. Re-inheriting it as px here would undo the family
+            // adjustment and discard the basis needed by descendants.
+            if cfg!(feature = "moli") && prop == LonghandId::FontSize {
+                continue;
+            }
             let declaration = PropertyDeclaration::css_wide_keyword(prop, CSSWideKeyword::Inherit);
             unsafe {
                 self.do_apply_declaration(context, prop, &declaration);
@@ -1318,7 +1324,8 @@ impl<'a> Cascade<'a> {
 
                 let inherited = longhand_id.inherited();
                 let zoomed = !context.builder.effective_zoom_for_inheritance.is_one()
-                    && longhand_id.zoom_dependent();
+                    && longhand_id.zoom_dependent()
+                    && !(cfg!(feature = "moli") && longhand_id == LonghandId::FontSize);
                 match keyword {
                     CSSWideKeyword::Revert
                     | CSSWideKeyword::RevertLayer
