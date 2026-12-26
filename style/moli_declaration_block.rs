@@ -1918,6 +1918,12 @@ mod tests {
         assert!(single_longhand_block.property_priority("opacity"));
         assert_eq!(single_longhand_block.css_text(), "opacity: 0.5 !important;");
 
+        // These process-wide preferences also change in the grid, mask and
+        // rule-tree tests. Keep the set of longhands in `all` stable between
+        // building the update and serializing it on a parallel test runner.
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        static_prefs::set_pref!("layout.unimplemented", true);
+        static_prefs::set_pref!("layout.container-queries.enabled", true);
         let mut all_block = parse_declaration_block("display: block; color: red;");
         let entries = set_projection_entries(&mut all_block, "all", "inherit", false);
         assert_eq!(entries.len(), 1);
