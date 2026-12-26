@@ -757,6 +757,24 @@ impl ToCss for ShorthandId {
     }
 }
 
+// Handwritten shorthand serializers can reject a complete set of longhands
+// by emitting nothing. Run those checks only up to the first nonempty write.
+#[cfg(feature = "moli")]
+fn shorthand_writes_value(value: impl ToCss) -> bool {
+    struct FirstWrite(bool);
+    impl Write for FirstWrite {
+        fn write_str(&mut self, _: &str) -> fmt::Result {
+            // CssWriter filters empty strings before reaching this sink.
+            self.0 = true;
+            Err(fmt::Error)
+        }
+    }
+
+    let mut sink = FirstWrite(false);
+    let _ = value.to_css(&mut CssWriter::new(&mut sink));
+    sink.0
+}
+
 impl ShorthandId {
     /// Get the name for this shorthand property.
     #[inline]

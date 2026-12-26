@@ -1089,6 +1089,8 @@ pub enum ShorthandId {
     % endfor
 }
 
+type ComputedLonghandsSerializer = fn(&[String], &mut CssStringWriter) -> fmt::Result;
+
 impl ShorthandId {
     /// Get the longhand ids that form this shorthand.
     pub fn longhands(self) -> NonCustomPropertyIterator<LonghandId> {
@@ -1137,6 +1139,47 @@ impl ShorthandId {
         ];
 
         LONGHANDS_TO_CSS[self as usize](declarations, dest)
+    }
+
+    /// Whether the supplied longhands have a nonempty shorthand value.
+    /// The generated pair, rectangle and border grammars are total once
+    /// their required components are present. Other grammars can reject a
+    /// complete set (for example, unequal list lengths or reset-only values).
+    #[cfg(feature = "moli")]
+    pub fn has_longhands_value(self, declarations: &[&PropertyDeclaration]) -> bool {
+        match self {
+            Self::All => false,
+            % for shorthand in data.shorthands_except_all():
+            Self::${shorthand.camel_case} => shorthands::${shorthand.ident}::LonghandsToSerialize
+                ::from_iter(declarations.iter().copied())
+                % if shorthand.kind or shorthand.derive_serialize:
+                .is_ok(),
+                % else:
+                .is_ok_and(super::shorthand_writes_value),
+                % endif
+            % endfor
+        }
+    }
+
+    /// Whether Stylo provides a direct computed shorthand value. Each such
+    /// grammar emits a value for every computed style.
+    #[cfg(feature = "moli")]
+    pub fn has_computed_value(self) -> bool {
+        matches!(self, Self::TextDecoration | Self::WhiteSpace)
+            || self.computed_longhands_serializer().is_some()
+    }
+
+    fn computed_longhands_serializer(self) -> Option<ComputedLonghandsSerializer> {
+        match self {
+            % for shorthand in data.shorthands:
+            % if shorthand.kind == "four_sides":
+            Self::${shorthand.camel_case} => Some(serialize_four_sides_shorthand_values),
+            % elif shorthand.kind == "two_properties":
+            Self::${shorthand.camel_case} => Some(serialize_two_property_shorthand_values),
+            % endif
+            % endfor
+            _ => None,
+        }
     }
 
     /// Returns PropertyFlags for the given shorthand property.
@@ -1928,6 +1971,9 @@ impl ComputedValues {
             return self.computed_or_resolved_white_space_shorthand_value(context, dest);
         }
 
+        let Some(serialize) = shorthand.computed_longhands_serializer() else {
+            return Ok(());
+        };
         let mut values = Vec::new();
         for longhand in shorthand.longhands() {
             let mut value = String::new();
@@ -1938,23 +1984,7 @@ impl ComputedValues {
             values.push(value);
         }
 
-        match shorthand {
-            % for shorthand in data.shorthands:
-            % if shorthand.kind == "four_sides":
-            ShorthandId::${shorthand.camel_case} => {
-                serialize_four_sides_shorthand_values(&values, dest)
-            },
-            % elif shorthand.kind == "two_properties":
-            ShorthandId::${shorthand.camel_case} => {
-                serialize_two_property_shorthand_values(&values, dest)
-            },
-            % endif
-            % endfor
-            ShorthandId::TextDecoration => {
-                serialize_text_decoration_shorthand_values(&values, dest)
-            },
-            _ => Ok(()),
-        }
+        serialize(&values, dest)
     }
 
     fn computed_or_resolved_text_decoration_shorthand_value(
@@ -2214,37 +2244,6 @@ fn serialize_two_property_shorthand_values(
     }
     dest.write_char(' ')?;
     dest.write_str(&values[1])
-}
-
-fn serialize_text_decoration_shorthand_values(
-    values: &[String],
-    dest: &mut CssStringWriter,
-) -> fmt::Result {
-    let [color, line, style, ..] = values else {
-        return Ok(());
-    };
-    let mut first = true;
-    let mut write_part = |part: &str| -> fmt::Result {
-        if !first {
-            dest.write_char(' ')?;
-        }
-        first = false;
-        dest.write_str(part)
-    };
-
-    let is_solid_style = style == "solid";
-    let is_current_color = color.eq_ignore_ascii_case("currentcolor");
-    let is_none = line == "none";
-    if (is_solid_style && is_current_color) || !is_none {
-        write_part(line)?;
-    }
-    if !is_solid_style {
-        write_part(style)?;
-    }
-    if !is_current_color {
-        write_part(color)?;
-    }
-    Ok(())
 }
 
 #[cfg(feature = "servo")]
