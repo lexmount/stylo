@@ -59,9 +59,13 @@ impl OpaqueValue {
                 return ParsedCssomProperty::parse_typed_text(property.clone(), text, context);
             },
             Contents::Longhand(decl) => {
-                // An individual system font component has no standalone CSS value.
-                if matches!(decl, PropertyDeclaration::SystemFont(_))
-                    || decl.id().as_longhand()? != property.longhand_id()?
+                // System font and pending shorthand components have no
+                // standalone value. A variable authored directly on a
+                // longhand is reified as CSSUnparsedValue instead.
+                if matches!(
+                    decl,
+                    PropertyDeclaration::SystemFont(_) | PropertyDeclaration::WithVariables(_)
+                ) || decl.id().as_longhand()? != property.longhand_id()?
                 {
                     return None;
                 }
@@ -267,6 +271,21 @@ mod tests {
                     assert_eq!(written.find_declaration(decl.id()), Some(decl), "{name}");
                 }
             }
+        });
+    }
+
+    #[test]
+    fn pending_shorthand_components_have_no_standalone_value() {
+        with_detached_style_context(|context| {
+            let parsed = ParsedCssomProperty::parse_typed("margin", "var(--gap)", context).unwrap();
+            let id = PropertyDeclarationId::Longhand(LonghandId::MarginLeft);
+            let value = OpaqueValue::item(parsed.find_declaration(id).unwrap(), 0);
+            assert_eq!(value.css_text().as_deref(), Some(""));
+            let input = [TypedInput::Opaque(Arc::new(value))];
+            assert!(
+                ParsedCssomProperty::from_typed("margin-left", &input, false, None, context)
+                    .is_none()
+            );
         });
     }
 
