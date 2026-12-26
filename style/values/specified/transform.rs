@@ -732,7 +732,10 @@ mod dom_matrix_tests {
                 );
             }
             let rotation = parse("rotate3d(1e39, 0, 0, 90deg)").unwrap();
-            assert_eq!(rotation.0[0].to_3d_matrix(None).unwrap().m23, 1.0);
+            // Normalizing the axis and evaluating the rotation can round a
+            // quarter turn one ULP above 1.0 on Windows.
+            let m23 = rotation.0[0].to_3d_matrix(None).unwrap().m23;
+            assert!((m23 - 1.0).abs() <= f64::EPSILON, "m23 = {m23}");
             let clamped = parse("scale(1e999)").unwrap();
             assert_eq!(
                 clamped.0[0].to_3d_matrix(None).unwrap().m11,
