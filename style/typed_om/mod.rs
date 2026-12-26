@@ -733,8 +733,8 @@ pub type TransformValue = ThinVec<TransformComponent>;
 pub enum ImageValue {
     /// A specified image, including generated images.
     ///
-    /// Relative URLs are preserved and continue to resolve against the
-    /// originating stylesheet or document when later used.
+    /// Relative URLs retain their spelling so a Typed OM write can resolve
+    /// them in the destination declaration's URL context.
     Specified(SpecifiedImage),
 
     /// A computed image, including generated images.

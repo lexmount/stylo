@@ -39,6 +39,55 @@ use style_traits::{SpecifiedValueInfo, StyleParseErrorKind, ToCss};
 /// <https://drafts.csswg.org/css-images/#image-values>
 pub type Image = generic::Image<Gradient, SpecifiedUrl, Color, Percentage, Resolution>;
 
+#[cfg(feature = "moli")]
+impl ImageValue {
+    /// Keep the native tree, resolving each URL in the destination stylesheet
+    /// just as a declaration written there would. Computed URLs are absolute.
+    pub(crate) fn specified_for_write(
+        &self,
+        context: &ParserContext,
+        cors_mode: CorsMode,
+    ) -> Option<Image> {
+        use crate::values::computed::{Image as ComputedImage, ToComputedValue};
+
+        let mut image = match self {
+            // none is a CSSKeywordValue. light-dark() is resolved by computation.
+            Self::Specified(Image::None)
+            | Self::Computed(ComputedImage::None | ComputedImage::LightDark(_)) => return None,
+            Self::Specified(value) => value.clone(),
+            Self::Computed(value) => Image::from_computed_value(value),
+        };
+        let mut pending = smallvec::SmallVec::<[&mut Image; 4]>::new();
+        pending.push(&mut image);
+        while let Some(item) = pending.pop() {
+            match item {
+                Image::Url(url) => *url = url.for_typed_write(context, cors_mode)?,
+                Image::ImageSet(set) => pending.extend(set.items.iter_mut().map(|v| &mut v.image)),
+                Image::CrossFade(fade) => {
+                    if !cross_fade_enabled() {
+                        return None;
+                    }
+                    for item in fade.elements.iter_mut() {
+                        if let CrossFadeImage::Image(image) = &mut item.image {
+                            pending.push(image);
+                        }
+                    }
+                },
+                Image::LightDark(pair) => {
+                    if !crate::pref!("layout.css.light-dark.images.enabled", gecko = true) {
+                        return None;
+                    }
+                    pending.push(&mut pair.light);
+                    pending.push(&mut pair.dark);
+                },
+                Image::Gradient(_) | Image::PaintWorklet(_) | Image::Image(_) | Image::None => {},
+            }
+        }
+        drop(pending);
+        Some(image)
+    }
+}
+
 impl ToTyped for Image {
     fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
         dest.push(match self {

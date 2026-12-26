@@ -65,14 +65,16 @@ impl Deref for CssUrl {
 impl CssUrl {
     /// Try to parse a URL from a string value that is a valid CSS token for a
     /// URL.
-    ///
-    /// FIXME(emilio): Should honor CorsMode.
     pub(super) fn new_from_string(
         url: String,
         context: &ParserContext,
-        _cors_mode: CorsMode,
+        cors_mode: CorsMode,
     ) -> Self {
-        let serialization = Arc::new(url);
+        Self::resolve(Arc::new(url), context, cors_mode)
+    }
+
+    // FIXME(emilio): Should honor CorsMode.
+    fn resolve(serialization: Arc<String>, context: &ParserContext, _cors_mode: CorsMode) -> Self {
         // Per https://drafts.csswg.org/css-values-4/#url-empty
         // If the original url is empty, then the resolved url is considered invalid.
         let resolved = (!serialization.is_empty())
@@ -83,6 +85,27 @@ impl CssUrl {
             original: Some(serialization),
             resolved: resolved,
         }))
+    }
+
+    /// Resolve a specified Typed OM URL in the destination without copying
+    /// its spelling. Computed and canonical absolute URLs are independent
+    /// of the base, and can share the same data (including large data: URLs).
+    #[cfg(feature = "moli")]
+    pub(crate) fn for_typed_write(
+        &self,
+        context: &ParserContext,
+        cors_mode: CorsMode,
+    ) -> Option<Self> {
+        // A typed input has no textual spans for resolving partial taint.
+        if !context.attr_tainted_regions.is_empty() {
+            return None;
+        }
+        match &self.original {
+            Some(text) if self.as_str() != text.as_str() => {
+                Some(Self::resolve(text.clone(), context, cors_mode))
+            },
+            _ => Some(self.clone()),
+        }
     }
 
     /// Returns true if the URL is definitely invalid. For Servo URLs, we can
@@ -152,7 +175,9 @@ impl PartialEq for CssUrl {
         #[cfg(feature = "moli")]
         {
             let is_local = |url: &Self| {
-                url.original.as_ref().is_some_and(|text| text.starts_with('#'))
+                url.original
+                    .as_ref()
+                    .is_some_and(|text| text.starts_with('#'))
             };
             match (is_local(self), is_local(other)) {
                 (true, true) => return self.original == other.original,
@@ -175,6 +200,25 @@ mod tests {
     use crate::context::QuirksMode;
     use crate::moli_declaration_block::style_context;
     use crate::stylesheets::UrlExtraData;
+
+    #[test]
+    fn typed_urls_reuse_the_original_or_resolved_url_data() {
+        let base = UrlExtraData::from(Url::parse("https://example.test/page").unwrap());
+        let context = style_context(&base, QuirksMode::NoQuirks);
+        let write = |url: &CssUrl| url.for_typed_write(&context, CorsMode::None).unwrap();
+        let relative = CssUrl::new_for_testing("image.svg");
+        let rebased = write(&relative);
+        assert_eq!(rebased.as_str(), "https://example.test/image.svg");
+        assert!(Arc::ptr_eq(
+            relative.original.as_ref().unwrap(),
+            rebased.original.as_ref().unwrap(),
+        ));
+        let computed = CssUrl::for_cascade(rebased.url().unwrap().clone());
+        let absolute = CssUrl::new_for_testing("data:,a,b");
+        for url in [computed, absolute] {
+            assert!(Arc::ptr_eq(&url.0, &write(&url).0));
+        }
+    }
 
     #[test]
     fn url_equality_keeps_unresolved_spellings_and_local_fragments_distinct() {
