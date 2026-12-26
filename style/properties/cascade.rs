@@ -1087,8 +1087,11 @@ pub fn compute_custom_function_body<E: TElement>(
     let argument_url = caller_value
         .and_then(ComputedRegisteredValue::as_universal)
         .map(|value| &value.url_data);
-    let mut parent = function_variables(caller_variables);
-    parent.inherited.remove(caller_property);
+    let mut parent = caller_variables.clone();
+    parent.remove(
+        stylist.get_custom_property_registration(caller_property),
+        caller_property,
+    );
     let evaluator = CustomFunctionEvaluator {
         stylist,
         element,
@@ -1109,22 +1112,9 @@ pub fn compute_custom_function_body<E: TElement>(
             None,
             caller_value.is_some_and(|value| value.attr_tainted),
             &parent,
-            &parent,
+            None,
         )
         .map(|(css, _)| css)
-}
-
-fn function_variables(variables: &ComputedCustomProperties) -> ComputedCustomProperties {
-    let mut parent = ComputedCustomProperties {
-        inherited: variables.inherited.clone(),
-        non_inherited: Default::default(),
-    };
-    for index in 0..variables.non_inherited.len() {
-        if let Some((name, Some(value))) = variables.non_inherited.get_index(index) {
-            parent.inherited.insert(name, value.clone());
-        }
-    }
-    parent
 }
 
 fn compute_cascaded_custom_function<E: TElement>(
@@ -1216,7 +1206,6 @@ fn compute_cascaded_custom_function<E: TElement>(
             body,
         }))
     };
-    let parent = function_variables(bindings);
     let evaluator = CustomFunctionEvaluator {
         stylist,
         element,
@@ -1240,8 +1229,8 @@ fn compute_cascaded_custom_function<E: TElement>(
         Some(&arguments.url_data),
         namespaces,
         arguments.explicitly_attr_tainted,
-        &parent,
-        &parent,
+        bindings,
+        None,
     );
     caller.builder.add_flags(evaluator.flags.get());
     attributes.extend(evaluator.attributes.into_inner().finalize());
@@ -1282,7 +1271,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,
         argument_tainted: bool,
         parent: &ComputedCustomProperties,
-        caller_parent: &ComputedCustomProperties,
+        caller: Option<&computed::FunctionScope<'_>>,
     ) -> Result<(String, bool), ()> {
         let depth = self.depth.get();
         if depth >= 64 {
@@ -1310,7 +1299,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             namespaces,
             argument_tainted,
             parent,
-            caller_parent,
+            caller,
             &definition,
         );
         self.depth.set(depth);
@@ -1326,7 +1315,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,
         argument_tainted: bool,
         parent: &ComputedCustomProperties,
-        caller_parent: &ComputedCustomProperties,
+        caller: Option<&computed::FunctionScope<'_>>,
         definition: &CustomFunctionDefinition,
     ) -> Result<(String, bool), ()> {
         let Self {
@@ -1403,16 +1392,20 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             && let Some(caller) = self.caller_bindings
         {
             // The property containing the call is guaranteed-invalid in the function body.
-            inherited.to_mut().inherited.remove(&caller.probe.property);
+            let name = &caller.probe.property;
+            inherited
+                .to_mut()
+                .remove(stylist.get_custom_property_registration(name), name);
         }
         let mut parameter_values = ComputedCustomProperties::default();
         let mut conditions = RuleCacheConditions::default();
         let mut tree_counting = TreeCountingCaches::default();
-        let resolve_in_arguments =
-            |name: &Atom,
-             value: &VariableValue,
-             namespaces: Option<&FxHashMap<Prefix, Namespace>>,
-             bindings: &ComputedCustomProperties| {
+        let resolver = |scope| {
+            move |caller: &computed::FunctionScope<'_>,
+                  name: &Atom,
+                  value: &VariableValue,
+                  namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+                  bindings: &ComputedCustomProperties| {
                 self.invoke(
                     scope,
                     name,
@@ -1421,30 +1414,19 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
                     namespaces,
                     value.explicitly_attr_tainted,
                     bindings,
-                    caller_parent,
+                    Some(caller),
                 )
-            };
-        let resolve_in_body = |name: &Atom,
-                               value: &VariableValue,
-                               namespaces: Option<&FxHashMap<Prefix, Namespace>>,
-                               bindings: &ComputedCustomProperties| {
-            self.invoke(
-                definition.scope,
-                name,
-                value.css_text(),
-                Some(&value.url_data),
-                namespaces,
-                value.explicitly_attr_tainted,
-                bindings,
-                &inherited,
-            )
+            }
         };
+        let resolve_in_arguments = resolver(scope);
+        let resolve_in_body = resolver(definition.scope);
         let builder = match caller_style {
             FunctionCallerStyle::Computed(style) => {
                 StyleBuilder::for_inheritance(stylist.device(), Some(stylist), Some(style), None)
             },
             FunctionCallerStyle::Cascading(builder) => builder.for_custom_function(),
         };
+        let empty = PrecomputedHashMap::default();
         let mut context = computed::Context::new(
             builder,
             stylist.quirks_mode(),
@@ -1454,13 +1436,15 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             &element,
             &mut tree_counting,
         );
-        context.function_scope = Some(computed::FunctionScope {
+        context.function_scope = Some(caller.copied().unwrap_or(computed::FunctionScope {
+            caller: None,
+            locals: None,
             caller_bindings: self.caller_bindings,
-            parent_variables: caller_parent,
-            registrations: &registrations,
+            parent_variables: parent,
+            registrations: &empty,
             initial_values: None,
             resolve: &resolve_in_arguments,
-        });
+        }));
         let priority = CascadePriority::new(
             CascadeLevel::same_tree_author_normal(),
             LayerOrder::root(),
@@ -1510,6 +1494,8 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             }
         }
         context.function_scope = Some(computed::FunctionScope {
+            caller,
+            locals: None,
             caller_bindings: self.caller_bindings,
             parent_variables: &inherited,
             registrations: &registrations,
@@ -1540,7 +1526,9 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
                     parameter_values.inherited.insert(name, value.clone());
                 }
             }
-            context.function_scope.as_mut().unwrap().initial_values = Some(&parameter_values);
+            let scope = context.function_scope.as_mut().unwrap();
+            scope.initial_values = Some(&parameter_values);
+            scope.locals = Some(&locals);
             let mut cascade = KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
             for local in locals.values() {
                 cascade.cascade(&mut context, local, priority);
@@ -3588,7 +3576,7 @@ fn substitute_all(
                         .computed_context
                         .function_scope
                         .as_ref()
-                        .is_some_and(|scope| scope.awaits_caller_binding(name, value))
+                        .is_some_and(|scope| scope.awaits_caller_binding(name, registration, value))
                     {
                         return None;
                     }

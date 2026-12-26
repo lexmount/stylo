@@ -562,6 +562,13 @@ impl StyleFeature {
             let Some(current) = substitutions.get_var(registration, name) else {
                 return true;
             };
+            if ctx
+                .function_scope
+                .as_ref()
+                .is_some_and(|scope| scope.awaits_caller_binding(name, registration, current))
+            {
+                return false;
+            }
             *attr_tainted |= current.attr_tainted;
             !current
                 .as_universal()
