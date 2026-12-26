@@ -467,6 +467,7 @@ fn eval_calc_node(
         | CalcNode::Sqrt(_)
         | CalcNode::Log(_, _)
         | CalcNode::Exp(_)
+        | CalcNode::Random(_)
         | CalcNode::Progress { .. } => None,
         CalcNode::Anchor(_) | CalcNode::AnchorSize(_) => None,
     }
@@ -566,7 +567,7 @@ fn eval_calc_leaf(
 ) -> Option<MathOperand> {
     match leaf {
         CalcLeaf::Number(value) => Some(MathOperand::number(f64::from(value.get()))),
-        CalcLeaf::Random(_) => None,
+        CalcLeaf::RandomBase(_) => None,
         CalcLeaf::TreeCountingFunction(function) => match function {
             StyloTreeCountingFunction::SiblingIndex => context.sibling_index,
             StyloTreeCountingFunction::SiblingCount => context.sibling_count,
@@ -712,6 +713,29 @@ mod tests {
                     .and_then(|value| input.expect_exhausted().map(|_| value).map_err(Into::into));
                 assert_eq!(parsed.is_ok(), valid, "{css}");
             }
+        });
+    }
+
+    #[test]
+    fn random_bounds_preserve_their_percentage_basis() {
+        use crate::parser::Parse;
+        use crate::values::specified::LengthPercentage;
+        use cssparser::Parser;
+        use style_traits::ToCss;
+
+        super::with_detached_style_context(|context| {
+            for css in [
+                "random(fixed 0.5, 50%, 150%)",
+                "random(fixed 0.5, 10px, 50%)",
+                "random(fixed 0.5, 50%, 10px)",
+            ] {
+                let mut input = Parser::new(css);
+                let value = LengthPercentage::parse(context, &mut input).unwrap();
+                input.expect_exhausted().unwrap();
+                assert_eq!(value.to_css_string(), css);
+            }
+            let mut invalid = Parser::new("random(fixed 0.5, 20%, 1s)");
+            assert!(LengthPercentage::parse(context, &mut invalid).is_err());
         });
     }
 
