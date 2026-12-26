@@ -70,6 +70,11 @@ impl Budget {
 }
 
 impl NumericUnit {
+    fn canonical(&self) -> (&str, f64) {
+        let (unit, factor) = canonical_unit(&self.unit);
+        (unit, self.value * factor)
+    }
+
     fn convert(&self, unit: &str) -> Option<f64> {
         if self.unit == unit {
             return Some(self.value);
@@ -82,9 +87,9 @@ impl NumericUnit {
 
 impl Term {
     fn from_unit(unit: &NumericUnit) -> Self {
-        let (name, ratio) = canonical_unit(&unit.unit);
+        let (name, value) = unit.canonical();
         Self {
-            value: unit.value * ratio,
+            value,
             units: if name == "number" {
                 BTreeMap::new()
             } else {
@@ -125,6 +130,69 @@ impl Term {
 
     fn cost(&self) -> usize {
         1 + self.units.len()
+    }
+}
+
+// The sum algorithm compares terms with matching dimensions. Transform
+// serialization can only fold a comparison when every operand is a constant.
+fn comparison(kind: Kind, mut values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    let first = values.next()??;
+    let combine = match kind {
+        Kind::Min => minimum,
+        Kind::Max => maximum,
+        // CSS clamp gives the lower bound priority when lower > upper.
+        Kind::Clamp => return Some(maximum(first, minimum(values.next()??, values.next()??))),
+        _ => return None,
+    };
+    values.try_fold(first, |acc, item| Some(combine(acc, item?)))
+}
+
+impl NumericNode {
+    /// Canonicalize a private snapshot for CSS transform serialization.
+    /// Preserve term order, shared operands and relative-unit comparisons.
+    pub fn normalize_transform(nodes: &mut [Self]) -> Result<(), Error> {
+        for index in Self::postorder(nodes)? {
+            match &nodes[index] {
+                Self::Unit(unit) => {
+                    let (name, value) = unit.canonical();
+                    if name != unit.unit {
+                        nodes[index] = Self::Unit(NumericUnit {
+                            value,
+                            unit: name.to_owned(),
+                        });
+                    }
+                },
+                Self::Math(kind, children) => {
+                    let Self::Unit(first) = &nodes[children[0]] else {
+                        continue;
+                    };
+                    let value = match kind {
+                        Kind::Negate => -first.value,
+                        Kind::Invert if first.unit == "number" && first.value != 0.0 => {
+                            first.value.recip()
+                        },
+                        Kind::Min | Kind::Max | Kind::Clamp
+                            if matches!(first.unit.as_str(), "px" | "deg" | "number") =>
+                        {
+                            let operands = children.iter().map(|&i| match &nodes[i] {
+                                Self::Unit(unit) if unit.unit == first.unit => Some(unit.value),
+                                _ => None,
+                            });
+                            let Some(value) = comparison(*kind, operands) else {
+                                continue;
+                            };
+                            value
+                        },
+                        _ => continue,
+                    };
+                    nodes[index] = Self::Unit(NumericUnit {
+                        value,
+                        unit: first.unit.clone(),
+                    });
+                },
+            }
+        }
+        Ok(())
     }
 }
 
@@ -211,21 +279,8 @@ fn combine(kind: Kind, args: &[&[Term]], budget: &mut Budget) -> Result<Vec<Term
                 .spend(first.cost() + args.len())
                 .ok_or(Error::TooLarge)?;
             let mut result = first.clone();
-            result.value = if kind == Kind::Clamp {
-                // CSS clamp gives the lower bound priority when lower > upper.
-                maximum(
-                    args[0][0].value,
-                    minimum(args[1][0].value, args[2][0].value),
-                )
-            } else {
-                args[1..].iter().fold(first.value, |value, next| {
-                    if kind == Kind::Min {
-                        minimum(value, next[0].value)
-                    } else {
-                        maximum(value, next[0].value)
-                    }
-                })
-            };
+            result.value = comparison(kind, args.iter().map(|arg| Some(arg[0].value)))
+                .ok_or(Error::Incompatible)?;
             Ok(vec![result])
         },
     }
@@ -360,6 +415,27 @@ mod tests {
             value,
             unit: unit.into(),
         })
+    }
+
+    #[test]
+    fn transform_comparisons_use_the_same_canonical_values_as_sums() {
+        let mut nodes = [
+            Math(Kind::Clamp, vec![1, 2, 3]),
+            unit(1., "in"),
+            Math(Kind::Min, vec![1, 3]),
+            unit(30., "px"),
+        ];
+        let expected = SumValue::from_nodes(&nodes)
+            .unwrap()
+            .to_double("px")
+            .unwrap();
+        NumericNode::normalize_transform(&mut nodes).unwrap();
+        assert_eq!(nodes[0], unit(expected, "px"));
+        assert_eq!(nodes[2], unit(30., "px"));
+        let mut mixed = [Math(Kind::Max, vec![1, 2]), unit(1., "em"), unit(1., "in")];
+        NumericNode::normalize_transform(&mut mixed).unwrap();
+        assert!(matches!(mixed[0], Math(Kind::Max, _)));
+        assert_eq!(mixed[2], unit(96., "px"));
     }
 
     #[test]
