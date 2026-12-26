@@ -107,21 +107,32 @@ impl ParsedCssomProperty {
         })
     }
 
+    // Only CSSOM accepts an empty string as a request to remove a declaration.
+    // Check for a token on the same parser that consumes the value.
+    pub(super) fn parse_typed_value(
+        property: PropertyId,
+        value: &str,
+        context: &ParserContext<'_>,
+    ) -> Option<Self> {
+        let mut input = Parser::new(value);
+        if input.is_exhausted() {
+            return None;
+        }
+        Self::parse_input(property, Some(input), false, context)
+    }
+
     fn typed_item(
         property: &PropertyId,
         input: &TypedInput,
         context: &ParserContext<'_>,
         remaining: &std::cell::Cell<usize>,
     ) -> Option<Self> {
-        let parse = |text: &str| {
-            Parser::new(text).next().ok()?;
-            Self::parse_value(property.clone(), text, false, context)
-        };
+        let parse = |text: &str| Self::parse_typed_value(property.clone(), text, context);
         let parse_calculation = |nodes: &[NumericNode]| {
             let expression = TypedCalculation::new(nodes, remaining)?;
-            Self::parse_value(
+            Self::parse_input(
                 property.clone(),
-                expressions::CALC,
+                Some(Parser::new(expressions::CALC)),
                 false,
                 &context.with_typed_math(&expression),
             )
@@ -167,7 +178,7 @@ impl ParsedCssomProperty {
                         _ => return None,
                     };
                     let text = format!("{value}{suffix}");
-                    Self::parse_value(property.clone(), &text, false, context).or_else(|| {
+                    parse(&text).or_else(|| {
                         // A range-restricted value defers clamping to computed
                         // value time. Reuse the native math path for its operand.
                         let parsed = parse_calculation(&[NumericNode::Unit(NumericUnit {
@@ -476,6 +487,15 @@ mod tests {
             assert!(convert("--x", scalar(2., "px")).is_none());
             assert!(convert("margin", TypedInput::Keyword("initial".into())).is_some());
             assert!(convert("width", TypedInput::Text("".into())).is_none());
+            for blank in ["", "  ", "/**/", " /* empty */ "] {
+                assert!(convert("--x", TypedInput::Text(blank.into())).is_none());
+                assert!(convert("--x", TypedInput::Unparsed(blank.into())).is_none());
+            }
+            assert!(
+                ParsedCssomProperty::parse("--x", "", false, context)
+                    .unwrap()
+                    .is_removal()
+            );
             let escaped = convert("grid-row-start", TypedInput::Keyword("a b".into())).unwrap();
             assert_eq!(escaped.value().as_deref(), Some(r"a\ b"));
             let width = convert("width", scalar(-1.1234567891234567, "cm")).unwrap();

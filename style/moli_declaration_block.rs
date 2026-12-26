@@ -280,18 +280,19 @@ impl ParsedCssomProperty {
         context: &ParserContext<'_>,
     ) -> Option<Self> {
         let property = PropertyId::parse(name, context).ok()?;
-        Self::parse_value(property, value, important, context)
+        let input = (!value.is_empty()).then(|| Parser::new(value));
+        Self::parse_input(property, input, important, context)
     }
 
-    fn parse_value(
+    fn parse_input(
         property: PropertyId,
-        value: &str,
+        input: Option<Parser<'_>>,
         important: bool,
         context: &ParserContext<'_>,
     ) -> Option<Self> {
         let mut declarations = SourcePropertyDeclaration::default();
-        if !value.is_empty() {
-            Parser::new(value)
+        if let Some(mut input) = input {
+            input
                 .parse_entirely(|input| {
                     PropertyDeclaration::parse_into(
                         &mut declarations,
