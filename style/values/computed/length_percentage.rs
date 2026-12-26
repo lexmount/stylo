@@ -316,10 +316,24 @@ impl LengthPercentage {
     /// Resolves the percentage.
     #[inline]
     pub fn resolve(&self, basis: Length) -> Length {
+        self.resolve_observing_lengths(basis, || {})
+    }
+
+    /// Notify the caller of explicit lengths while resolving the math tree.
+    /// A zero length also makes a percentage expression a mixed length.
+    #[inline]
+    pub(crate) fn resolve_observing_lengths(
+        &self,
+        basis: Length,
+        mut on_length: impl FnMut(),
+    ) -> Length {
         match self.unpack() {
-            Unpacked::Length(l) => l,
+            Unpacked::Length(l) => {
+                on_length();
+                l
+            },
             Unpacked::Percentage(p) => (basis * p.0).normalized(),
-            Unpacked::Calc(c) => c.resolve(basis),
+            Unpacked::Calc(c) => c.resolve_observing_lengths(basis, on_length),
         }
     }
 
@@ -642,6 +656,11 @@ impl CalcLengthPercentage {
     /// Resolves the percentage.
     #[inline]
     pub fn resolve(&self, basis: Length) -> Length {
+        self.resolve_observing_lengths(basis, || {})
+    }
+
+    #[inline]
+    fn resolve_observing_lengths(&self, basis: Length, mut on_length: impl FnMut()) -> Length {
         // unwrap() is fine because the conversion below is infallible.
         if let ComputedLeaf::Length(px) = self
             .node
@@ -649,6 +668,9 @@ impl CalcLengthPercentage {
                 Ok(if let ComputedLeaf::Percentage(p) = leaf {
                     ComputedLeaf::Length(Length::new(basis.px() * p.get()))
                 } else {
+                    if matches!(leaf, ComputedLeaf::Length(_)) {
+                        on_length();
+                    }
                     leaf.clone()
                 })
             })

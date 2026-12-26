@@ -51,6 +51,12 @@ pub trait FontMetricsProvider: Debug + Sync {
     ) -> FontMetrics;
     /// Gets the base size given a generic font family.
     fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length;
+
+    /// The configured medium size before text scaling and pixel rounding.
+    #[cfg(feature = "moli")]
+    fn unscaled_base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
+        self.base_size_for_generic(generic)
+    }
 }
 
 /// Servo media feature values supplied by the embedding runtime.
@@ -193,6 +199,13 @@ impl Device {
         self.extra
             .font_metrics_provider
             .base_size_for_generic(generic)
+    }
+
+    #[cfg(feature = "moli")]
+    pub(crate) fn unscaled_base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
+        self.extra
+            .font_metrics_provider
+            .unscaled_base_size_for_generic(generic)
     }
 
     /// Whether a given animation name may be referenced from style.

@@ -549,6 +549,11 @@ pub enum FontSizeKeyword {
     Math,
     #[css(skip)]
     None,
+    /// A numeric size that still tracks the family's unscaled default.
+    /// Only used in computed keyword info, never parsed from CSS.
+    #[cfg(feature = "moli")]
+    #[css(skip)]
+    Relative,
 }
 
 impl FontSizeKeyword {
@@ -633,16 +638,46 @@ impl KeywordInfo {
             + context.maybe_zoom_text(self.offset)
     }
 
-    /// Given a parent keyword info (self), apply an additional factor/offset to
-    /// it.
-    fn compose(self, factor: f32) -> Self {
-        if self.kw == FontSizeKeyword::None {
-            return self;
+    /// Blink looks up inherited keywords in the new family's table. An
+    /// explicit relative size instead inherits the parent's numeric size and
+    /// changes by the ratio of the two configured defaults. Store it in units
+    /// of that default so repeated cascade adjustments are idempotent.
+    #[cfg(feature = "moli")]
+    fn relative(context: &Context, size: CSSPixelLength, _factor: f32) -> Self {
+        let parent = context.style().get_parent_font();
+        if parent.clone_font_size().keyword_info.kw == FontSizeKeyword::None {
+            return Self::none();
+        }
+        let family = parent
+            .font_family
+            .families
+            .single_generic()
+            .unwrap_or(GenericFontFamily::None);
+        let base = context.device().unscaled_base_size_for_generic(family).px();
+        if base <= 0. {
+            return Self::none();
+        }
+        Self {
+            factor: context.style().effective_zoom.unzoom(size.px()) / base,
+            ..Self::new(FontSizeKeyword::Relative)
+        }
+    }
+
+    /// Preserve the parent keyword and compose its multiplier.
+    #[cfg(not(feature = "moli"))]
+    fn relative(context: &Context, _size: CSSPixelLength, factor: f32) -> Self {
+        let parent = context
+            .style()
+            .get_parent_font()
+            .clone_font_size()
+            .keyword_info;
+        if parent.kw == FontSizeKeyword::None {
+            return parent;
         }
         KeywordInfo {
-            kw: self.kw,
-            factor: self.factor * factor,
-            offset: self.offset * factor,
+            kw: parent.kw,
+            factor: parent.factor * factor,
+            offset: parent.offset * factor,
         }
     }
 }
@@ -887,6 +922,10 @@ impl FontSizeKeyword {
             .single_generic()
             .unwrap_or(computed::GenericFontFamily::None);
 
+        #[cfg(feature = "moli")]
+        if *self == Self::Relative {
+            return NonNegative(cx.device().unscaled_base_size_for_generic(generic));
+        }
         #[cfg(feature = "gecko")]
         let base_size = unsafe {
             Atom::with(font.mLanguage.mRawPtr, |language| {
@@ -989,96 +1028,104 @@ impl FontSize {
         base_size: FontBaseSize,
         line_height_base: LineHeightBase,
     ) -> computed::FontSize {
-        let compose_keyword = |factor| {
-            context
-                .style()
-                .get_parent_font()
-                .clone_font_size()
-                .keyword_info
-                .compose(factor)
-        };
         let mut info = KeywordInfo::none();
-        let size =
-            match *self {
-                FontSize::Length(LengthPercentage::Length(ref l)) => {
-                    if l.length_unit() == LengthUnit::Em {
-                        // If the parent font was keyword-derived, this is
-                        // too. Tack the em unit onto the factor
-                        info = compose_keyword(l.unitless_value());
+        let size = match *self {
+            FontSize::Length(LengthPercentage::Length(ref l)) => {
+                let size = l.to_computed_value_with_base_size(context, base_size, line_height_base);
+                let unit = l.length_unit();
+                if unit == LengthUnit::Em
+                    || (cfg!(feature = "moli")
+                        && unit.is_font_relative()
+                        && unit != LengthUnit::Rem)
+                {
+                    info = KeywordInfo::relative(context, size, l.unitless_value());
+                    size
+                } else if l.should_zoom_text() {
+                    context.maybe_zoom_text(size)
+                } else {
+                    size
+                }
+            },
+            FontSize::Length(LengthPercentage::Percentage(pc)) => {
+                let size = (base_size.resolve(context).computed_size() * pc.get()).normalized();
+                info = KeywordInfo::relative(context, size, pc.get());
+                size
+            },
+            FontSize::Length(LengthPercentage::Calc(ref calc)) => {
+                let value = calc.to_computed_value_zoomed(context, base_size, line_height_base);
+                let basis = base_size.resolve(context).computed_size();
+                #[cfg(feature = "moli")]
+                {
+                    let mut percentage_only = true;
+                    let size = value.resolve_observing_lengths(basis, || percentage_only = false);
+                    if percentage_only {
+                        info = KeywordInfo::relative(context, size, 1.);
                     }
-                    let result =
-                        l.to_computed_value_with_base_size(context, base_size, line_height_base);
-                    if l.should_zoom_text() {
-                        context.maybe_zoom_text(result)
-                    } else {
-                        result
-                    }
-                },
-                FontSize::Length(LengthPercentage::Percentage(pc)) => {
-                    // If the parent font was keyword-derived, this is too.
-                    // Tack the % onto the factor
-                    info = compose_keyword(pc.get());
-                    (base_size.resolve(context).computed_size() * pc.get()).normalized()
-                },
-                FontSize::Length(LengthPercentage::Calc(ref calc)) => {
-                    let calc = calc.to_computed_value_zoomed(context, base_size, line_height_base);
-                    calc.resolve(base_size.resolve(context).computed_size())
-                },
-                FontSize::Keyword(i) => {
-                    if i.kw.is_math() {
-                        // Scaling is done in recompute_math_font_size_if_needed().
-                        info = compose_keyword(1.);
-                        // i.kw will always be FontSizeKeyword::Math here. But writing it this
-                        // allows this code to compile for servo where the Math variant is cfg'd out.
-                        info.kw = i.kw;
-                        NoCalcLength::from_em(1.).to_computed_value_with_base_size(
-                            context,
-                            base_size,
-                            line_height_base,
-                        )
-                    } else {
-                        // As a specified keyword, this is keyword derived
-                        info = i;
-                        i.to_computed_value(context).clamp_to_non_negative()
-                    }
-                },
-                FontSize::Smaller => {
-                    info = compose_keyword(1. / LARGER_FONT_SIZE_RATIO);
-                    NoCalcLength::from_em(1. / LARGER_FONT_SIZE_RATIO)
-                        .to_computed_value_with_base_size(context, base_size, line_height_base)
-                },
-                FontSize::Larger => {
-                    info = compose_keyword(LARGER_FONT_SIZE_RATIO);
-                    NoCalcLength::from_em(LARGER_FONT_SIZE_RATIO).to_computed_value_with_base_size(
+                    size
+                }
+                #[cfg(not(feature = "moli"))]
+                value.resolve(basis)
+            },
+            FontSize::Keyword(i) => {
+                if i.kw.is_math() {
+                    // Scaling is done in recompute_math_font_size_if_needed().
+                    info = context
+                        .style()
+                        .get_parent_font()
+                        .clone_font_size()
+                        .keyword_info;
+                    // i.kw will always be FontSizeKeyword::Math here. But writing it this
+                    // allows this code to compile for servo where the Math variant is cfg'd out.
+                    info.kw = i.kw;
+                    NoCalcLength::from_em(1.).to_computed_value_with_base_size(
                         context,
                         base_size,
                         line_height_base,
                     )
-                },
-                FontSize::System(_) => {
-                    #[cfg(feature = "moli")]
-                    {
-                        context
-                            .device()
-                            .base_size_for_generic(computed::GenericFontFamily::SansSerif)
-                            .zoom(context.builder.effective_zoom)
-                    }
-                    #[cfg(all(feature = "servo", not(feature = "moli")))]
-                    {
-                        unreachable!()
-                    }
-                    #[cfg(feature = "gecko")]
-                    {
-                        context
-                            .cached_system_font
-                            .as_ref()
-                            .unwrap()
-                            .font_size
-                            .computed_size()
-                            .zoom(context.builder.effective_zoom)
-                    }
-                },
-            };
+                } else {
+                    // As a specified keyword, this is keyword derived
+                    info = i;
+                    i.to_computed_value(context).clamp_to_non_negative()
+                }
+            },
+            FontSize::Smaller | FontSize::Larger => {
+                let factor = if matches!(self, FontSize::Smaller) {
+                    1. / LARGER_FONT_SIZE_RATIO
+                } else {
+                    LARGER_FONT_SIZE_RATIO
+                };
+                let size = NoCalcLength::from_em(factor).to_computed_value_with_base_size(
+                    context,
+                    base_size,
+                    line_height_base,
+                );
+                info = KeywordInfo::relative(context, size, factor);
+                size
+            },
+            FontSize::System(_) => {
+                #[cfg(feature = "moli")]
+                {
+                    context
+                        .device()
+                        .base_size_for_generic(computed::GenericFontFamily::SansSerif)
+                        .zoom(context.builder.effective_zoom)
+                }
+                #[cfg(all(feature = "servo", not(feature = "moli")))]
+                {
+                    unreachable!()
+                }
+                #[cfg(feature = "gecko")]
+                {
+                    context
+                        .cached_system_font
+                        .as_ref()
+                        .unwrap()
+                        .font_size
+                        .computed_size()
+                        .zoom(context.builder.effective_zoom)
+                }
+            },
+        };
         // Keep the full precision for descendants' percentage and em bases.
         let size = NonNegative(size);
         computed::FontSize {
