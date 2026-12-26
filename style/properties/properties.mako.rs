@@ -3333,7 +3333,7 @@ pub(crate) fn restyle_damage_${effect_name} (old: &ComputedValues, new: &Compute
 % endif
 
 ## Descriptor types for @-rules like @font-face and @counter-style.
-<%def name="generate_descriptors(descriptors)">
+<%def name="generate_descriptors(descriptors, cssom_priority=False)">
 use super::*;
 #[allow(unused_imports)]
 use crate::values::specified;
@@ -3398,13 +3398,29 @@ impl Descriptors {
 
     /// Parses a given descriptor. Returns whether the descriptor changed.
     pub fn set(&mut self, id: DescriptorId, context: &ParserContext, input: &mut Parser) -> Result<bool, ParseError> {
+        % if cssom_priority:
+        self.set_with_priority(id, context, input, None)
+    }
+
+    pub(crate) fn set_with_priority(
+        &mut self,
+        id: DescriptorId,
+        context: &ParserContext,
+        input: &mut Parser,
+        priority: Option<&mut bool>,
+    ) -> Result<bool, ParseError> {
+        % endif
         use crate::parser::Parse;
         // DeclarationParser also calls parse_entirely so we’d normally not need to, but in this
         // case we do because we set the value as a side effect rather than returning it.
         match id {
         % for descriptor in descriptors:
             DescriptorId::${descriptor.camel_case} => {
+                % if cssom_priority:
+                let value = Some(crate::font_face::parse_descriptor_value(input, priority, |i|
+                % else:
                 let value = Some(input.parse_entirely(|i|
+                % endif
                     % if descriptor.parser:
                         ${descriptor.type}::${descriptor.parser}(context, i)
                     % else:
@@ -3529,7 +3545,7 @@ impl<'a, 'b, 'i> cssparser::DeclarationParser<'i> for DescriptorParser<'a, 'b> {
 /// Generated code for @font-face descriptors.
 pub mod font_face {
     use crate::font_face::*;
-${generate_descriptors(data.font_face_descriptors)}
+${generate_descriptors(data.font_face_descriptors, cssom_priority=True)}
 }
 
 /// Generated code for @counter-style descriptors.
