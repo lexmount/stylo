@@ -162,6 +162,10 @@ impl FontWeight {
         FontWeight::Absolute(AbsoluteFontWeight::Normal)
     }
 
+    pub(crate) fn is_shorthand_default(&self) -> bool {
+        *self == Self::normal() || *self == Self::from_gecko_keyword(400)
+    }
+
     /// Get a specified FontWeight from a gecko keyword
     pub fn from_gecko_keyword(kw: u32) -> Self {
         debug_assert!(kw.is_multiple_of(100));
@@ -468,6 +472,14 @@ impl FontWidth {
     /// `normal`.
     pub fn normal() -> Self {
         FontWidth::Keyword(FontWidthKeyword::Normal)
+    }
+
+    pub(crate) fn shorthand_keyword(&self) -> Option<FontWidthKeyword> {
+        match self {
+            Self::Keyword(keyword) => Some(*keyword),
+            Self::Width(percentage) => FontWidthKeyword::from_percentage(percentage.compute()?.0),
+            Self::System(..) => None,
+        }
     }
 
     system_font_methods!(FontWidth, font_width, computed::FontWidth::NORMAL);

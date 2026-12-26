@@ -95,7 +95,7 @@ mod tests {
             ("background", "url(a), image-set(url(b) 1x, url(c) 2x)"),
             ("mask", "url(a), url(b)"),
             ("border-image", "url(a) 20"),
-            ("-webkit-mask-box-image", "url(a) 20"),
+            ("-webkit-mask-box-image", "url(a) 20 / 1 / 0 stretch"),
             ("list-style", "url(a)"),
             ("cursor", "url(a) 1 2, url(b), auto"),
             ("content", r#"url(a) "label" url(b)"#),

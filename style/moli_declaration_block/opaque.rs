@@ -49,8 +49,7 @@ impl OpaqueValue {
         context: &ParserContext,
     ) -> Option<ParsedCssomProperty> {
         let mut declarations = SourcePropertyDeclaration::default();
-        let mut push = |item: &PropertyDeclaration| {
-            let mut decl = item.clone();
+        let mut push = |mut decl: PropertyDeclaration| {
             urls::rebase(&mut decl, context)?;
             declarations.push(decl);
             Some(())
@@ -66,7 +65,7 @@ impl OpaqueValue {
                 {
                     return None;
                 }
-                push(decl)?;
+                push(decl.clone())?;
             },
             Contents::Shorthand(id, items) => {
                 // CSSOM addresses legacy single-property grammars by the
@@ -80,7 +79,7 @@ impl OpaqueValue {
                     }
                 }
                 for item in items {
-                    push(item)?;
+                    push(shorthand_component(*id, item, items))?;
                 }
             },
         }
@@ -91,6 +90,43 @@ impl OpaqueValue {
             specified_items: Vec::new(),
         })
     }
+}
+
+/// Recover the specified defaults implied by the shorthand grammar. In
+/// particular, writing an omitted animation duration as 0s instead of auto
+/// would change its behavior on a subsequently assigned scroll timeline.
+fn shorthand_component(
+    id: ShorthandId,
+    item: &PropertyDeclaration,
+    items: &[PropertyDeclaration],
+) -> PropertyDeclaration {
+    use crate::properties::PropertyDeclaration as Decl;
+    use crate::values::specified::{AnimationDuration, FontWeight, FontWidth};
+
+    let mut decl = item.clone();
+    match (id, &mut decl) {
+        (ShorthandId::Animation, Decl::AnimationDuration(durations)) => {
+            if let Some(Decl::AnimationDelay(delays)) =
+                items.iter().find(|d| matches!(d, Decl::AnimationDelay(_)))
+            {
+                for (duration, delay) in durations.0.iter_mut().zip(delays.0.iter()) {
+                    if !duration.included_in_shorthand(delay) {
+                        *duration = AnimationDuration::auto();
+                    }
+                }
+            }
+        },
+        (ShorthandId::Font, Decl::FontWidth(width)) => {
+            if let Some(kw) = width.shorthand_keyword() {
+                *width = FontWidth::Keyword(kw);
+            }
+        },
+        (ShorthandId::Font, Decl::FontWeight(weight)) if weight.is_shorthand_default() => {
+            *weight = FontWeight::normal();
+        },
+        _ => {},
+    }
+    decl
 }
 
 impl StyleMapValue {
@@ -114,6 +150,11 @@ impl ParsedCssomProperty {
             .longhands()
             .map(|lh| self.find_declaration(PropertyDeclarationId::Longhand(lh)))
             .collect::<Option<SubpropertiesVec<_>>>()?;
+        // Some legacy shorthands expand omitted components to CSS-wide
+        // keywords. They parse successfully but have no standalone value.
+        if id.get_shorthand_appendable_value(&items).is_none() {
+            return Some(StyleMapValue::Opaque(OpaqueValue::text(String::new())));
+        }
         Some(StyleMapValue::shorthand(id, items.into_iter().cloned()))
     }
 }
@@ -195,6 +236,38 @@ mod tests {
             }
             assert_eq!(actual, expected, "{}", id.name());
         }
+    }
+
+    #[test]
+    fn shorthand_writes_preserve_defaults_and_every_mask_layer() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        with_detached_style_context(|context| {
+            for (name, css, expected) in [
+                ("animation", "0s move", "move"),
+                ("animation", "0s 1s move", "0s 1s move"),
+                ("font", "400 condensed 16px serif", "condensed 16px serif"),
+                ("mask", "none, url(b)", r#"none, url("b")"#),
+                ("-webkit-mask-box-image", "url(a) 20", ""),
+            ] {
+                let parsed = ParsedCssomProperty::parse_typed(name, css, context)
+                    .unwrap_or_else(|| panic!("{name}: {css}"));
+                let Some(StyleMapValue::Opaque(value)) = parsed.shorthand_style_value() else {
+                    panic!("{name}")
+                };
+                assert_eq!(value.css_text().as_deref(), Some(expected), "{name}");
+                let input = [TypedInput::Opaque(Arc::new(value))];
+                let written = ParsedCssomProperty::from_typed(name, &input, false, None, context);
+                if expected.is_empty() {
+                    assert!(written.is_none());
+                    continue;
+                }
+                let written = written.unwrap();
+                let canonical = ParsedCssomProperty::parse_typed(name, expected, context).unwrap();
+                for decl in &canonical.declarations.declarations {
+                    assert_eq!(written.find_declaration(decl.id()), Some(decl), "{name}");
+                }
+            }
+        });
     }
 
     #[test]
