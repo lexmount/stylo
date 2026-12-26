@@ -51,23 +51,15 @@ pub fn supports_font_source(source: &UrlSource) -> bool {
 }
 
 fn supports_legacy_format_hint(format: &str) -> bool {
-    if !format
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
-        return false;
-    }
-    let format = format.to_ascii_lowercase();
-    let format = match format.as_str() {
-        "otf" | "opentype-variations" => "opentype",
-        "ttf" | "truetype-variations" => "truetype",
-        "woff-variations" => "woff",
-        "woff2-variations" => "woff2",
-        format => format,
+    use FontFaceSourceFormatKeyword::*;
+    let keyword = cssparser::match_ignore_ascii_case! { format,
+        "otf" | "opentype-variations" => Opentype,
+        "ttf" | "truetype-variations" => Truetype,
+        "woff-variations" => Woff,
+        "woff2-variations" => Woff2,
+        _ => return FontFaceSourceFormatKeyword::from_ident(format).is_ok_and(supports_font_format),
     };
-    Parser::new(format)
-        .parse_entirely(FontFaceSourceFormatKeyword::parse)
-        .is_ok_and(supports_font_format)
+    supports_font_format(keyword)
 }
 
 pub(crate) fn with_font_face_context<R>(f: impl FnOnce(&ParserContext) -> R) -> R {
@@ -79,7 +71,7 @@ pub(crate) fn with_font_face_context<R>(f: impl FnOnce(&ParserContext) -> R) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::parse_font_face_source_list;
+    use super::{parse_font_face_source_list, supports_legacy_format_hint};
     use style_traits::ToCss;
 
     #[test]
@@ -96,5 +88,29 @@ mod tests {
                 .to_css_string(),
             r#"url("http://foo/bar/font.ttf")"#
         );
+    }
+
+    #[test]
+    fn legacy_format_strings_are_decoded_keywords_not_css_source() {
+        for hint in [
+            "Woff2",
+            "ttF",
+            "OTF",
+            "OpenType-Variations",
+            "WOFF-variations",
+        ] {
+            assert!(supports_legacy_format_hint(hint), "{hint}");
+        }
+        for hint in [
+            "",
+            "woff ",
+            " woff",
+            "woff/**/",
+            "svg",
+            r"w\6f ff",
+            "woff2 extra",
+        ] {
+            assert!(!supports_legacy_format_hint(hint), "{hint}");
+        }
     }
 }
