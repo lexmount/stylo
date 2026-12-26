@@ -172,11 +172,7 @@ pub fn parse_font_face_cssom_descriptor_entry(
     })
     .ok()?;
     Some(CssFontFaceDescriptorEntryView {
-        name: match descriptor_id.name() {
-            "font-width" => "font-stretch",
-            name => name,
-        }
-        .to_owned(),
+        name: descriptor_id.cssom_name().to_owned(),
         value,
     })
 }
@@ -321,20 +317,31 @@ pub fn parse_font_face_cssom_rule_with_context(
     context: &ParserContext,
     descriptor_text: &str,
 ) -> Result<FontFaceRule, CssRuleInsertError> {
-    let mut rule = FontFaceRule::empty(SourceLocation { line: 0, column: 0 });
-    let input = descriptor_text;
-    let mut input = Parser::new(input);
-    {
-        let mut parser = CssomFontFaceDescriptorParser {
-            context,
-            rule: &mut rule,
-        };
-        let iter = RuleBodyParser::new(&mut input, &mut parser);
-        for declaration in iter {
-            declaration.map_err(|_| CssRuleInsertError::Syntax)?;
-        }
+    let (rule, valid) = parse_font_face_cssom_declarations(context, descriptor_text);
+    if valid {
+        Ok(rule)
+    } else {
+        Err(CssRuleInsertError::Syntax)
     }
-    Ok(rule)
+}
+
+/// The cssText setter drops malformed descriptors independently.
+pub fn parse_font_face_cssom_style(context: &ParserContext, text: &str) -> FontFaceRule {
+    parse_font_face_cssom_declarations(context, text).0
+}
+
+fn parse_font_face_cssom_declarations(context: &ParserContext, text: &str) -> (FontFaceRule, bool) {
+    let mut rule = FontFaceRule::empty(SourceLocation { line: 0, column: 0 });
+    let mut input = Parser::new(text);
+    let mut parser = CssomFontFaceDescriptorParser {
+        context,
+        rule: &mut rule,
+    };
+    let mut valid = true;
+    for declaration in RuleBodyParser::new(&mut input, &mut parser) {
+        valid &= declaration.is_ok();
+    }
+    (rule, valid)
 }
 
 pub fn parse_import_rule_view(css_text: &str) -> Option<CssImportRuleView> {
@@ -2013,9 +2020,19 @@ mod tests {
         }
         let inserted = parse_stylesheet_rule_view_for_insert(&[], &css, 0, false).unwrap();
         let nested = parse_nested_rule_block_views(
-            &[], &css, CssRuleType::Media, CssRuleType::Media.bit(), None, false,
-        ).unwrap();
-        for rules in [parse_stylesheet_rule_views(&css), vec![inserted], nested.rules] {
+            &[],
+            &css,
+            CssRuleType::Media,
+            CssRuleType::Media.bit(),
+            None,
+            false,
+        )
+        .unwrap();
+        for rules in [
+            parse_stylesheet_rule_views(&css),
+            vec![inserted],
+            nested.rules,
+        ] {
             let mut rule = &rules[0];
             for _ in 0..90 {
                 assert_eq!(rule.rule_type, CssRuleType::Scope);
@@ -2292,6 +2309,24 @@ mod tests {
         assert!(
             parse_font_face_cssom_descriptor_block("font-family: Bar !important extra;").is_none()
         );
+    }
+
+    #[test]
+    fn font_face_style_recovers_per_declaration_and_removes_priority() {
+        super::with_font_face_descriptor_context(|context| {
+            let mut rule = super::parse_font_face_cssom_style(context, "font-family: A !important; font-family: B !bad; color: red; unicode-range: u/**/+0/**/-1; font-weight: 400;");
+            let id = super::DescriptorId::FontFamily;
+            assert!(rule.descriptor_is_important(id));
+            assert!(rule.style_css_text().contains("font-family: A !important;"));
+            assert!(rule.style_css_text().contains("unicode-range: U+0-1;"));
+            assert!(rule.style_css_text().contains("font-weight: 400;"));
+            assert!(rule.remove_descriptor(id));
+            assert!(!rule.descriptor_is_important(id));
+            Ok(())
+        }).unwrap();
+        for value in ["u/**/+a/**/b", "u/**/+0000000", "u/**/+/**/0"] {
+            assert!(parse_font_face_cssom_descriptor_entry("unicode-range", value).is_none());
+        }
     }
 
     #[test]

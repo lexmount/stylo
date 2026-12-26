@@ -201,6 +201,16 @@ pub struct FontFaceRule {
     pub source_location: SourceLocation,
 }
 
+impl DescriptorId {
+    /// The CSSOM spelling used for indexed names and declaration text.
+    pub fn cssom_name(self) -> &'static str {
+        match self {
+            Self::FontWidth => "font-stretch",
+            _ => self.name(),
+        }
+    }
+}
+
 impl FontFaceRule {
     /// Returns an empty rule.
     pub fn empty(source_location: SourceLocation) -> Self {
@@ -219,11 +229,17 @@ impl FontFaceRule {
         context: &ParserContext,
         input: &mut Parser,
     ) -> Result<bool, ParseError> {
-        let value_changed = input.parse_until_before(Delimiter::Bang, |input| {
-            self.descriptors.set(id, context, input)
-        })?;
+        // Validate the priority before committing an otherwise valid value.
+        // The forgiving style setter continues after a malformed declaration.
+        let value =
+            input.parse_until_before(Delimiter::Bang, |input| -> Result<_, ParseError> {
+                let start = input.position();
+                input.expect_no_error_token()?;
+                Ok(input.slice_from(start))
+            })?;
         let important = input.try_parse(parse_important).is_ok();
         input.expect_exhausted()?;
+        let value_changed = self.descriptors.set(id, context, &mut Parser::new(value))?;
         let priority_changed = self.set_descriptor_importance(id, important);
         Ok(value_changed || priority_changed)
     }
@@ -235,7 +251,19 @@ impl FontFaceRule {
         result.trim_end().to_owned()
     }
 
-    fn set_descriptor_importance(&mut self, id: DescriptorId, important: bool) -> bool {
+    /// Whether this descriptor carries CSSOM priority.
+    pub fn descriptor_is_important(&self, id: DescriptorId) -> bool {
+        self.descriptor_importance & descriptor_importance_mask(id) != 0
+    }
+
+    /// Clear the value and its CSSOM priority together.
+    pub fn remove_descriptor(&mut self, id: DescriptorId) -> bool {
+        self.set_descriptor_importance(id, false);
+        self.descriptors.remove(id)
+    }
+
+    /// Update priority after a successful single-descriptor write.
+    pub fn set_descriptor_importance(&mut self, id: DescriptorId, important: bool) -> bool {
         let mask = descriptor_importance_mask(id);
         let before = self.descriptor_importance;
         if important {
@@ -256,13 +284,10 @@ impl FontFaceRule {
             };
             let mut value = CssStringWriter::new();
             self.descriptors.get(id, &mut value)?;
-            dest.write_str(match id.name() {
-                "font-width" => "font-stretch",
-                name => name,
-            })?;
+            dest.write_str(id.cssom_name())?;
             dest.write_str(": ")?;
             dest.write_str(value.trim())?;
-            if self.descriptor_importance & descriptor_importance_mask(id) != 0 {
+            if self.descriptor_is_important(id) {
                 dest.write_str(" !important")?;
             }
             dest.write_str("; ")?;

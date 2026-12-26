@@ -303,6 +303,42 @@ impl Parse for crate::OwnedStr {
 
 impl Parse for UnicodeRange {
     fn parse(_: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Ok(UnicodeRange::parse(input)?)
+        let start = input.position();
+        let err = match UnicodeRange::parse(input) {
+            Ok(range) => return Ok(range),
+            Err(err) => err,
+        };
+        // cssparser checks the tokens but then parses their original source
+        // slice, which includes intervening comments. Retry just this range
+        // and require identical token boundaries after removing comments.
+        let raw = input.slice_from(start);
+        if !raw.contains("/*") {
+            return Err(err.into());
+        }
+        let mut tokens = Parser::new(raw);
+        let mut compact = String::new();
+        let mut ends = Vec::new();
+        loop {
+            let pos = tokens.position();
+            match tokens.next_including_whitespace_and_comments() {
+                Ok(cssparser::Token::Comment(_)) => continue,
+                Ok(_) => {
+                    compact.push_str(tokens.slice_from(pos));
+                    ends.push(compact.len());
+                },
+                Err(_) => break,
+            }
+        }
+        let mut check = Parser::new(&compact);
+        for end in ends {
+            check.next_including_whitespace()?;
+            if check.position().byte_index() != end {
+                return Err(err.into());
+            }
+        }
+        let mut retry = Parser::new(&compact);
+        let range = UnicodeRange::parse(&mut retry)?;
+        retry.expect_exhausted()?;
+        Ok(range)
     }
 }
