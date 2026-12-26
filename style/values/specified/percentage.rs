@@ -13,7 +13,7 @@ use crate::values::generics::{NonNegative, Optional};
 use crate::values::specified::calc::{CalcNode, CalcNumeric, CalcPercentageLeaf, Leaf};
 use crate::values::specified::{CalcLengthPercentage, LengthPercentage, NoCalcNumber, Number};
 use crate::values::tagged_numeric::{Extracted, NumericUnion, Unpacked, UnpackedMut};
-use crate::values::{normalize, reify_percentage, serialize_percentage, CSSFloat};
+use crate::values::{CSSFloat, normalize, reify_percentage, serialize_percentage};
 use cssparser::{Parser, Token};
 use std::fmt::{self, Write};
 use style_traits::values::specified::AllowedNumericType;
@@ -93,7 +93,10 @@ impl ToComputedValue for NoCalcPercentage {
     }
 
     fn from_computed_value(computed: &Self::ComputedValue) -> Self {
-        Self::new(computed.0)
+        // A computed percentage is a fraction. Its standalone CSS number
+        // must stay finite when multiplied by 100. MAX / 100 rounds up.
+        const MAX_FRACTION: CSSFloat = (CSSFloat::MAX / 100.).next_down();
+        Self::new(normalize(computed.0).clamp(-MAX_FRACTION, MAX_FRACTION))
     }
 }
 
@@ -313,7 +316,7 @@ impl ToComputedValue for Percentage {
 
     #[inline]
     fn from_computed_value(computed: &Self::ComputedValue) -> Self {
-        Percentage::new(computed.0)
+        Percentage::new(NoCalcPercentage::from_computed_value(computed).get())
     }
 }
 
@@ -359,5 +362,36 @@ impl NonNegativePercentage {
             .resolve()
             .map(|f| AllowedNumericType::NonNegative.clamp(f))
             .map(ComputedPercentage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_percentages_use_the_computed_range() {
+        for value in [
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MAX / 100.,
+            -0.125,
+            0.,
+            1.5,
+        ] {
+            let computed = ComputedPercentage(value);
+            let restored = NoCalcPercentage::from_computed_value(&computed);
+            assert!((restored.get() * 100.).is_finite());
+            assert_eq!(restored.to_css_string(), computed.to_css_string());
+            assert_eq!(
+                Percentage::from_computed_value(&computed).to_css_string(),
+                computed.to_css_string()
+            );
+        }
+        assert_eq!(
+            NoCalcPercentage::from_computed_value(&ComputedPercentage(f32::NAN)).get(),
+            0.
+        );
     }
 }

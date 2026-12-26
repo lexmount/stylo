@@ -221,7 +221,7 @@ impl ToComputedValue for Resolution {
 
     #[inline]
     fn from_computed_value(computed: &Self::ComputedValue) -> Self {
-        Self::from_dppx(computed.dppx())
+        Self::from_dppx(computed.dppx().min(CSSFloat::MAX))
     }
 }
 
