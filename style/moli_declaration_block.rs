@@ -251,7 +251,27 @@ pub struct ParsedCssomProperty {
     specified_items: Vec<SpecifiedItem>,
 }
 
+fn declaration_property_id(declaration: &PropertyDeclaration) -> PropertyId {
+    match declaration.id() {
+        PropertyDeclarationId::Longhand(id) => PropertyId::NonCustom(id.into()),
+        PropertyDeclarationId::Custom(name) => PropertyId::Custom(name.clone()),
+    }
+}
+
 impl ParsedCssomProperty {
+    /// Prepare a normal-priority CSSOM write from a single native declaration.
+    /// Committed animation values already have specified types and must clear
+    /// any Typed OM inputs retained for the declaration they replace.
+    pub fn from_declaration(declaration: PropertyDeclaration) -> Self {
+        Self {
+            property: declaration_property_id(&declaration),
+            importance: Importance::Normal,
+            declarations: SourcePropertyDeclaration::with_one(declaration),
+            #[cfg(feature = "moli")]
+            specified_items: Vec::new(),
+        }
+    }
+
     /// Parse a CSSOM value with importance supplied separately.
     pub fn parse(
         name: &str,
@@ -482,11 +502,7 @@ impl ParsedCssomProperty {
             remove_property(target, &self.property);
         } else {
             for declaration in &self.declarations.declarations {
-                let property = match declaration.id() {
-                    PropertyDeclarationId::Longhand(id) => PropertyId::NonCustom(id.into()),
-                    PropertyDeclarationId::Custom(name) => PropertyId::Custom(name.clone()),
-                };
-                remove_property(target, &property);
+                remove_property(target, &declaration_property_id(declaration));
             }
         }
         self.append_to_declaration_list(target);
@@ -1269,6 +1285,44 @@ mod tests {
                     );
                 }
             }
+        });
+    }
+
+    #[cfg(feature = "moli")]
+    #[test]
+    fn native_declarations_replace_only_the_corresponding_cssom_input() {
+        use super::TypedInput;
+        use crate::properties::{LonghandId, SourcePropertyDeclarationUpdate};
+
+        with_detached_style_context(|context| {
+            let mut block = PropertyDeclarationBlock::new();
+            let apply = |block: &mut PropertyDeclarationBlock, mut input: ParsedCssomProperty| {
+                let mut updates = SourcePropertyDeclarationUpdate::default();
+                assert!(input.prepare_cssom_update(block, &mut updates));
+                input.apply_update(block, &mut updates);
+            };
+            for name in ["width", "height"] {
+                let input = TypedInput::Unit {
+                    value: 1.000000001,
+                    unit: "px".into(),
+                };
+                apply(
+                    &mut block,
+                    ParsedCssomProperty::from_typed(name, &[input], false, None, context).unwrap(),
+                );
+            }
+            for (name, value) in [("width", "1px"), ("--Token", "25%")] {
+                let mut parsed = ParsedCssomProperty::parse(name, value, true, context).unwrap();
+                let declaration = parsed.declarations.declarations.pop().unwrap();
+                let native = ParsedCssomProperty::from_declaration(declaration);
+                assert_eq!(native.affected_names(), [name]);
+                let id = native.property().clone();
+                apply(&mut block, native);
+                assert_eq!(property_value_by_id(&block, &id), value);
+                assert!(!block.property_priority(&id).important());
+            }
+            assert!(block.specified_items(LonghandId::Width).is_empty());
+            assert_eq!(block.specified_items(LonghandId::Height).len(), 1);
         });
     }
 
