@@ -5,7 +5,8 @@ use super::*;
 use crate::derives::ToShmem;
 use crate::properties::{CSSWideKeyword, SpecifiedUnit};
 use crate::typed_om::expression::{MathOperator, NumericNode};
-use crate::typed_om::{NumericValue, TypedValue};
+use crate::typed_om::{ImageValue, NumericValue, TypedValue};
+use servo_arc::Arc;
 use std::ops::ControlFlow;
 
 /// Original operands that cannot be reconstructed from a single-precision
@@ -49,7 +50,7 @@ pub enum TypedInput {
     Unit { value: f64, unit: String },
     Math(Expression),
     Transform(Vec<TransformInput>),
-    Image(String),
+    Image(Arc<ImageValue>),
 }
 
 impl ParsedCssomProperty {
@@ -253,10 +254,10 @@ impl ParsedCssomProperty {
                 }
                 Some(parsed)
             },
-            TypedInput::Image(text) => {
-                let parsed = parse(text)?;
-                matches!(parsed.single_typed_item()?, TypedValue::Image(_)).then_some(parsed)
-            },
+            TypedInput::Image(image) => property
+                .longhand_id()?
+                .from_typed_image(context, image)
+                .map(single),
         }
     }
 
@@ -371,6 +372,56 @@ mod tests {
                 1
             );
         });
+    }
+
+    #[test]
+    fn typed_images_use_the_destination_grammar_and_url_context() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        let base = |url: &str| UrlExtraData::from(url::Url::parse(url).unwrap());
+        let source = base("https://source.test/styles/");
+        let destination = base("https://destination.test/assets/");
+        let source = style_context(&source, QuirksMode::NoQuirks);
+        let destination = style_context(&destination, QuirksMode::NoQuirks);
+        let input = |text: &str| {
+            let parsed =
+                ParsedCssomProperty::parse("background-image", text, false, &source).unwrap();
+            let Some(TypedValue::Image(image)) = parsed.single_typed_item() else {
+                panic!("expected image");
+            };
+            TypedInput::Image(Arc::new(image))
+        };
+        let write = |name: &str, values: &[TypedInput]| {
+            ParsedCssomProperty::from_typed(name, values, false, None, &destination)
+        };
+        for name in [
+            "background-image",
+            "mask-image",
+            "list-style-image",
+            "border-image-source",
+            "-webkit-mask-box-image-source",
+            "shape-outside",
+        ] {
+            for text in [
+                "url(icon.svg)",
+                "image-set(url(a) 1x, url(b) 2x)",
+                "linear-gradient(red, blue)",
+            ] {
+                let native =
+                    write(name, &[input(text)]).unwrap_or_else(|| panic!("{name}: {text}"));
+                let parsed = ParsedCssomProperty::parse(name, text, false, &destination).unwrap();
+                assert_eq!(
+                    native.declarations.declarations[0], parsed.declarations.declarations[0],
+                    "{name}: {text}"
+                );
+            }
+        }
+        let layers = write("background-image", &[input("url(a)"), input("url(b)")]).unwrap();
+        assert_eq!(layers.value().as_deref(), Some(r#"url("a"), url("b")"#));
+        for name in ["background", "width", "content", "cursor", "--image"] {
+            assert!(write(name, &[input("url(a)")]).is_none(), "{name}");
+        }
+        let none = ImageValue::Specified(crate::values::specified::Image::None);
+        assert!(write("background-image", &[TypedInput::Image(Arc::new(none))]).is_none());
     }
 
     #[test]

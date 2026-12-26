@@ -964,6 +964,36 @@ impl LonghandId {
         (PARSE_PROPERTY[self as usize])(context, input)
     }
 
+    /// Project one CSSImageValue through the destination image grammar.
+    #[cfg(feature = "moli")]
+    pub(crate) fn from_typed_image(
+        self,
+        context: &ParserContext,
+        value: &crate::typed_om::ImageValue,
+    ) -> Option<PropertyDeclaration> {
+        use crate::stylesheets::CorsMode;
+        match self {
+            % for p in data.longhands:
+            % if p.predefined_type == "Image" and p.parse_method in ("parse", "parse_with_cors_anonymous"):
+            Self::${p.camel_case} => {
+                let item = value.specified_for_write(context, CorsMode::${"Anonymous" if p.parse_method == "parse_with_cors_anonymous" else "None"})?;
+                % if p.vector:
+                let item = longhands::${p.ident}::SpecifiedValue(vec![item].into());
+                % endif
+                Some(PropertyDeclaration::${p.camel_case}(item.maybe_boxed()))
+            },
+            % elif p.predefined_type == "basic_shape::ShapeOutside":
+            Self::${p.camel_case} => {
+                let image = value.specified_for_write(context, CorsMode::Anonymous)?;
+                let item = crate::values::specified::basic_shape::ShapeOutside::Image(image);
+                Some(PropertyDeclaration::${p.camel_case}(item.maybe_boxed()))
+            },
+            % endif
+            % endfor
+            _ => None,
+        }
+    }
+
     /// Use the specified type's scalar conversion for the same grammar the
     /// longhand parser uses. Nonstandard parse methods retain their checks.
     #[cfg(feature = "moli")]
