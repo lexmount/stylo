@@ -9,24 +9,12 @@
 
 use crate::LocalName;
 use crate::dom::{SendElement, TElement};
-use atomic_refcell::{AtomicRefCell, AtomicRefMut};
+use crate::scoped_tls::{BufferSlot, ScopedBuffer};
 use selectors::bloom::BloomFilter;
 use smallvec::SmallVec;
 
 thread_local! {
-    /// Bloom filters are large allocations, so we store them in thread-local storage
-    /// such that they can be reused across style traversals. StyleBloom is responsible
-    /// for ensuring that the bloom filter is zeroed when it is dropped.
-    ///
-    /// We intentionally leak this from TLS because we don't have the guarantee
-    /// of TLS destructors to run in worker threads.
-    ///
-    /// Also, leaking it guarantees that we can borrow it indefinitely.
-    ///
-    /// We could change this once https://github.com/rayon-rs/rayon/issues/688
-    /// is fixed, hopefully, which point we'd need to change the filter member below to be an
-    /// arc and carry an owning reference around or so.
-    static BLOOM_KEY: &'static AtomicRefCell<BloomFilter> = Box::leak(Default::default());
+    static BLOOM_KEY: BufferSlot<BloomFilter> = Default::default();
 }
 
 /// A struct that allows us to fast-reject deep descendant selectors avoiding
@@ -61,11 +49,7 @@ thread_local! {
 ///    immutable during a restyle.
 ///
 pub struct StyleBloom<E: TElement> {
-    /// A handle to the bloom filter from the thread upon which this StyleBloom
-    /// was created. We use AtomicRefCell so that this is all |Send|, which allows
-    /// StyleBloom to live in ThreadLocalStyleContext, which is dropped from the
-    /// parent thread.
-    filter: AtomicRefMut<'static, BloomFilter>,
+    filter: ScopedBuffer<BloomFilter>,
 
     /// The stack of elements that this bloom filter contains, along with the
     /// number of hashes pushed for each element.
@@ -147,17 +131,14 @@ impl<E: TElement> Default for StyleBloom<E> {
 }
 
 impl<E: TElement> StyleBloom<E> {
-    /// Create an empty `StyleBloom`. Because StyleBloom acquires the thread-
-    /// local filter buffer, creating multiple live StyleBloom instances at
-    /// the same time on the same thread will panic.
-
+    /// Create an empty `StyleBloom`, reusing the worker's spare filter if available.
     // Forced out of line to limit stack frame sizes after extra inlining from
     // https://github.com/rust-lang/rust/pull/43931
     //
     // See https://github.com/servo/servo/pull/18420#issuecomment-328769322
     #[inline(never)]
     pub fn new() -> Self {
-        let filter = BLOOM_KEY.with(|b| b.borrow_mut());
+        let filter = ScopedBuffer::take(&BLOOM_KEY);
         debug_assert!(
             filter.is_zeroed(),
             "Forgot to zero the bloom filter last time"
