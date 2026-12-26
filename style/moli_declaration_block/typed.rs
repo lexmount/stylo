@@ -224,7 +224,8 @@ impl ParsedCssomProperty {
                 Some(parsed)
             },
             TypedInput::Math(nodes) => {
-                let expression = TypedCalculation::new(nodes, remaining)?;
+                let mut expression = TypedCalculation::new(nodes, remaining)?;
+                expression.number_as_px = property.longhand_id().is_some_and(is_stroke_coordinate);
                 let mut parsed = Self::parse_value(
                     property.clone(),
                     expressions::CALC,
@@ -332,6 +333,46 @@ mod tests {
                 );
                 assert_eq!(parsed.is_some(), accepted, "{name}");
             }
+        });
+    }
+
+    #[test]
+    fn stroke_math_keeps_unitless_operands_and_only_converts_numeric_results() {
+        use crate::typed_om::expression::NumericUnit;
+
+        static_prefs::set_pref!("layout.unimplemented", true);
+        with_detached_style_context(|context| {
+            let parse = |name, op, unit: &str| {
+                let nodes = vec![
+                    NumericNode::Math(op, vec![1, 2]),
+                    NumericNode::Unit(NumericUnit {
+                        value: 2.,
+                        unit: "number".into(),
+                    }),
+                    NumericNode::Unit(NumericUnit {
+                        value: 3.,
+                        unit: unit.into(),
+                    }),
+                ];
+                ParsedCssomProperty::from_typed(
+                    name,
+                    &[TypedInput::Math(nodes)],
+                    false,
+                    None,
+                    context,
+                )
+            };
+            for name in ["stroke-width", "stroke-dashoffset", "stroke-dasharray"] {
+                let sum = parse(name, MathOperator::Sum, "number").unwrap();
+                assert!(
+                    matches!(&sum.specified_items[0].input, SpecifiedInput::Math(nodes)
+                    if matches!(&nodes[2], NumericNode::Unit(v) if v.unit == "number"))
+                );
+                assert!(parse(name, MathOperator::Product, "px").is_some());
+                assert!(parse(name, MathOperator::Sum, "px").is_none());
+                assert!(parse(name, MathOperator::Product, "s").is_none());
+            }
+            assert!(parse("width", MathOperator::Sum, "number").is_none());
         });
     }
 
