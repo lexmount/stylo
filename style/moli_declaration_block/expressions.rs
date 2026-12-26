@@ -19,6 +19,8 @@ pub(crate) struct TypedCalculation<'a> {
     pub nodes: &'a [NumericNode],
     pub order: Vec<usize>,
     pub uses: Vec<usize>,
+    /// SVG coordinates interpret a unitless result in user units.
+    pub number_as_px: bool,
 }
 
 impl<'a> TypedCalculation<'a> {
@@ -45,7 +47,12 @@ impl<'a> TypedCalculation<'a> {
             sizes[i] = (size, depth);
         }
         remaining.set(remaining.get().checked_sub(sizes[0].0)?);
-        Some(Self { nodes, order, uses })
+        Some(Self {
+            nodes,
+            order,
+            uses,
+            number_as_px: false,
+        })
     }
 
     /// The function token selects the destination grammar. Its arguments live
@@ -55,9 +62,11 @@ impl<'a> TypedCalculation<'a> {
         nodes: &'a [NumericNode],
         context: &ParserContext,
         remaining: &std::cell::Cell<usize>,
+        number_as_px: bool,
         parse: impl FnOnce(&ParserContext, Parser<'_>) -> Option<T>,
     ) -> Option<T> {
-        let calculation = Self::new(nodes, remaining)?;
+        let mut calculation = Self::new(nodes, remaining)?;
+        calculation.number_as_px = number_as_px;
         parse(
             &context.with_typed_math(&calculation),
             Parser::new("calc()"),
@@ -88,7 +97,7 @@ fn operand<T: Parse>(
     {
         return Some(value);
     }
-    TypedCalculation::parse(nodes, context, remaining, |ctx, mut input| {
+    TypedCalculation::parse(nodes, context, remaining, false, |ctx, mut input| {
         input.parse_entirely(|p| T::parse(ctx, p)).ok()
     })
 }
