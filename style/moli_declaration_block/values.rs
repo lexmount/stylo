@@ -83,8 +83,7 @@ impl ParsedCssomProperty {
         source: &str,
         context: &ParserContext,
     ) -> Option<Self> {
-        Parser::new(source).next().ok()?;
-        let mut parsed = Self::parse_value(id, source, false, context)?;
+        let mut parsed = Self::parse_typed_value(id, source, context)?;
         if parsed.is_removal() {
             return None;
         }
@@ -121,7 +120,7 @@ impl ParsedCssomProperty {
                                 digits,
                                 if exact.value < 0. { "-1e-30" } else { "1e-30" },
                             );
-                            if Self::parse_value(parsed.property.clone(), &probe, false, context)
+                            if Self::parse_typed_value(parsed.property.clone(), &probe, context)
                                 .is_none()
                             {
                                 return Err(cssparser::ParseError::custom(()));
