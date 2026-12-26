@@ -71,6 +71,20 @@ impl CssomDeclaration<'_> {
 }
 
 impl ParsedCssomProperty {
+    // Before an f32 underflow the original magnitude may have failed a
+    // range check, or been rejected as a unitless nonzero length.
+    pub(super) fn accepts_nonzero(
+        &self,
+        source: &str,
+        digits: std::ops::Range<usize>,
+        value: f64,
+        context: &ParserContext,
+    ) -> bool {
+        let mut probe = source.to_owned();
+        probe.replace_range(digits, if value < 0. { "-1e-30" } else { "1e-30" });
+        Self::parse_typed_value(self.property.clone(), &probe, context).is_some()
+    }
+
     /// Parse text supplied through Typed OM. CSSOM setters keep using parse()
     /// so that they invalidate any precision from an earlier typed assignment.
     pub fn parse_typed(name: &str, source: &str, context: &ParserContext) -> Option<Self> {
@@ -107,21 +121,11 @@ impl ParsedCssomProperty {
                         && let Some(TypedValue::Numeric(NumericValue::Unit(unit))) = item.reify()
                         && let Some((exact, digits)) = literal(p, &unit)
                     {
-                        // A nonzero double can round to zero before the property
-                        // parser checks its range or accepts a unitless zero.
-                        // Recheck that rare case with a representable magnitude
-                        // of the same sign, keeping the actual unit and grammar.
-                        if unit.value == 0. && exact.value != 0. {
-                            let mut probe = source.to_owned();
-                            probe.replace_range(
-                                digits,
-                                if exact.value < 0. { "-1e-30" } else { "1e-30" },
-                            );
-                            if Self::parse_typed_value(parsed.property.clone(), &probe, context)
-                                .is_none()
-                            {
-                                return Err(cssparser::ParseError::custom(()));
-                            }
+                        if unit.value == 0.
+                            && exact.value != 0.
+                            && !parsed.accepts_nonzero(source, digits, exact.value, context)
+                        {
+                            return Err(cssparser::ParseError::custom(()));
                         }
                         units.push(SpecifiedItem::unit(index, exact));
                     }
@@ -156,17 +160,81 @@ fn visit_values(
     walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
     visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
+    visit_items(units, walk, |item, input| {
+        visit(match input {
+            Some(input) => StyleMapValue::Specified(input.clone()),
+            None => StyleMapValue::from_item(item),
+        })
+    })
+}
+
+fn visit_items(
+    units: &[SpecifiedItem],
+    walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
+    mut visit: impl FnMut(&dyn StyleItem, Option<&SpecifiedInput>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     let mut units = units.iter().peekable();
     let mut index = 0;
     walk(&mut |item| {
-        let value = if let Some(unit) = units.next_if(|unit| unit.index == index) {
-            StyleMapValue::Specified(unit.input.clone())
-        } else {
-            StyleMapValue::from_item(item)
-        };
+        let input = units.next_if(|unit| unit.index == index);
         index += 1;
-        visit(value)
+        visit(item, input.map(|it| &it.input))
     })
+}
+
+impl SpecifiedInput {
+    fn underflow(&self) -> Option<&SpecifiedUnit> {
+        match self {
+            Self::Unit(unit) if unit.underflows() => Some(unit),
+            _ => None,
+        }
+    }
+}
+
+impl SpecifiedItem {
+    pub(crate) fn has_underflow(&self) -> bool {
+        self.input.underflow().is_some()
+    }
+
+    // Only Typed OM's comma-separated list boundaries can split a declaration.
+    // Keep Stylo's own CSSOM spelling for every unaffected item.
+    pub(crate) fn underflow_css(decl: &PropertyDeclaration, inputs: &[Self]) -> Option<String> {
+        if !inputs.iter().any(Self::has_underflow) {
+            return None;
+        }
+        let mut text = String::new();
+        visit_items(
+            inputs,
+            |f| decl.visit_specified_items(f),
+            |item, input| {
+                if !text.is_empty() {
+                    text.push_str(", ");
+                }
+                if let Some(unit) = input.and_then(SpecifiedInput::underflow)
+                    && let Some(suffix) = unit.suffix()
+                {
+                    let calc = unit.is_calculation()
+                        || matches!(
+                            item.reify(),
+                            Some(TypedValue::Numeric(NumericValue::Math(_)))
+                        );
+                    if calc {
+                        text.push_str("calc(");
+                    }
+                    cssparser::ToCss::to_css(&unit.value, &mut text).unwrap();
+                    text.push_str(suffix);
+                    if calc {
+                        text.push(')');
+                    }
+                } else {
+                    text.push_str(&item.css_text());
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .continue_value()?;
+        Some(text)
+    }
 }
 
 // cssparser retains a single-precision magnitude. Recover the validated token's

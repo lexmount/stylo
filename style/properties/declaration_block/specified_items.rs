@@ -2,8 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Sparse, specified-only data for Typed OM writes. Cascading and CSSOM
-//! serialization still use the ordinary parsed declaration.
+//! Sparse, specified-only data for Typed OM writes. The cascade uses the
+//! ordinary parsed declaration even when a double underflows to zero.
 
 use super::*;
 use crate::moli_declaration_block::SpecifiedItem;
@@ -59,6 +59,24 @@ impl SpecifiedUnit {
         }
     }
 
+    pub(crate) fn suffix(&self) -> Option<&str> {
+        match self.unit.as_str() {
+            "number" => Some(""),
+            "percent" => Some("%"),
+            s if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic()) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn underflows(&self) -> bool {
+        let value = if self.unit == "percent" {
+            self.value / 100.
+        } else {
+            self.value
+        };
+        self.value != 0. && value as f32 == 0.
+    }
+
     // Equal f32 declarations can be reused across writes. Distinguish a
     // negative zero even when the new declaration happens to preserve it.
     pub(crate) fn needs_precision(value: f64, parsed: f32) -> bool {
@@ -93,6 +111,24 @@ pub(super) struct PropertyItems {
 }
 
 impl PropertyDeclarationBlock {
+    pub(super) fn underflow_css(&self, decl: &PropertyDeclaration) -> Option<String> {
+        if self.specified_items.is_empty() {
+            return None;
+        }
+        let id = decl.id().as_longhand()?;
+        SpecifiedItem::underflow_css(decl, self.specified_items(id))
+    }
+
+    pub(super) fn underflow_longhands(&self) -> impl Iterator<Item = LonghandId> {
+        self.specified_items.iter().filter_map(|entry| {
+            entry
+                .items
+                .iter()
+                .any(SpecifiedItem::has_underflow)
+                .then_some(entry.id)
+        })
+    }
+
     /// Inputs retained for a longhand, ordered by index within the list.
     pub(crate) fn specified_items(&self, id: LonghandId) -> &[SpecifiedItem] {
         self.specified_items
@@ -225,6 +261,41 @@ mod tests {
                 std::ops::ControlFlow::Continue(())
             });
         }
+    }
+
+    #[test]
+    fn specified_nonzero_units_survive_f32_underflow() {
+        use crate::moli_declaration_block::{declaration_block_css_text, property_value_by_id};
+        let mut block = PropertyDeclarationBlock::new();
+        let width = PropertyId::parse_enabled_for_all_content("width").unwrap();
+        for (input, css) in [
+            (scalar(1e-60, "px"), "1e-60px"),
+            (scalar(-1e-60, "px"), "calc(-1e-60px)"),
+            (TypedInput::Text("1e-60px".into()), "1e-60px"),
+        ] {
+            assert!(set(&mut block, "width", &[input]));
+            assert_eq!(property_value_by_id(&block, &width), css);
+            assert_eq!(declaration_block_css_text(&block), format!("width: {css};"));
+        }
+        assert!(set_css(&mut block, "width", "0px"));
+        assert_eq!(property_value_by_id(&block, &width), "0px");
+        let inputs = [
+            TypedInput::Text("1s, calc(1s + 1s)".into()),
+            scalar(1e-60, "s"),
+        ];
+        assert!(set(&mut block, "transition-duration", &inputs));
+        assert_eq!(
+            declaration_block_css_text(&block),
+            "width: 0px; transition-duration: 1s, calc(2s), 1e-60s;"
+        );
+        assert!(set_css(&mut block, "all", "initial"));
+        assert!(set(&mut block, "width", &[scalar(1e-60, "px")]));
+        assert_eq!(property_value_by_id(&block, &width), "1e-60px");
+        assert!(declaration_block_css_text(&block).contains("width: 1e-60px;"));
+        block.clear();
+        assert!(set_css(&mut block, "margin", "0px"));
+        assert!(set(&mut block, "margin-left", &[scalar(-1e-60, "px")]));
+        assert!(declaration_block_css_text(&block).contains("margin-left: -1e-60px;"));
     }
 
     #[test]
