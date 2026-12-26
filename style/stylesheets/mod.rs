@@ -11,6 +11,8 @@ mod document_rule;
 mod font_face_rule;
 pub mod font_feature_values_rule;
 pub mod font_palette_values_rule;
+#[cfg(feature = "moli")]
+pub mod function_rule;
 pub mod import_rule;
 pub mod keyframes_rule;
 pub mod layer_rule;
@@ -60,6 +62,8 @@ pub use self::document_rule::DocumentRule;
 pub use self::font_face_rule::FontFaceRule;
 pub use self::font_feature_values_rule::FontFeatureValuesRule;
 pub use self::font_palette_values_rule::FontPaletteValuesRule;
+#[cfg(feature = "moli")]
+pub use self::function_rule::FunctionRule;
 pub use self::import_rule::ImportRule;
 pub use self::keyframes_rule::KeyframesRule;
 pub use self::layer_rule::{LayerBlockRule, LayerStatementRule};
@@ -359,6 +363,8 @@ pub enum CssRule {
     PositionTry(Arc<Locked<PositionTryRule>>),
     NestedDeclarations(Arc<Locked<NestedDeclarationsRule>>),
     ViewTransition(Arc<ViewTransitionRule>),
+    #[cfg(feature = "moli")]
+    Function(Arc<FunctionRule>),
 }
 
 impl CssRule {
@@ -424,6 +430,8 @@ impl CssRule {
             CssRule::NestedDeclarations(ref lock) => {
                 lock.unconditional_shallow_size_of(ops) + lock.read_with(guard).size_of(guard, ops)
             },
+            #[cfg(feature = "moli")]
+            CssRule::Function(ref rule) => rule.unconditional_shallow_size_of(ops),
             CssRule::ViewTransition(ref rule) => {
                 use malloc_size_of::MallocSizeOf;
 
@@ -457,6 +465,8 @@ impl CssRule {
             | CssRule::NestedDeclarations(_)
             | CssRule::PositionTry(_)
             | CssRule::ViewTransition(_) => &[],
+            #[cfg(feature = "moli")]
+            CssRule::Function(_) => &[],
             CssRule::Page(ref page_rule) => {
                 let page_rule = page_rule.read_with(guard);
                 let rules = page_rule.rules.read_with(guard);
@@ -535,6 +545,8 @@ pub enum CssRuleRef<'a> {
     PositionTry(&'a LockedPositionTryRule),
     NestedDeclarations(&'a LockedNestedDeclarationsRule),
     ViewTransition(&'a ViewTransitionRule),
+    #[cfg(feature = "moli")]
+    Function(&'a FunctionRule),
 }
 
 impl<'a> From<&'a CssRule> for CssRuleRef<'a> {
@@ -564,6 +576,8 @@ impl<'a> From<&'a CssRule> for CssRuleRef<'a> {
             CssRule::PositionTry(r) => CssRuleRef::PositionTry(r.as_ref()),
             CssRule::NestedDeclarations(r) => CssRuleRef::NestedDeclarations(r.as_ref()),
             CssRule::ViewTransition(r) => CssRuleRef::ViewTransition(r.as_ref()),
+            #[cfg(feature = "moli")]
+            CssRule::Function(r) => CssRuleRef::Function(r.as_ref()),
         }
     }
 }
@@ -614,6 +628,8 @@ pub enum CssRuleType {
     AppearanceBase = 26,
     // https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule
     ViewTransition = 27,
+    #[cfg(feature = "moli")]
+    Function = 28,
 }
 
 impl CssRuleType {
@@ -720,6 +736,8 @@ impl CssRule {
             CssRule::PositionTry(_) => CssRuleType::PositionTry,
             CssRule::NestedDeclarations(_) => CssRuleType::NestedDeclarations,
             CssRule::ViewTransition(_) => CssRuleType::ViewTransition,
+            #[cfg(feature = "moli")]
+            CssRule::Function(_) => CssRuleType::Function,
         }
     }
 
@@ -879,6 +897,8 @@ impl DeepCloneWithLock for CssRule {
                 let decls = arc.read_with(guard).deep_clone_with_lock(lock, guard);
                 CssRule::NestedDeclarations(Arc::new(lock.wrap(decls)))
             },
+            #[cfg(feature = "moli")]
+            CssRule::Function(ref arc) => CssRule::Function(arc.clone()),
             CssRule::ViewTransition(ref arc) => {
                 CssRule::ViewTransition(Arc::new(arc.deep_clone_with_lock(lock, guard)))
             },
@@ -914,6 +934,8 @@ impl ToCssWithGuard for CssRule {
             CssRule::PositionTry(ref lock) => lock.read_with(guard).to_css(guard, dest),
             CssRule::NestedDeclarations(ref lock) => lock.read_with(guard).to_css(guard, dest),
             CssRule::ViewTransition(ref rule) => rule.to_css(guard, dest),
+            #[cfg(feature = "moli")]
+            CssRule::Function(ref rule) => rule.to_css(guard, dest),
         }
     }
 }

@@ -418,6 +418,8 @@ impl SanitizationKind {
             CssRule::FontPaletteValues(..) |
             CssRule::CounterStyle(..) |
             CssRule::ViewTransition(..) => !is_standard,
+            #[cfg(feature = "moli")]
+            CssRule::Function(..) => !is_standard,
         }
     }
 }

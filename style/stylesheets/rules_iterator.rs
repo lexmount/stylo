@@ -95,6 +95,8 @@ where
             | CssRule::NestedDeclarations(_)
             | CssRule::PositionTry(_)
             | CssRule::ViewTransition(_) => &[],
+            #[cfg(feature = "moli")]
+            CssRule::Function(_) => &[],
             CssRule::Page(ref page_rule) => {
                 let page_rule = page_rule.read_with(guard);
                 let rules = page_rule.rules.read_with(guard);

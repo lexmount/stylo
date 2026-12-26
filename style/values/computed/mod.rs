@@ -242,7 +242,7 @@ pub struct Context<'a> {
 
     /// Element context for the element being styled, used to resolve tree-counting functions
     /// (`sibling-index()`, `sibling-count()`) and attribute values (`attr()`).
-    element_context: &'a dyn ElementContext,
+    pub(crate) element_context: &'a dyn ElementContext,
 
     /// Caches for evaluation of tree-counting functions.
     pub tree_counting_caches: RefCell<&'a mut TreeCountingCaches>,
