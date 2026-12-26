@@ -318,6 +318,7 @@ mod tests {
                 ("left", 4., "px", "4px"),
                 ("padding-top", 3., "px", "3px"),
                 ("line-height", 1.5, "number", "1.5"),
+                ("order", -3., "number", "-3"),
                 ("opacity", 25., "percent", "25%"),
                 ("animation-duration", 2., "s", "2s"),
                 ("transition-duration", 0.5, "ms", "0.5ms"),
