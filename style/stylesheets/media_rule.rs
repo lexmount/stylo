@@ -129,14 +129,21 @@ impl ToCssWithGuard for CustomMediaRule {
     fn to_css(&self, guard: &SharedRwLockReadGuard, dest: &mut CssStringWriter) -> fmt::Result {
         dest.write_str("@custom-media ")?;
         self.name.to_css(&mut CssWriter::new(dest))?;
-        dest.write_char(' ')?;
         match self.condition {
-            CustomMediaCondition::True => dest.write_str("true"),
-            CustomMediaCondition::False => dest.write_str("false"),
+            CustomMediaCondition::True => dest.write_str(" true")?,
+            CustomMediaCondition::False => dest.write_str(" false")?,
             CustomMediaCondition::MediaList(ref m) => {
-                m.read_with(guard).to_css(&mut CssWriter::new(dest))
+                let list = m.read_with(guard);
+                if !cfg!(feature = "moli") || !list.is_empty() {
+                    dest.write_char(' ')?;
+                    list.to_css(&mut CssWriter::new(dest))?;
+                }
             },
         }
+        if cfg!(feature = "moli") {
+            dest.write_char(';')?;
+        }
+        Ok(())
     }
 }
 
