@@ -163,6 +163,32 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
         matches!(self, Self::DetailsContent | Self::Picker)
     }
 
+    fn valid_after_slotted(&self) -> bool {
+        // A slotted element may be followed by a tree-abiding pseudo-element.
+        matches!(
+            self,
+            Self::Before
+                | Self::After
+                | Self::Marker
+                | Self::Checkmark
+                | Self::DetailsContent
+                | Self::FileSelectorButton
+                | Self::Picker
+                | Self::PickerIcon
+                | Self::Placeholder
+                | Self::Backdrop
+                | Self::ViewTransition
+                | Self::ViewTransitionGroup(_)
+                | Self::ViewTransitionImagePair(_)
+                | Self::ViewTransitionOld(_)
+                | Self::ViewTransitionNew(_)
+        )
+    }
+
+    fn is_before_or_after(&self) -> bool {
+        PseudoElement::is_before_or_after(self)
+    }
+
     fn valid_after_before_or_after(&self) -> bool {
         matches!(self, Self::Marker)
     }
