@@ -42,30 +42,47 @@ impl SpecifiedUnit {
         self.calculation
     }
 
-    pub(crate) fn retained_for(&self, value: &crate::typed_om::NumericValue) -> Option<Self> {
+    pub(crate) fn for_cascade(value: f64, unit: &str) -> Option<Self> {
+        value.is_finite().then(|| {
+            Self::new(
+                value.clamp(f32::MIN as f64, f32::MAX as f64),
+                unit.to_owned(),
+            )
+        })
+    }
+
+    pub(crate) fn calculation(value: f64, unit: String) -> Self {
+        Self {
+            value,
+            unit,
+            calculation: true,
+        }
+    }
+
+    // Equal f32 declarations can be reused across writes. Distinguish a
+    // negative zero even when the new declaration happens to preserve it.
+    pub(crate) fn needs_precision(value: f64, parsed: f32) -> bool {
+        value.to_bits() == (-0.0f64).to_bits() || value.to_bits() != f64::from(parsed).to_bits()
+    }
+
+    pub(crate) fn retained_for(self, value: &crate::typed_om::NumericValue) -> Option<Self> {
         use crate::typed_om::{MathValue, NumericValue};
-        let (parsed, calculation) = match value {
-            NumericValue::Unit(unit) => (unit, false),
+        let parsed = match value {
+            NumericValue::Unit(unit) => unit,
             NumericValue::Math(MathValue::Sum(sum)) => {
                 let [NumericValue::Unit(unit)] = sum.values.as_slice() else {
                     return None;
                 };
-                (unit, true)
+                unit
             },
             _ => return None,
         };
-        let unit = parsed.css_unit_name();
-        let normalized = unit == "number" && self.unit == "percent";
-        if normalized
-            || (unit == self.unit && f64::from(parsed.value).to_bits() != self.value.to_bits())
-        {
-            Some(Self {
-                calculation,
-                ..self.clone()
-            })
-        } else {
-            None
-        }
+        // A text calculation with a single leaf reifies as a CSSUnitValue.
+        // A range-deferred CSSUnitValue needs a root sum even for exact f32s.
+        (self.calculation
+            || self.unit != parsed.css_unit_name()
+            || Self::needs_precision(self.value, parsed.value))
+        .then_some(self)
     }
 }
 
@@ -103,10 +120,16 @@ impl PropertyDeclarationBlock {
         }
     }
 
-    pub(super) fn discard_items_for(&mut self, id: Option<LonghandId>) {
-        if let Some(id) = id {
-            self.specified_items.retain(|entry| entry.id != id);
-        }
+    pub(super) fn discard_items_for(&mut self, id: Option<LonghandId>) -> bool {
+        let Some(index) = self
+            .specified_items
+            .iter()
+            .position(|entry| Some(entry.id) == id)
+        else {
+            return false;
+        };
+        self.specified_items.remove(index);
+        true
     }
 
     pub(crate) fn save_specified_items(&mut self, id: LonghandId, items: Vec<SpecifiedItem>) {
@@ -167,11 +190,41 @@ mod tests {
     #[test]
     fn range_restricted_units_keep_their_root_calculation() {
         let mut block = PropertyDeclarationBlock::new();
-        let n = -1.1234567891234567;
-        assert!(set(&mut block, "width", &[scalar(n, "px")]));
-        let saved = block.specified_items(LonghandId::Width)[0].as_unit();
-        assert_eq!(saved.value, n);
-        assert!(saved.is_calculation());
+        for n in [-1., -1.1234567891234567] {
+            assert!(set(&mut block, "width", &[scalar(n, "px")]));
+            let saved = block.specified_items(LonghandId::Width)[0].as_unit();
+            assert_eq!(saved.value, n);
+            assert!(saved.is_calculation());
+            let text = TypedInput::Text(format!("calc({n}px)"));
+            assert!(set(&mut block, "width", &[text]));
+            assert!(block.specified_items(LonghandId::Width).is_empty());
+        }
+    }
+
+    #[test]
+    fn replacing_equal_declarations_does_not_reuse_the_sign_of_zero() {
+        let mut block = PropertyDeclarationBlock::new();
+        for negative in [scalar(-0., "px"), TypedInput::Text("-0px".into())] {
+            assert!(set(&mut block, "width", &[negative]));
+            assert_eq!(
+                block.specified_items(LonghandId::Width),
+                [unit(0, -0., "px")]
+            );
+            assert!(set(&mut block, "width", &[scalar(0., "px")]));
+            assert!(block.specified_items(LonghandId::Width).is_empty());
+            let value = block
+                .get(PropertyDeclarationId::Longhand(LonghandId::Width))
+                .unwrap()
+                .0;
+            let _ = value.visit_specified_items(&mut |item| {
+                use crate::typed_om::{NumericValue, TypedValue};
+                let Some(TypedValue::Numeric(NumericValue::Unit(value))) = item.reify() else {
+                    panic!("expected a length")
+                };
+                assert!(value.value.is_sign_positive());
+                std::ops::ControlFlow::Continue(())
+            });
+        }
     }
 
     #[test]

@@ -47,12 +47,23 @@ impl<'a> TypedCalculation<'a> {
         remaining.set(remaining.get().checked_sub(sizes[0].0)?);
         Some(Self { nodes, order, uses })
     }
-}
 
-/// The function token selects the destination grammar. Its arguments live
-/// exclusively in the parser context, so even backtracking and alternate
-/// productions get the same unrounded input. No author text is parsed here.
-pub(super) const CALC: &str = "calc()";
+    /// The function token selects the destination grammar. Its arguments live
+    /// exclusively in the parser context, so even backtracking and alternate
+    /// productions get the same unrounded input. No author text is parsed here.
+    pub(super) fn parse<T>(
+        nodes: &'a [NumericNode],
+        context: &ParserContext,
+        remaining: &std::cell::Cell<usize>,
+        parse: impl FnOnce(&ParserContext, Parser<'_>) -> Option<T>,
+    ) -> Option<T> {
+        let calculation = Self::new(nodes, remaining)?;
+        parse(
+            &context.with_typed_math(&calculation),
+            Parser::new("calc()"),
+        )
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, ToShmem)]
 pub enum TransformInput {
@@ -72,21 +83,14 @@ fn operand<T: Parse>(
     nodes: &[NumericNode],
 ) -> Option<T> {
     if let [NumericNode::Unit(v)] = nodes
-        && v.value.is_finite()
-        && let Some(value) = T::from_typed_unit(
-            context,
-            &SpecifiedUnit::new(
-                v.value.clamp(f32::MIN as f64, f32::MAX as f64),
-                v.unit.clone(),
-            ),
-        )
+        && let Some(unit) = SpecifiedUnit::for_cascade(v.value, &v.unit)
+        && let Some(value) = T::from_typed_unit(context, &unit)
     {
         return Some(value);
     }
-    let expression = TypedCalculation::new(nodes, remaining)?;
-    Parser::new(CALC)
-        .parse_entirely(|p| T::parse(&context.with_typed_math(&expression), p))
-        .ok()
+    TypedCalculation::parse(nodes, context, remaining, |ctx, mut input| {
+        input.parse_entirely(|p| T::parse(ctx, p)).ok()
+    })
 }
 
 impl TransformInput {
@@ -235,6 +239,44 @@ mod tests {
     }
     fn sum(a: NumericNode, b: NumericNode) -> Expression {
         vec![NumericNode::Math(Op::Sum, vec![1, 2]), a, b]
+    }
+
+    #[test]
+    fn math_objects_keep_their_operands_when_the_declaration_folds_to_one_unit() {
+        with_detached_style_context(|context| {
+            for (name, nodes, text) in [
+                (
+                    "width",
+                    sum(unit(1., "px"), unit(2., "px")),
+                    "calc(1px + 2px)",
+                ),
+                (
+                    "z-index",
+                    sum(unit(2., "number"), unit(1., "number")),
+                    "calc(2 + 1)",
+                ),
+                (
+                    "width",
+                    vec![NumericNode::Math(Op::Sum, vec![1, 1]), unit(2., "px")],
+                    "calc(2px + 2px)",
+                ),
+            ] {
+                let write = |input| {
+                    ParsedCssomProperty::from_typed(name, &[input], false, None, context).unwrap()
+                };
+                let object = write(TypedInput::Math(nodes.clone()));
+                let authored = write(TypedInput::Text(text.into()));
+                assert_eq!(object.value(), authored.value());
+                assert_eq!(
+                    object.specified_items,
+                    [SpecifiedItem {
+                        index: 0,
+                        input: SpecifiedInput::Math(nodes)
+                    }]
+                );
+                assert!(authored.specified_items.is_empty());
+            }
+        });
     }
 
     #[test]
