@@ -2174,7 +2174,7 @@ impl ComputedValues {
             % for specified_type, props in groupby(data.longhands, key=lambda x: x.specified_type()):
             <% props = list(props) %>
             ${" |\n".join("LonghandId::{}".format(p.camel_case) for p in props)} => {
-                let mut computed_value = match physical_property_id {
+                let computed_value = match physical_property_id {
                     % for prop in props:
                     % if not prop.logical:
                     LonghandId::${prop.camel_case} => self.clone_${prop.ident}(),
@@ -2182,12 +2182,20 @@ impl ComputedValues {
                     % endfor
                     _ => unsafe { debug_unreachable!() },
                 };
-                if let Some(c) = context {
+                let specified = if let Some(c) = context {
                     c.current_longhand = Some(physical_property_id);
                     let resolved = computed_value.to_resolved_value(c);
-                    computed_value = ToResolvedValue::from_resolved_value(resolved);
-                }
-                let specified = ToComputedValue::from_computed_value(&computed_value);
+                    % if props[0].predefined_type == "BorderSideWidth":
+                    // Preserve fractional CSS pixels after removing zoom. Converting
+                    // back to app units here would snap the resolved width again.
+                    crate::values::specified::BorderSideWidth::from_px(resolved.px())
+                    % else:
+                    let computed = ToResolvedValue::from_resolved_value(resolved);
+                    <longhands::${props[0].ident}::SpecifiedValue as ToComputedValue>::from_computed_value(&computed)
+                    % endif
+                } else {
+                    ToComputedValue::from_computed_value(&computed_value)
+                };
                 % if props[0].boxed:
                 let specified = Box::new(specified);
                 % endif

@@ -277,6 +277,8 @@ pub mod border_image {
         border_image_outset, border_image_repeat, border_image_slice, border_image_source,
         border_image_width,
     };
+    #[cfg(feature = "moli")]
+    use crate::properties::{PropertyDeclaration as Decl, SourcePropertyDeclaration};
 
     #[derive(Default)]
     pub(super) struct Parts {
@@ -335,14 +337,30 @@ pub mod border_image {
         context: &ParserContext,
         input: &mut Parser,
     ) -> Result<Longhands, ParseError> {
-        let parts = parse_parts(context, input)?;
-        Ok(expanded! {
+        Ok(expand(parse_parts(context, input)?))
+    }
+
+    pub(super) fn expand(parts: Parts) -> Longhands {
+        expanded! {
             border_image_outset: unwrap_or_initial!(border_image_outset, parts.outset),
             border_image_repeat: unwrap_or_initial!(border_image_repeat, parts.repeat),
             border_image_slice: unwrap_or_initial!(border_image_slice, parts.slice),
             border_image_source: unwrap_or_initial!(border_image_source, parts.source),
             border_image_width: unwrap_or_initial!(border_image_width, parts.width),
-        })
+        }
+    }
+
+    /// Both `border` and `border-image: none` reset all five components.
+    #[cfg(feature = "moli")]
+    pub(crate) fn reset_declarations() -> SourcePropertyDeclaration {
+        let values = expand(Parts::default());
+        let mut declarations = SourcePropertyDeclaration::default();
+        declarations.push(Decl::BorderImageOutset(values.border_image_outset));
+        declarations.push(Decl::BorderImageRepeat(values.border_image_repeat));
+        declarations.push(Decl::BorderImageSlice(values.border_image_slice));
+        declarations.push(Decl::BorderImageSource(values.border_image_source));
+        declarations.push(Decl::BorderImageWidth(values.border_image_width));
+        declarations
     }
 
     impl<'a> ToCss for LonghandsToSerialize<'a> {
@@ -416,6 +434,24 @@ pub mod _webkit_mask_box_image {
         input: &mut Parser,
     ) -> Result<(), ParseError> {
         let parts = input.parse_entirely(|input| border_image::parse_parts(context, input))?;
+        expand(declarations, parts);
+        Ok(())
+    }
+
+    /// The legacy shorthand gives omitted components the CSS-wide keyword
+    /// `initial`, while its source is explicitly `none`.
+    #[cfg(feature = "moli")]
+    pub(crate) fn none_declarations() -> SourcePropertyDeclaration {
+        let parts = border_image::Parts {
+            source: Some(specified::Image::None),
+            ..Default::default()
+        };
+        let mut declarations = SourcePropertyDeclaration::default();
+        expand(&mut declarations, parts);
+        declarations
+    }
+
+    fn expand(declarations: &mut SourcePropertyDeclaration, parts: border_image::Parts) {
         macro_rules! push {
             ($field:ident, $longhand:ident) => {
                 declarations.push(match parts.$field {
@@ -432,7 +468,6 @@ pub mod _webkit_mask_box_image {
         push!(width, WebkitMaskBoxImageWidth);
         push!(outset, WebkitMaskBoxImageOutset);
         push!(repeat, WebkitMaskBoxImageRepeat);
-        Ok(())
     }
 
     impl ToCss for LonghandsToSerialize<'_> {
@@ -458,16 +493,13 @@ pub mod border {
 
     use super::*;
     pub use crate::properties::generated::shorthands::border_left;
-    use crate::properties::longhands::{
-        border_image_outset, border_image_repeat, border_image_slice, border_image_source,
-        border_image_width,
-    };
 
     pub fn parse_value(
         context: &ParserContext,
         input: &mut Parser,
     ) -> Result<Longhands, ParseError> {
         let (width, style, color) = super::parse_border(context, input)?;
+        let image = border_image::expand(Default::default());
         Ok(expanded! {
             border_top_width: width.clone(),
             border_top_style: style,
@@ -484,11 +516,11 @@ pub mod border {
 
             // The 'border' shorthand resets 'border-image' to its initial value.
             // See https://drafts.csswg.org/css-backgrounds-3/#the-border-shorthands
-            border_image_outset: border_image_outset::get_initial_specified_value(),
-            border_image_repeat: border_image_repeat::get_initial_specified_value(),
-            border_image_slice: border_image_slice::get_initial_specified_value(),
-            border_image_source: border_image_source::get_initial_specified_value(),
-            border_image_width: border_image_width::get_initial_specified_value(),
+            border_image_outset: image.border_image_outset,
+            border_image_repeat: image.border_image_repeat,
+            border_image_slice: image.border_image_slice,
+            border_image_source: image.border_image_source,
+            border_image_width: image.border_image_width,
         })
     }
 

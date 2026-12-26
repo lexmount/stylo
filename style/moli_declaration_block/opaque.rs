@@ -6,6 +6,7 @@ use crate::properties::{ComputedValues, LonghandId};
 use std::ops::ControlFlow;
 
 mod resolved;
+use resolved::Form;
 mod urls;
 
 /// Only Stylo can construct a snapshot of declarations valid for a property.
@@ -14,7 +15,7 @@ pub struct OpaqueValue(Contents);
 
 enum Contents {
     Longhand(PropertyDeclaration),
-    Shorthand(ShorthandId, Box<[PropertyDeclaration]>),
+    Shorthand(ShorthandId, Box<[PropertyDeclaration]>, Form),
     Text(String),
 }
 
@@ -33,10 +34,13 @@ impl OpaqueValue {
         let mut text = CssString::new();
         match &self.0 {
             Contents::Longhand(decl) => decl.to_css(&mut text).ok()?,
-            Contents::Shorthand(id, declarations) => {
+            Contents::Shorthand(id, declarations, Form::Declarations) => {
                 let refs = declarations.iter().collect::<SubpropertiesVec<_>>();
                 append_declaration_value(&mut text, id.get_shorthand_appendable_value(&refs)?)
                     .ok()?;
+            },
+            Contents::Shorthand(id, declarations, form) => {
+                form.serialize(*id, declarations, &mut text).ok()?;
             },
             Contents::Text(value) => return Some(value.clone()),
         }
@@ -71,7 +75,7 @@ impl OpaqueValue {
                 }
                 push(decl.clone())?;
             },
-            Contents::Shorthand(id, items) => {
+            Contents::Shorthand(id, items, _) => {
                 // CSSOM addresses legacy single-property grammars by the
                 // canonical longhand (for example -webkit-perspective).
                 if property.as_shorthand().ok() != Some(*id) {
@@ -140,7 +144,11 @@ impl StyleMapValue {
         id: ShorthandId,
         declarations: impl Iterator<Item = PropertyDeclaration>,
     ) -> Self {
-        Self::Opaque(OpaqueValue(Contents::Shorthand(id, declarations.collect())))
+        Self::Opaque(OpaqueValue(Contents::Shorthand(
+            id,
+            declarations.collect(),
+            Form::Declarations,
+        )))
     }
 }
 
@@ -187,16 +195,6 @@ impl ComputedValues {
             })
         })
     }
-
-    pub fn computed_shorthand_style_value(&self, id: ShorthandId) -> Option<StyleMapValue> {
-        id.has_computed_value().then(|| {
-            StyleMapValue::shorthand(
-                id,
-                id.longhands()
-                    .map(|lh| self.computed_or_resolved_declaration(lh, None)),
-            )
-        })
-    }
 }
 
 #[cfg(test)]
@@ -229,7 +227,8 @@ mod tests {
                     ControlFlow::Continue(())
                 });
             } else if let Some(sh) = id.as_shorthand()
-                && let Some(StyleMapValue::Opaque(value)) = style.computed_shorthand_style_value(sh)
+                && sh.has_computed_value()
+                && let Some(StyleMapValue::Opaque(value)) = style.computed_map_shorthand(sh)
             {
                 let mut text = String::new();
                 style
@@ -240,6 +239,48 @@ mod tests {
             }
             assert_eq!(actual, expected, "{}", id.name());
         }
+    }
+
+    #[test]
+    fn computed_shorthand_snapshots_write_the_displayed_defaults() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        let style = ComputedValues::initial_values_with_font_override(
+            style_structs::Font::initial_values(),
+        );
+        with_detached_style_context(|context| {
+            for id in [
+                ShorthandId::Background,
+                ShorthandId::Border,
+                ShorthandId::BorderBlock,
+                ShorthandId::BorderInline,
+                ShorthandId::BorderImage,
+                ShorthandId::WebkitMaskBoxImage,
+                ShorthandId::FlexFlow,
+                ShorthandId::ListStyle,
+                ShorthandId::Outline,
+            ] {
+                let name = id.name();
+                let text = style.resolved_shorthand_css(id);
+                assert!(!text.is_empty(), "{name}");
+                assert!(style.has_computed_map_shorthand(id));
+                let Some(StyleMapValue::Opaque(value)) = style.computed_map_shorthand(id) else {
+                    panic!("{name}")
+                };
+                assert_eq!(value.css_text(), Some(text.clone()), "{name}");
+                let input = [TypedInput::Opaque(Arc::new(value))];
+                let written =
+                    ParsedCssomProperty::from_typed(name, &input, false, None, context).unwrap();
+                let expected = ParsedCssomProperty::parse_typed(name, &text, context)
+                    .unwrap_or_else(|| panic!("{name}: {text}"));
+                for item in &expected.declarations.declarations {
+                    assert_eq!(
+                        written.find_declaration(item.id()),
+                        Some(item),
+                        "{name}: {text}"
+                    );
+                }
+            }
+        });
     }
 
     #[test]
