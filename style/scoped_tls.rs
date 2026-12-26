@@ -8,8 +8,59 @@
 #![deny(missing_docs)]
 
 use crate::global_style_data::STYLO_MAX_THREADS;
+use parking_lot::Mutex;
+use servo_arc::Arc;
 use std::cell::{Ref, RefCell, RefMut};
-use std::ops::DerefMut;
+use std::ops::{Deref, DerefMut};
+use std::thread::LocalKey;
+
+/// One spare allocation per worker. A traversal can outlive its worker, and
+/// ScopedTLS drops all worker contexts on the thread that owns the traversal.
+pub(crate) type BufferSlot<T> = Arc<Mutex<Option<Box<T>>>>;
+
+/// A traversal owns its buffer exclusively. Only handoff to and from the
+/// original worker touches the slot. Callers clear traversal state before drop.
+pub(crate) struct ScopedBuffer<T> {
+    value: Option<Box<T>>,
+    slot: BufferSlot<T>,
+}
+
+impl<T: Default + 'static> ScopedBuffer<T> {
+    pub(crate) fn take(key: &'static LocalKey<BufferSlot<T>>) -> Self {
+        // During TLS teardown use a private slot that dies with this buffer.
+        let slot = key.try_with(Arc::clone).unwrap_or_default();
+        let spare = slot.lock().take();
+        Self {
+            value: Some(spare.unwrap_or_default()),
+            slot,
+        }
+    }
+}
+
+impl<T> Deref for ScopedBuffer<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.value.as_deref().unwrap()
+    }
+}
+
+impl<T> DerefMut for ScopedBuffer<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.value.as_deref_mut().unwrap()
+    }
+}
+
+impl<T> Drop for ScopedBuffer<T> {
+    fn drop(&mut self) {
+        let mut spare = self.slot.lock();
+        // Nested traversals can return several buffers. Drop any excess
+        // after releasing the lock.
+        if spare.is_none() {
+            *spare = self.value.take();
+        }
+    }
+}
 
 /// A scoped TLS set, that is alive during the `'scope` lifetime.
 ///
@@ -76,5 +127,50 @@ impl<'scope, T: Send> ScopedTLS<'scope, T> {
     /// any other thread.
     pub fn slots(&mut self) -> &mut [RefCell<Option<T>>] {
         &mut self.slots
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BufferSlot, ScopedBuffer};
+    use std::sync::Arc;
+    use std::thread;
+
+    // A weak reference lets the test observe the lifetime of each allocation.
+    thread_local!(static SLOT: BufferSlot<Arc<()>> = Default::default());
+
+    #[test]
+    fn nested_traversals_keep_only_one_spare_until_thread_exit() {
+        let spare = thread::spawn(|| {
+            let first = ScopedBuffer::take(&SLOT);
+            let nested = ScopedBuffer::take(&SLOT);
+            let spare = Arc::downgrade(&first);
+            let excess = Arc::downgrade(&nested);
+            drop(first);
+            drop(nested);
+            assert!(excess.upgrade().is_none());
+            assert!(spare.upgrade().is_some());
+            spare
+        })
+        .join()
+        .unwrap();
+        assert!(spare.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_remote_drop_returns_to_the_original_thread() {
+        let buffer = ScopedBuffer::take(&SLOT);
+        let identity = Arc::downgrade(&buffer);
+        thread::spawn(move || drop(buffer)).join().unwrap();
+        let reused = ScopedBuffer::take(&SLOT);
+        assert!(Arc::ptr_eq(&reused, &identity.upgrade().unwrap()));
+    }
+
+    #[test]
+    fn a_buffer_can_outlive_its_worker() {
+        let buffer = thread::spawn(|| ScopedBuffer::take(&SLOT)).join().unwrap();
+        let identity = Arc::downgrade(&buffer);
+        drop(buffer);
+        assert!(identity.upgrade().is_none());
     }
 }
