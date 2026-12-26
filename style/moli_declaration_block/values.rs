@@ -66,7 +66,7 @@ impl CssomDeclaration<'_> {
                 .unwrap_or_default(),
             _ => &[],
         };
-        visit_values(units, |f| self.visit_specified_items(f), visit, true)
+        visit_values(units, |f| self.visit_specified_items(f), visit)
     }
 }
 
@@ -84,9 +84,6 @@ impl ParsedCssomProperty {
         context: &ParserContext,
     ) -> Option<Self> {
         let mut parsed = Self::parse_typed_value(id, source, context)?;
-        if parsed.is_removal() {
-            return None;
-        }
         if parsed.property.longhand_id().is_none() || !source.bytes().any(|b| b.is_ascii_digit()) {
             return Some(parsed);
         }
@@ -150,7 +147,6 @@ impl ParsedCssomProperty {
             &self.specified_items,
             |f| self.visit_specified_items(f),
             visit,
-            false,
         )
     }
 }
@@ -159,7 +155,6 @@ fn visit_values(
     units: &[SpecifiedItem],
     walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
     visit: &mut dyn FnMut(StyleMapValue) -> ControlFlow<()>,
-    retain_calculation: bool,
 ) -> ControlFlow<()> {
     let mut units = units.iter().peekable();
     let mut index = 0;
@@ -167,14 +162,7 @@ fn visit_values(
         let value = if let Some(unit) = units.next_if(|unit| unit.index == index) {
             StyleMapValue::Specified(unit.input.clone())
         } else {
-            match StyleMapValue::from_item(item) {
-                StyleMapValue::Typed(TypedValue::Numeric(n @ NumericValue::Math(_)))
-                    if retain_calculation =>
-                {
-                    StyleMapValue::SpecifiedCalculation(n)
-                },
-                other => other,
-            }
+            StyleMapValue::from_item(item)
         };
         index += 1;
         visit(value)
@@ -218,7 +206,7 @@ fn literal(
         .clamp(f32::MIN as f64, f32::MAX as f64)
         / divisor;
     let start = start.byte_index();
-    (value.to_bits() != f64::from(parsed.value).to_bits()).then(|| {
+    SpecifiedUnit::needs_precision(value, parsed.value).then(|| {
         (
             SpecifiedUnit::new(value, unit.into()),
             start..start + number.len(),

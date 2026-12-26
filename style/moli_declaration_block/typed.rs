@@ -9,7 +9,7 @@ use crate::typed_om::{ImageValue, NumericValue, TypedValue};
 use servo_arc::Arc;
 use std::ops::ControlFlow;
 
-/// Original operands that cannot be reconstructed from a single-precision
+/// Input precision or structure that cannot be reconstructed from the
 /// declaration. This shares a single sparse list and invalidation policy.
 #[derive(Clone, Debug, PartialEq, ToShmem)]
 pub enum SpecifiedInput {
@@ -129,13 +129,9 @@ impl ParsedCssomProperty {
     ) -> Option<Self> {
         let parse = |text: &str| Self::parse_typed_value(property.clone(), text, context);
         let parse_calculation = |nodes: &[NumericNode]| {
-            let expression = TypedCalculation::new(nodes, remaining)?;
-            Self::parse_input(
-                property.clone(),
-                Some(Parser::new(expressions::CALC)),
-                false,
-                &context.with_typed_math(&expression),
-            )
+            TypedCalculation::parse(nodes, context, remaining, |ctx, input| {
+                Self::parse_input(property.clone(), Some(input), false, ctx)
+            })
         };
         let single = |decl| Self {
             property: property.clone(),
@@ -152,21 +148,15 @@ impl ParsedCssomProperty {
             },
             _ if matches!(property, PropertyId::Custom(_)) => None,
             TypedInput::Unit { value, unit } => {
-                if !value.is_finite() {
-                    return None;
-                }
                 let id = property.longhand_id()?;
                 // The source remains a double. Bound the representation used by
                 // the cascade so an overflowing literal is still valid CSS.
                 let original = *value;
-                let mut source = SpecifiedUnit::new(
-                    original.clamp(f32::MIN as f64, f32::MAX as f64),
-                    unit.clone(),
-                );
+                let mut source = SpecifiedUnit::for_cascade(original, unit)?;
                 let value = source.value;
                 let direct = id.from_typed_unit(context, &source);
                 source.value = original;
-                let mut parsed = if let Some(decl) = direct {
+                let parsed = if let Some(decl) = direct {
                     single(decl)
                 } else {
                     // Composite grammars may accept a scalar without a calculation.
@@ -186,8 +176,7 @@ impl ParsedCssomProperty {
                             unit: unit.clone(),
                         })])?;
                         let (canonical, ratio) = canonical_unit(unit);
-                        source.value = original * ratio;
-                        source.unit = canonical.into();
+                        source = SpecifiedUnit::calculation(original * ratio, canonical.into());
                         Some(parsed)
                     })?
                 };
@@ -200,10 +189,7 @@ impl ParsedCssomProperty {
                         return None;
                     }
                 }
-                if let Some(unit) = source.retained_for(&numeric) {
-                    parsed.specified_items.push(SpecifiedItem::unit(0, unit));
-                }
-                Some(parsed)
+                Some(parsed.with_unit(source, &numeric))
             },
             TypedInput::Keyword(keyword) => {
                 if let Ok(wide) = CSSWideKeyword::from_ident(keyword) {
@@ -224,29 +210,18 @@ impl ParsedCssomProperty {
                 let TypedValue::Numeric(value) = parsed.single_typed_item()? else {
                     return None;
                 };
+                // Only a single, independently valid operand is a scalar.
+                // Equal totals do not preserve operand order or shared nodes.
                 if let [
                     NumericNode::Math(MathOperator::Sum, children),
                     NumericNode::Unit(v),
                 ] = nodes.as_slice()
                     && children == &[1]
-                    && v.value.is_finite()
+                    && let Some(mut unit) = SpecifiedUnit::for_cascade(v.value, &v.unit)
+                    && id.from_typed_unit(context, &unit).is_some()
                 {
-                    let unit = SpecifiedUnit::new(v.value, v.unit.clone());
-                    // A positive number alone does not establish integer or range validity.
-                    if id.from_typed_unit(context, &unit).is_some() {
-                        parsed.specified_items.push(SpecifiedItem::unit(0, unit));
-                        return Some(parsed);
-                    }
-                }
-                if let NumericValue::Math(crate::typed_om::MathValue::Sum(sum)) = &value
-                    && let [NumericValue::Unit(unit)] = sum.values.as_slice()
-                    && matches!(nodes.first(), Some(NumericNode::Math(MathOperator::Sum, _)))
-                    && nodes[1..].iter().all(|v| matches!(v, NumericNode::Unit(_)))
-                    && let Ok(total) = crate::typed_om::sum_value::SumValue::from_nodes(nodes)
-                        .and_then(|sum| sum.to_double(unit.css_unit_name()))
-                    && total.to_bits() == f64::from(unit.value).to_bits()
-                {
-                    return Some(parsed);
+                    unit.value = v.value;
+                    return Some(parsed.with_unit(unit, &value));
                 }
                 parsed.specified_items.push(SpecifiedItem {
                     index: 0,
@@ -279,6 +254,13 @@ impl ParsedCssomProperty {
                 .from_typed_image(context, image)
                 .map(single),
         }
+    }
+
+    fn with_unit(mut self, unit: SpecifiedUnit, value: &NumericValue) -> Self {
+        if let Some(unit) = unit.retained_for(value) {
+            self.specified_items.push(SpecifiedItem::unit(0, unit));
+        }
+        self
     }
 
     fn single_typed_item(&self) -> Option<TypedValue> {

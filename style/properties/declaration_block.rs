@@ -1074,10 +1074,19 @@ impl PropertyDeclarationBlock {
         // Execute updates and appends.
         for (decl, update) in drain.declarations.zip_eq(updates.updates.iter()) {
             #[cfg(feature = "moli")]
-            if !self.specified_items.is_empty() {
-                // Even an equal CSSOM assignment replaces the author's typed
-                // input. A shorthand also resets its untouched longhands.
-                self.discard_items_for(decl.id().as_longhand());
+            if !self.specified_items.is_empty()
+                && self.discard_items_for(decl.id().as_longhand())
+                && *update == DeclarationUpdate::None
+            {
+                // Numeric equality ignores the sign of zero. Once the
+                // precise input is gone, expose the incoming declaration.
+                let previous = self
+                    .declarations
+                    .iter_mut()
+                    .find(|old| old.id() == decl.id())
+                    .unwrap();
+                *previous = decl;
+                continue;
             }
             match *update {
                 DeclarationUpdate::None => {},
