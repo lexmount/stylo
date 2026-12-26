@@ -63,7 +63,19 @@ impl ParsedCssomProperty {
         previous: Option<&PropertyDeclarationBlock>,
         context: &ParserContext<'_>,
     ) -> Option<Self> {
-        let property = PropertyId::parse(name, context).ok()?;
+        let property = PropertyId::parse_unchecked(name, context.use_counters).ok()?;
+        Self::from_typed_by_id(property, values, append, previous, context)
+    }
+
+    /// Prepare a Typed OM write using the ID resolved by the map lookup.
+    pub fn from_typed_by_id(
+        property: PropertyId,
+        values: &[TypedInput],
+        append: bool,
+        previous: Option<&PropertyDeclarationBlock>,
+        context: &ParserContext<'_>,
+    ) -> Option<Self> {
+        let property = property.validate_for_context(context).ok()?;
         let remaining = std::cell::Cell::new(crate::typed_om::expression::MAX_WORK);
         let [first, rest @ ..] = values else {
             return None;
