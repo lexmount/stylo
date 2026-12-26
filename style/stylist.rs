@@ -1822,22 +1822,45 @@ impl Stylist {
         E: TElement + 'a,
     {
         let name = animation.as_atom()?;
-        let mut root = animation.0.scope.get_shadow_root_for_scoped(element);
-        while let Some(shadow) = root {
-            if let Some(rule) = shadow
-                .style_data()
-                .and_then(|data| data.animations.get(name))
-            {
+        self.lookup_tree_scoped(name, animation.0.scope, element, &mut 0, |data| {
+            &data.animations
+        })
+    }
+
+    #[cfg(feature = "moli")]
+    pub(crate) fn lookup_function<'a, E: TElement + 'a>(
+        &'a self,
+        name: &Atom,
+        scope: &mut crate::custom_properties::FunctionScope,
+        element: E,
+    ) -> Option<&'a crate::stylesheets::FunctionRule> {
+        self.lookup_tree_scoped(name, scope.level, element, &mut scope.ancestors, |data| {
+            &data.functions
+        })
+        .map(|rule| &**rule)
+    }
+
+    fn lookup_tree_scoped<'a, E: TElement + 'a, T: 'static>(
+        &'a self,
+        name: &Atom,
+        scope: CascadeLevel,
+        element: E,
+        ancestors: &mut usize,
+        table: impl Fn(&CascadeData) -> &LayerOrderedMap<T>,
+    ) -> Option<&'a T> {
+        let root = scope.get_shadow_root_for_scoped(element);
+        let scopes = std::iter::successors(root, |shadow| shadow.host().containing_shadow());
+        for shadow in scopes.skip(*ancestors) {
+            if let Some(rule) = shadow.style_data().and_then(|data| table(data).get(name)) {
                 return Some(rule);
             }
-            root = shadow.host().containing_shadow();
+            *ancestors += 1;
         }
         let data = &self.cascade_data;
-        data.author
-            .animations
+        table(&data.author)
             .get(name)
-            .or_else(|| data.user.animations.get(name))
-            .or_else(|| data.user_agent.cascade_data.animations.get(name))
+            .or_else(|| table(&data.user).get(name))
+            .or_else(|| table(&data.user_agent.cascade_data).get(name))
     }
 
     /// Returns the last @view-transition rule
@@ -3397,6 +3420,9 @@ pub struct CascadeData {
     /// indexed by name.
     #[ignore_malloc_size_of = "Arc"]
     custom_property_registrations: LayerOrderedMap<Arc<PropertyRegistration>>,
+    #[cfg(feature = "moli")]
+    #[ignore_malloc_size_of = "Arc"]
+    functions: LayerOrderedMap<Arc<crate::stylesheets::FunctionRule>>,
 
     /// Custom media query registrations.
     custom_media: CustomMediaMap,
@@ -3488,6 +3514,8 @@ impl CascadeData {
             selectors_for_cache_revalidation: SelectorMap::new(),
             animations: Default::default(),
             custom_property_registrations: Default::default(),
+            #[cfg(feature = "moli")]
+            functions: Default::default(),
             custom_media: Default::default(),
             layer_id: Default::default(),
             layers: smallvec::smallvec![CascadeLayer::root()],
@@ -3797,6 +3825,8 @@ impl CascadeData {
         }
         self.animations.shrink_if_needed();
         self.custom_property_registrations.shrink_if_needed();
+        #[cfg(feature = "moli")]
+        self.functions.shrink_if_needed();
         self.invalidation_map.shrink_if_needed();
         self.relative_selector_invalidation_map.shrink_if_needed();
         self.additional_relative_selector_invalidation_map
@@ -3852,6 +3882,8 @@ impl CascadeData {
         self.extra_data.sort_by_layer(&self.layers);
         self.animations
             .sort_with(&self.layers, compare_keyframes_in_same_layer);
+        #[cfg(feature = "moli")]
+        self.functions.sort(&self.layers);
         self.custom_property_registrations.sort(&self.layers)
     }
 
@@ -4205,6 +4237,14 @@ impl CascadeData {
                         animation,
                         containing_rule_state.layer_id,
                         compare_keyframes_in_same_layer,
+                    )?;
+                },
+                #[cfg(feature = "moli")]
+                CssRule::Function(ref rule) => {
+                    self.functions.try_insert(
+                        rule.name.clone(),
+                        rule.clone(),
+                        containing_rule_state.layer_id,
                     )?;
                 },
                 CssRule::Property(ref registration) => {
@@ -4681,6 +4721,8 @@ impl CascadeData {
                     // @media rules referencing it being handled.
                     continue;
                 },
+                #[cfg(feature = "moli")]
+                CssRule::Function(..) => continue,
                 CssRule::Import(ref lock) => {
                     let import_rule = lock.read_with(guard);
                     let effective_now = match import_rule.stylesheet.media(guard) {
@@ -4790,6 +4832,8 @@ impl CascadeData {
         }
         self.animations.clear();
         self.custom_property_registrations.clear();
+        #[cfg(feature = "moli")]
+        self.functions.clear();
         self.layer_id.clear();
         self.layers.clear();
         self.layers.push(CascadeLayer::root());

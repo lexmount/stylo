@@ -315,6 +315,8 @@ pub enum AtRuleType {
     Keyframes(Option<VendorPrefix>),
     Page,
     Property,
+    #[cfg(feature = "moli")]
+    Function,
     Document,
     Import,
     Namespace,
@@ -329,6 +331,10 @@ pub enum AtRuleType {
 
 impl AtRuleType {
     fn from_name(name: &str, context: &ParserContext) -> Option<Self> {
+        #[cfg(feature = "moli")]
+        if name.eq_ignore_ascii_case("function") {
+            return Some(Self::Function);
+        }
         Some(match_ignore_ascii_case! { name,
             "font-face" => Self::FontFace,
             "font-feature-values" => Self::FontFeatureValues,
@@ -400,6 +406,9 @@ pub enum AtRulePrelude {
     Page(PageSelectors),
     /// A @property rule prelude.
     Property(PropertyRuleName),
+    #[cfg(feature = "moli")]
+    /// A custom function with an empty parameter list.
+    Function(Atom),
     /// A @document rule, with its conditional.
     Document(DocumentCondition),
     /// A @import rule prelude.
@@ -698,6 +707,14 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
                     .try_parse(|i| PageSelectors::parse(&self.context, i))
                     .unwrap_or_default(),
             ),
+            #[cfg(feature = "moli")]
+            AtRuleType::Function => {
+                let name = input.expect_function()?.clone();
+                parse_custom_property_name(&name)
+                    .map_err(|_| ParseError::custom(StyleParseErrorKind::UnexpectedIdent))?;
+                input.parse_nested_block(|args| Ok(args.expect_exhausted()?))?;
+                AtRulePrelude::Function(Atom::from(name.as_ref()))
+            },
             AtRuleType::Property => {
                 let name = input.expect_ident_cloned()?;
                 let name = parse_custom_property_name(&name)
@@ -778,6 +795,8 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
             | AtRulePrelude::Import(..)
             | AtRulePrelude::PositionTry(..)
             | AtRulePrelude::ViewTransition => !self.in_style_or_page_rule(),
+            #[cfg(feature = "moli")]
+            AtRulePrelude::Function(..) => !self.in_style_or_page_rule(),
             AtRulePrelude::Margin(..) => self.in_page_rule(),
         }
     }
@@ -1047,6 +1066,15 @@ impl<'a, 'i> AtRuleParser<'i> for NestedRuleParser<'a, 'i> {
                 };
                 CssRule::Page(Arc::new(self.shared_lock.wrap(page_rule)))
             },
+            #[cfg(feature = "moli")]
+            AtRulePrelude::Function(name) => self.nest_for_rule(CssRuleType::Function, |p| {
+                CssRule::Function(Arc::new(super::FunctionRule::parse(
+                    &p.context,
+                    input,
+                    name,
+                    source_location,
+                )))
+            }),
             AtRulePrelude::Property(name) => self.nest_for_rule(CssRuleType::Property, |p| {
                 let rule_data = parse_property_block(&p.context, input, name, source_location)?;
                 Ok::<CssRule, ParseError>(CssRule::Property(Arc::new(rule_data)))
