@@ -358,17 +358,7 @@ impl ToPercentage for Percentage {
 /// A wrapper of Percentage, whose value must be >= 0.
 pub type NonNegativePercentage = NonNegative<Percentage>;
 
-impl Parse for NonNegativePercentage {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.non_negative()?.get().map(NonNegative)
-    }
-
-    #[inline]
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Ok(NonNegative(Percentage::parse_non_negative(context, input)?))
-    }
-}
+impl_parse_non_negative!(Percentage);
 
 impl NonNegativePercentage {
     /// Convert to ComputedPercentage, for FontFaceRule size-adjust getter.

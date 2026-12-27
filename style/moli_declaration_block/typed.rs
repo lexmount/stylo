@@ -381,94 +381,189 @@ mod tests {
         });
     }
 
+    fn expression(op: MathOperator, terms: &[(f64, &str)]) -> TypedInput {
+        let mut nodes = vec![NumericNode::Math(op, (1..=terms.len()).collect())];
+        nodes.extend(terms.iter().map(|&(value, unit)| {
+            NumericNode::Unit(NumericUnit {
+                value,
+                unit: unit.into(),
+            })
+        }));
+        TypedInput::Math(nodes)
+    }
+
     #[test]
     fn typed_literals_respect_endpoints_before_narrowing() {
         static_prefs::set_pref!("layout.grid.enabled", true);
         with_detached_style_context(|ctx| {
-            let accepts = |name, value, unit: &str| {
-                PropertyId::parse(name, ctx)
-                    .unwrap()
-                    .longhand_id()
-                    .unwrap()
-                    .from_typed_unit(ctx, &SpecifiedUnit::new(value, unit.into()))
-                    .is_some()
-            };
-            assert!(accepts("font-weight", 1., "number"));
-            assert!(accepts("font-weight", 1000., "number"));
-            assert!(!accepts("font-weight", 0.99999999, "number"));
-            assert!(!accepts("font-weight", 1000.00001, "number"));
-            assert!(accepts("grid-template-columns", 0., "fr"));
-            assert!(!accepts("grid-template-columns", -0., "fr"));
-        });
-    }
-
-    #[test]
-    fn native_math_and_css_agree_for_each_numeric_longhand() {
-        use crate::properties::NonCustomPropertyId;
-
-        static_prefs::set_pref!("layout.unimplemented", true);
-        static_prefs::set_pref!("layout.columns.enabled", true);
-        static_prefs::set_pref!("layout.grid.enabled", true);
-        with_detached_style_context(|ctx| {
-            let unit = |value, name: &str| {
-                NumericNode::Unit(NumericUnit {
-                    value,
-                    unit: name.to_owned(),
-                })
-            };
-            for (css, left, right) in [
-                ("calc(-2px + 1px)", "px", "px"),
-                ("calc(-2em + 1%)", "em", "percent"),
-                ("calc(-2% + 1%)", "percent", "percent"),
-                ("calc(-2 + 1)", "number", "number"),
-                ("calc(-2deg + 1deg)", "deg", "deg"),
-                ("calc(-2s + 1s)", "s", "s"),
+            // Both members of each pair round to the same f32. A one-term
+            // sum can discard its root only when the original literal fits.
+            for (name, value, accepts) in [
+                ("font-weight", 1., true),
+                ("font-weight", 0.99999999, false),
+                ("font-weight", 1000., true),
+                ("font-weight", 1000.00001, false),
+                ("initial-letter", 1., true),
+                ("initial-letter", 0.99999999, false),
             ] {
-                let math = [TypedInput::Math(vec![
-                    NumericNode::Math(MathOperator::Sum, vec![1, 2]),
-                    unit(-2., left),
-                    unit(1., right),
-                ])];
-                for id in NonCustomPropertyId::iter() {
-                    let name = id.name();
-                    let expected = ParsedCssomProperty::parse(name, css, false, ctx).filter(|p| {
-                        p.property.longhand_id().is_some()
-                            && matches!(p.single_typed_item(), Some(TypedValue::Numeric(_)))
-                    });
-                    let actual = ParsedCssomProperty::from_typed(name, &math, false, None, ctx);
-                    assert_eq!(
-                        actual.map(|v| v.declarations.declarations),
-                        expected.map(|v| v.declarations.declarations),
-                        "{name} {css}"
-                    );
+                let write = |input| {
+                    ParsedCssomProperty::from_typed(name, &[input], false, None, ctx).unwrap()
+                };
+                let literal = write(scalar(value, "number"));
+                let sum = write(expression(MathOperator::Sum, &[(value, "number")]));
+                if accepts {
+                    assert!(literal.specified_items.is_empty(), "{name}: {value}");
+                    assert!(sum.specified_items.is_empty(), "{name}: {value}");
+                } else {
+                    let deferred = literal.specified_items[0].as_unit();
+                    assert!(deferred.is_calculation());
+                    assert_eq!(deferred.value, value);
+                    assert!(matches!(
+                        &sum.specified_items[0].input,
+                        SpecifiedInput::Math(_)
+                    ));
                 }
+            }
+            for value in [0., -0.] {
+                let grid = ParsedCssomProperty::from_typed(
+                    "grid-template-columns",
+                    &[scalar(value, "fr")],
+                    false,
+                    None,
+                    ctx,
+                );
+                assert_eq!(grid.is_some(), value.is_sign_positive());
             }
         });
     }
 
     #[test]
-    fn deferred_scalars_share_the_native_math_grammar() {
+    fn native_numeric_inputs_match_css_for_each_longhand_and_alias() {
+        use crate::properties::NonCustomPropertyId;
+        use MathOperator::*;
+
         static_prefs::set_pref!("layout.unimplemented", true);
-        with_detached_style_context(|context| {
-            for (name, value, unit, text) in [
-                ("width", -1.25, "cm", "calc(-1.25cm)"),
-                ("min-height", -2.5, "percent", "calc(-2.5%)"),
-                ("animation-duration", -1.25, "ms", "calc(-1.25ms)"),
-                ("order", 1.5, "number", "calc(1.5)"),
-            ] {
-                let native = ParsedCssomProperty::from_typed(
+        static_prefs::set_pref!("layout.columns.enabled", true);
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        static_prefs::set_pref!("layout.css.scroll-driven-animations.enabled", true);
+        with_detached_style_context(|ctx| {
+            let check = |name: &str,
+                         text: &str,
+                         input: &TypedInput,
+                         expected: Option<&ParsedCssomProperty>| {
+                let actual = ParsedCssomProperty::from_typed(
                     name,
-                    &[scalar(value, unit)],
+                    std::slice::from_ref(input),
                     false,
                     None,
-                    context,
-                )
-                .unwrap_or_else(|| panic!("{name}"));
-                let parsed = ParsedCssomProperty::parse(name, text, false, context).unwrap();
-                assert_eq!(
-                    native.declarations.declarations[0], parsed.declarations.declarations[0],
-                    "{name}"
+                    ctx,
                 );
+                assert_eq!(
+                    actual.as_ref().map(|p| &p.declarations.declarations),
+                    expected.map(|p| &p.declarations.declarations),
+                    "{name} {text}"
+                );
+                actual
+            };
+            let expressions = [
+                (
+                    "calc(-2px + 1px)",
+                    expression(Sum, &[(-2., "px"), (1., "px")]),
+                ),
+                (
+                    "calc(-2em + 1%)",
+                    expression(Sum, &[(-2., "em"), (1., "percent")]),
+                ),
+                (
+                    "calc(-2% + 1%)",
+                    expression(Sum, &[(-2., "percent"), (1., "percent")]),
+                ),
+                (
+                    "calc(-2 + 1)",
+                    expression(Sum, &[(-2., "number"), (1., "number")]),
+                ),
+                (
+                    "calc(-2deg + 1deg)",
+                    expression(Sum, &[(-2., "deg"), (1., "deg")]),
+                ),
+                ("calc(-2s + 1s)", expression(Sum, &[(-2., "s"), (1., "s")])),
+                (
+                    "calc(3px * 1.5)",
+                    expression(Product, &[(3., "px"), (1.5, "number")]),
+                ),
+                ("calc(-20deg)", expression(Negate, &[(20., "deg")])),
+                ("calc(1 / 2)", expression(Invert, &[(2., "number")])),
+                ("min(1px, 1em)", expression(Min, &[(1., "px"), (1., "em")])),
+                ("max(1s, 2ms)", expression(Max, &[(1., "s"), (2., "ms")])),
+                (
+                    "clamp(0px, 50%, 80px)",
+                    expression(Clamp, &[(0., "px"), (50., "percent"), (80., "px")]),
+                ),
+            ];
+            for id in NonCustomPropertyId::iter() {
+                let name = id.name();
+                let numeric = |text: &str| {
+                    ParsedCssomProperty::parse(name, text, false, ctx).filter(|p| {
+                        p.property.longhand_id().is_some()
+                            && matches!(p.single_typed_item(), Some(TypedValue::Numeric(_)))
+                    })
+                };
+                for (text, input) in &expressions {
+                    if let Some(parsed) = check(name, text, input, numeric(text).as_ref()) {
+                        let TypedInput::Math(nodes) = input else {
+                            unreachable!()
+                        };
+                        assert!(
+                            matches!(&parsed.specified_items[0].input, SpecifiedInput::Math(saved) if saved == nodes),
+                            "{name} {text}"
+                        );
+                    }
+                }
+                // The text grammar independently decides whether a scalar
+                // needs deferred clamping. CSS also accepts unitless lengths
+                // in some contexts, but those are not CSS.number() values.
+                for (text, value, unit) in [
+                    ("1", 1., "number"),
+                    ("0", 0., "number"),
+                    ("-2", -2., "number"),
+                    ("1.5", 1.5, "number"),
+                    ("1001", 1001., "number"),
+                    ("2px", 2., "px"),
+                    ("-1.25cm", -1.25, "cm"),
+                    ("2em", 2., "em"),
+                    ("25%", 25., "percent"),
+                    ("-2.5%", -2.5, "percent"),
+                    ("2s", 2., "s"),
+                    ("-1.25ms", -1.25, "ms"),
+                    ("20deg", 20., "deg"),
+                    ("1fr", 1., "fr"),
+                ] {
+                    let literal = numeric(text).filter(|p| {
+                        unit != "number" || matches!(
+                            p.single_typed_item(),
+                            Some(TypedValue::Numeric(NumericValue::Unit(ref v))) if v.css_unit_name() == "number"
+                        )
+                    });
+                    let calc = format!("calc({text})");
+                    let deferred = numeric(&calc);
+                    check(
+                        name,
+                        text,
+                        &scalar(value, unit),
+                        literal.as_ref().or(deferred.as_ref()),
+                    );
+                    let sum = expression(Sum, &[(value, unit)]);
+                    if let Some(parsed) = check(name, &calc, &sum, deferred.as_ref()) {
+                        let retained = matches!(
+                            parsed.specified_items.as_slice(),
+                            [SpecifiedItem {
+                                input: SpecifiedInput::Math(_),
+                                ..
+                            }]
+                        );
+                        assert_eq!(retained, literal.is_none(), "{name} {calc}");
+                    }
+                }
             }
         });
     }

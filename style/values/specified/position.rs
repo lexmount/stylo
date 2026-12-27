@@ -2221,16 +2221,7 @@ impl Inset {
     }
 }
 
-impl Parse for Inset {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.get().map(Self::LengthPercentage)
-    }
-
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Self::parse_quirky(context, input, AllowQuirks::No)
-    }
-}
+impl_parse_for_quirky_length!(Inset, LengthPercentage);
 
 /// A specified value for `anchor()` function.
 pub type AnchorFunction = GenericAnchorFunction<specified::Percentage, Inset>;

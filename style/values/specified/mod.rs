@@ -125,6 +125,45 @@ pub use self::ui::{
 };
 pub use super::generics::grid::GridTemplateComponent as GenericGridTemplateComponent;
 
+// Keep the CSS and Typed OM range checks together. The inner grammar
+// still decides which units and percentage hints it accepts.
+macro_rules! impl_parse_non_negative {
+    ($inner:ty) => {
+        impl Parse for NonNegative<$inner> {
+            #[cfg(feature = "moli")]
+            fn from_typed_numeric(
+                input: crate::moli_declaration_block::NumericInput,
+            ) -> Option<Self> {
+                input.non_negative()?.get().map(NonNegative)
+            }
+
+            #[inline]
+            fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+                <$inner>::parse_non_negative(context, input).map(NonNegative)
+            }
+        }
+    };
+}
+
+// These grammars have one numeric variant. Quirks and other productions
+// (keywords, anchor functions, etc.) only apply to their text parser.
+macro_rules! impl_parse_for_quirky_length {
+    ($ty:ty, $variant:ident) => {
+        impl Parse for $ty {
+            #[cfg(feature = "moli")]
+            fn from_typed_numeric(
+                input: crate::moli_declaration_block::NumericInput,
+            ) -> Option<Self> {
+                input.get().map(Self::$variant)
+            }
+
+            fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+                Self::parse_quirky(context, input, AllowQuirks::No)
+            }
+        }
+    };
+}
+
 pub mod align;
 pub mod angle;
 pub mod animation;
@@ -329,18 +368,7 @@ impl NonNegativeNumberOrPercentage {
     }
 }
 
-impl Parse for NonNegativeNumberOrPercentage {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.non_negative()?.get().map(NonNegative)
-    }
-
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Ok(NonNegative(NumberOrPercentage::parse_non_negative(
-            context, input,
-        )?))
-    }
-}
+impl_parse_non_negative!(NumberOrPercentage);
 
 /// A specified CSS `opacity`
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]

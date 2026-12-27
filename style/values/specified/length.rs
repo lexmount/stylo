@@ -1328,17 +1328,7 @@ impl Length {
 /// A wrapper of Length, whose value must be >= 0.
 pub type NonNegativeLength = NonNegative<Length>;
 
-impl Parse for NonNegativeLength {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.non_negative()?.get().map(NonNegative)
-    }
-
-    #[inline]
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Ok(NonNegative(Length::parse_non_negative(context, input)?))
-    }
-}
+impl_parse_non_negative!(Length);
 
 impl From<NoCalcLength> for NonNegativeLength {
     #[inline]
@@ -1718,17 +1708,7 @@ impl From<NoCalcLength> for NonNegativeLengthPercentage {
     }
 }
 
-impl Parse for NonNegativeLengthPercentage {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.non_negative()?.get().map(NonNegative)
-    }
-
-    #[inline]
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Self::parse_quirky(context, input, AllowQuirks::No)
-    }
-}
+impl_parse_non_negative!(LengthPercentage);
 
 impl NonNegativeLengthPercentage {
     #[inline]
@@ -1792,16 +1772,7 @@ pub type LengthOrNumber = GenericLengthOrNumber<Length, Number>;
 /// A specified value for `min-width`, `min-height`, `width` or `height` property.
 pub type Size = GenericSize<NonNegativeLengthPercentage>;
 
-impl Parse for Size {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.get().map(Self::LengthPercentage)
-    }
-
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Size::parse_quirky(context, input, AllowQuirks::No)
-    }
-}
+impl_parse_for_quirky_length!(Size, LengthPercentage);
 
 macro_rules! parse_size_non_length {
     ($size:ident, $input:expr, $allow_webkit_fill_available:expr,
@@ -1983,16 +1954,7 @@ impl Size {
 /// A specified value for `max-width` or `max-height` property.
 pub type MaxSize = GenericMaxSize<NonNegativeLengthPercentage>;
 
-impl Parse for MaxSize {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.get().map(Self::LengthPercentage)
-    }
-
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        MaxSize::parse_quirky(context, input, AllowQuirks::No)
-    }
-}
+impl_parse_for_quirky_length!(MaxSize, LengthPercentage);
 
 impl MaxSize {
     /// Parses, with quirks.
@@ -2066,13 +2028,4 @@ impl Margin {
     }
 }
 
-impl Parse for Margin {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.get().map(Self::LengthPercentage)
-    }
-
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Self::parse_quirky(context, input, AllowQuirks::No)
-    }
-}
+impl_parse_for_quirky_length!(Margin, LengthPercentage);
