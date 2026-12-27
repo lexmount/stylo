@@ -50,22 +50,6 @@ impl<'a> TypedCalculation<'a> {
         Some(Self { nodes, order, uses })
     }
 
-    /// The function token selects the destination grammar. Its arguments live
-    /// exclusively in the parser context, so even backtracking and alternate
-    /// productions get the same unrounded input. No author text is parsed here.
-    pub(super) fn parse<T>(
-        nodes: &'a [NumericNode],
-        context: &ParserContext,
-        remaining: &std::cell::Cell<usize>,
-        parse: impl FnOnce(&ParserContext, Parser<'_>) -> Option<T>,
-    ) -> Option<T> {
-        let calculation = Self::new(nodes, remaining)?;
-        parse(
-            &context.with_typed_math(&calculation),
-            Parser::new("calc()"),
-        )
-    }
-
     pub(super) fn build(
         &self,
         context: &ParserContext,

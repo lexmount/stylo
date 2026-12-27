@@ -6,14 +6,14 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
+use crate::values::CustomIdent;
 use crate::values::generics::svg as generic;
-use crate::values::specified::color::Color;
-use crate::values::specified::url::SpecifiedUrl;
 use crate::values::specified::AllowQuirks;
 use crate::values::specified::LengthPercentage;
 use crate::values::specified::SVGPathData;
+use crate::values::specified::color::Color;
+use crate::values::specified::url::SpecifiedUrl;
 use crate::values::specified::{NonNegativeLengthPercentage, Opacity};
-use crate::values::CustomIdent;
 use cssparser::{Parser, Token};
 use std::fmt::{self, Write};
 use style_traits::{CommaWithSpace, CssWriter, ParseError, Separator};
@@ -42,6 +42,13 @@ pub fn is_context_value_enabled() -> bool {
 macro_rules! parse_svg_length {
     ($ty:ty, $lp:ty) => {
         impl Parse for $ty {
+            #[cfg(feature = "moli")]
+            fn from_typed_numeric(
+                input: crate::moli_declaration_block::NumericInput,
+            ) -> Option<Self> {
+                input.get::<$lp>().map(Self::LengthPercentage)
+            }
+
             fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
                 if let Ok(lp) =
                     input.try_parse(|i| <$lp>::parse_quirky(context, i, AllowQuirks::Always))

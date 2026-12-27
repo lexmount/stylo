@@ -73,7 +73,7 @@ impl CssomDeclaration<'_> {
 impl ParsedCssomProperty {
     // Before an f32 underflow the original magnitude may have failed a
     // range check, or been rejected as a unitless nonzero length.
-    pub(super) fn accepts_nonzero(
+    fn accepts_nonzero(
         &self,
         source: &str,
         digits: std::ops::Range<usize>,

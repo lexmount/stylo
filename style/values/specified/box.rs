@@ -84,6 +84,14 @@ bitflags! {
 pub type OverflowClipMargin = GenericOverflowClipMargin<NonNegativeLength>;
 
 impl Parse for OverflowClipMargin {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self {
+            offset: input.get()?,
+            visual_box: OverflowClipMarginBox::PaddingBox,
+        })
+    }
+
     // <visual-box> || <length [0,∞]>
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         use crate::Zero;
@@ -701,6 +709,11 @@ pub type LineClamp = GenericLineClamp<PositiveInteger>;
 pub type BaselineShift = GenericBaselineShift<LengthPercentage>;
 
 impl Parse for BaselineShift {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::Length)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(lp) =
             input.try_parse(|i| LengthPercentage::parse_quirky(context, i, AllowQuirks::Yes))
@@ -1413,6 +1426,11 @@ bitflags! {
 }
 
 impl Parse for ContainIntrinsicSize {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::Length)
+    }
+
     /// none | <length> | auto <length>
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(l) = input.try_parse(|i| NonNegativeLength::parse(context, i)) {

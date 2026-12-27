@@ -714,6 +714,15 @@ impl Parse for AnimationTimeline {
 pub type ViewTimelineInset = generics::GenericViewTimelineInset<LengthPercentage>;
 
 impl Parse for ViewTimelineInset {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        let start = input.get::<crate::values::specified::LengthPercentageOrAuto>()?;
+        Some(Self {
+            end: start.clone(),
+            start,
+        })
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         use crate::values::specified::LengthPercentageOrAuto;
 

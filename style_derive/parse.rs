@@ -93,6 +93,7 @@ fn parse_non_keyword_variant(
     variant_attrs: &CssVariantAttrs,
     parse_attrs: &ParseVariantAttrs,
     skip_try: bool,
+    numeric: &mut TokenStream,
 ) -> TokenStream {
     let bindings = variant.bindings();
     assert!(parse_attrs.aliases.is_none());
@@ -134,6 +135,16 @@ fn parse_non_keyword_variant(
         Some(p) => quote! { #p::#variant_name },
         None => quote! { #variant_name },
     };
+
+    // A transparent wrapper accepts its field's native numeric input.
+    // A custom parser or condition may impose additional restrictions.
+    if parse_attrs.parse_fn.is_none() && parse_attrs.condition.is_none() {
+        numeric.extend(quote! {
+            if let Some(value) = input.get::<#ty>() {
+                return Some(#variant_name(value));
+            }
+        });
+    }
 
     parse = if skip_try {
         quote! {
@@ -242,10 +253,17 @@ pub fn derive(mut input: DeriveInput) -> TokenStream {
     let has_keywords = non_keywords.len() != effective_variants;
 
     let mut parse_non_keywords = quote! {};
+    let mut numeric = quote! {};
     for (i, (variant, css_attrs, parse_attrs)) in non_keywords.iter().enumerate() {
         let skip_try = !has_keywords && i == non_keywords.len() - 1;
-        let parse_variant =
-            parse_non_keyword_variant(&mut where_clause, variant, css_attrs, parse_attrs, skip_try);
+        let parse_variant = parse_non_keyword_variant(
+            &mut where_clause,
+            variant,
+            css_attrs,
+            parse_attrs,
+            skip_try,
+            &mut numeric,
+        );
         parse_non_keywords.extend(parse_variant);
     }
 
@@ -276,8 +294,17 @@ pub fn derive(mut input: DeriveInput) -> TokenStream {
     input.generics.where_clause = where_clause;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
+    let numeric_method = (!numeric.is_empty()).then(|| quote! {
+        #[cfg(feature = "moli")]
+        fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+            #numeric
+            None
+        }
+    });
+
     let parse_trait_impl = quote! {
         impl #impl_generics crate::parser::Parse for #name #ty_generics #where_clause {
+            #numeric_method
             #[inline]
             fn parse(
                 #context_ident: &crate::parser::ParserContext,
