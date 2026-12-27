@@ -1044,17 +1044,24 @@ impl LonghandId {
         context: &ParserContext,
         unit: &crate::properties::SpecifiedUnit,
     ) -> Option<PropertyDeclaration> {
-        use crate::parser::Parse;
+        self.from_typed_numeric(crate::moli_declaration_block::NumericInput::unit(context, unit))
+    }
+
+    #[cfg(feature = "moli")]
+    pub(crate) fn from_typed_numeric(
+        self,
+        input: crate::moli_declaration_block::NumericInput,
+    ) -> Option<PropertyDeclaration> {
         match self {
             % for p in data.longhands:
-            % if p.predefined_type and (not p.vector or p.typed_om_list) and p.parse_method in ("parse", "parse_size_for_width_or_height", "parse_non_negative"):
+            % if p.predefined_type and (not p.vector or p.typed_om_list) and p.parse_method in ("parse", "parse_size_for_width_or_height", "parse_non_negative", "parse_positive"):
             Self::${p.camel_case} => {
                 % if p.parse_method == "parse_non_negative":
-                if unit.value < 0. {
-                    return None;
-                }
+                let input = input.non_negative()?;
+                % elif p.parse_method == "parse_positive":
+                let input = input.at_least_one()?;
                 % endif
-                let item = <crate::values::specified::${p.predefined_type} as Parse>::from_typed_unit(context, unit)?;
+                let item = input.get::<crate::values::specified::${p.predefined_type}>()?;
                 % if p.vector:
                 let item = longhands::${p.ident}::SpecifiedValue(vec![item].into());
                 % endif

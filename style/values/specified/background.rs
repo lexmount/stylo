@@ -11,7 +11,7 @@ use crate::values::generics::background::BackgroundSize as GenericBackgroundSize
 use crate::values::specified::length::{
     NonNegativeLengthPercentage, NonNegativeLengthPercentageOrAuto,
 };
-use cssparser::{match_ignore_ascii_case, Parser};
+use cssparser::{Parser, match_ignore_ascii_case};
 use selectors::parser::SelectorParseErrorKind;
 use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ParseError, StyleParseErrorKind, ToCss};
@@ -21,12 +21,9 @@ pub type BackgroundSize = GenericBackgroundSize<NonNegativeLengthPercentage>;
 
 impl Parse for BackgroundSize {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
         Some(Self::ExplicitSize {
-            width: NonNegativeLengthPercentageOrAuto::from_typed_unit(context, unit)?,
+            width: input.get()?,
             height: NonNegativeLengthPercentageOrAuto::auto(),
         })
     }
@@ -172,8 +169,7 @@ impl Parse for BackgroundRepeat {
 }
 
 fn background_clip_border_area_enabled(context: &ParserContext) -> bool {
-    context.chrome_rules_enabled()
-        || crate::pref!("layout.css.background-clip.border-area.enabled")
+    context.chrome_rules_enabled() || crate::pref!("layout.css.background-clip.border-area.enabled")
 }
 
 /// The specified value of the `background-clip` and `mask-clip` properties.

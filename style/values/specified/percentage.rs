@@ -285,6 +285,18 @@ impl Percentage {
 }
 
 impl Parse for Percentage {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        if let Some(unit) = input.literal() {
+            return (unit.unit == "percent").then(|| Self::new((unit.value / 100.) as f32));
+        }
+        let calc = input
+            .calc(crate::values::specified::calc::PercentageContext::allowed())?
+            .into_percentage(input.range)
+            .ok()?;
+        Some(Self::new_calc(Box::new(calc)))
+    }
+
     #[inline]
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_with_clamping_mode(context, input, AllowedNumericType::All)
@@ -347,6 +359,11 @@ impl ToPercentage for Percentage {
 pub type NonNegativePercentage = NonNegative<Percentage>;
 
 impl Parse for NonNegativePercentage {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.non_negative()?.get().map(NonNegative)
+    }
+
     #[inline]
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Ok(NonNegative(Percentage::parse_non_negative(context, input)?))

@@ -4,15 +4,15 @@
 
 //! Generic types for CSS values related to length.
 
+use crate::Zero;
 use crate::derives::*;
 use crate::logical_geometry::PhysicalSide;
 use crate::parser::{Parse, ParserContext};
+use crate::values::DashedIdent;
 use crate::values::computed::position::TryTacticAdjustment;
+use crate::values::generics::Optional;
 use crate::values::generics::box_::PositionProperty;
 use crate::values::generics::position::TreeScoped;
-use crate::values::generics::Optional;
-use crate::values::DashedIdent;
-use crate::Zero;
 use cssparser::Parser;
 use std::fmt::Write;
 use style_derive::Animate;
@@ -126,11 +126,8 @@ impl<LengthPercentage: Zero> Zero for LengthPercentageOrAuto<LengthPercentage> {
 
 impl<LengthPercentage: Parse> Parse for LengthPercentageOrAuto<LengthPercentage> {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        LengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::LengthPercentage)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {

@@ -2218,11 +2218,8 @@ impl Inset {
 
 impl Parse for Inset {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        LengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::LengthPercentage)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {

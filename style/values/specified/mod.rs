@@ -6,12 +6,12 @@
 //!
 //! TODO(emilio): Enhance docs.
 
+use super::CSSFloat;
 use super::computed::{Context, ToComputedValue};
 use super::generics::grid::ImplicitGridTracks as GenericImplicitGridTracks;
 use super::generics::grid::{GridLine as GenericGridLine, TrackBreadth as GenericTrackBreadth};
 use super::generics::grid::{TrackList as GenericTrackList, TrackSize as GenericTrackSize};
 use super::generics::{self, NonNegative};
-use super::CSSFloat;
 use crate::context::QuirksMode;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
@@ -44,9 +44,9 @@ pub use self::box_::{
     AlignmentBaseline, Appearance, BaselineShift, BaselineSource, BreakBetween, BreakWithin, Clear,
     Contain, ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, Display,
     DominantBaseline, Float, LineClamp, MarginTrim, Overflow, OverflowAnchor, OverflowClipMargin,
-    OverscrollBehavior, Perspective, PositionProperty, Resize, ScrollSnapAlign, ScrollSnapAxis,
-    ScrollSnapStop, ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, ScrollbarInset, OverflowValue,
-    TouchAction, WillChange, WillChangeBits, WritingModeProperty, Zoom,
+    OverflowValue, OverscrollBehavior, Perspective, PositionProperty, Resize, ScrollSnapAlign,
+    ScrollSnapAxis, ScrollSnapStop, ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter,
+    ScrollbarInset, TouchAction, WillChange, WillChangeBits, WritingModeProperty, Zoom,
 };
 pub use self::calc::{CalcLengthPercentage, CalcNumeric};
 pub use self::color::{
@@ -296,6 +296,17 @@ impl NumberOrPercentage {
 }
 
 impl Parse for NumberOrPercentage {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::Percentage).or_else(|| {
+            input
+                .number(PercentageContext::allowed_with_hint(
+                    NumericBaseType::Percent,
+                ))
+                .map(Self::Number)
+        })
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_with_clamping_mode(context, input, AllowedNumericType::All)
     }
@@ -319,6 +330,11 @@ impl NonNegativeNumberOrPercentage {
 }
 
 impl Parse for NonNegativeNumberOrPercentage {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.non_negative()?.get().map(NonNegative)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Ok(NonNegative(NumberOrPercentage::parse_non_negative(
             context, input,
@@ -332,16 +348,10 @@ pub struct Opacity(NumberOrPercentage);
 
 impl Parse for Opacity {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        _context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        let value = match unit.unit.as_str() {
-            "number" => unit.value as f32,
-            "percent" => (unit.value / 100.) as f32,
-            _ => return None,
-        };
-        Some(Self(NumberOrPercentage::Number(Number::new(value))))
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self(
+            input.get::<NumberOrPercentage>()?.into_simplified_number(),
+        ))
     }
 
     /// Opacity accepts <number> | <percentage>, so we parse it as NumberOrPercentage,
