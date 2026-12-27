@@ -677,11 +677,42 @@ pub mod vertical_align {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
 
-        Ok(expanded! {
+        Ok(expand(baseline_source, alignment_baseline, baseline_shift))
+    }
+
+    pub(crate) fn expand(
+        baseline_source: Option<BaselineSource>,
+        alignment_baseline: Option<AlignmentBaseline>,
+        baseline_shift: Option<BaselineShift>,
+    ) -> Longhands {
+        expanded! {
             baseline_source: baseline_source.unwrap_or(BaselineSource::Auto),
             alignment_baseline: alignment_baseline.unwrap_or(AlignmentBaseline::Baseline),
             baseline_shift: baseline_shift.unwrap_or(BaselineShift::zero()),
-        })
+        }
+    }
+
+    // Typed OM can represent the traditional single-component forms. Leave
+    // combinations of shift, alignment and baseline source as a shorthand.
+    #[cfg(feature = "moli")]
+    pub(crate) fn typed_component(
+        items: &[crate::properties::PropertyDeclaration],
+        explicit_shift: bool,
+    ) -> Option<&dyn crate::typed_om::StyleItem> {
+        if let Some(crate::properties::PropertyDeclaration::CSSWideKeyword(wide)) = items.first() {
+            return Some(&wide.keyword);
+        }
+        let parts = LonghandsToSerialize::from_iter(items.iter()).ok()?;
+        if *parts.baseline_source != BaselineSource::Auto {
+            return None;
+        }
+        if *parts.baseline_shift == BaselineShift::zero() && !explicit_shift {
+            return Some(parts.alignment_baseline);
+        }
+        if *parts.alignment_baseline != AlignmentBaseline::Baseline {
+            return None;
+        }
+        Some(parts.baseline_shift)
     }
 
     impl<'a> ToCss for LonghandsToSerialize<'a> {

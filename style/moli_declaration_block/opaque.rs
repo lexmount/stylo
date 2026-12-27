@@ -152,10 +152,25 @@ impl StyleMapValue {
     pub(crate) fn shorthand(
         id: ShorthandId,
         declarations: impl Iterator<Item = PropertyDeclaration>,
+        specified: &[SpecifiedItem],
     ) -> Self {
+        let items = declarations.collect::<Box<[_]>>();
+        if id == ShorthandId::VerticalAlign
+            && let Some(component) = crate::properties::shorthands::vertical_align::typed_component(
+                &items,
+                !specified.is_empty(),
+            )
+        {
+            if let [item] = specified {
+                return item.input.style_value();
+            }
+            if let Some(value) = component.reify() {
+                return Self::Typed(value);
+            }
+        }
         Self::Opaque(OpaqueValue(Contents::Shorthand(
             id,
-            declarations.collect(),
+            items,
             Form::Declarations,
         )))
     }
@@ -176,7 +191,11 @@ impl ParsedCssomProperty {
         if id.get_shorthand_appendable_value(&items).is_none() {
             return Some(StyleMapValue::Opaque(OpaqueValue::text(String::new())));
         }
-        Some(StyleMapValue::shorthand(id, items.into_iter().cloned()))
+        Some(StyleMapValue::shorthand(
+            id,
+            items.into_iter().cloned(),
+            &self.specified_items,
+        ))
     }
 }
 

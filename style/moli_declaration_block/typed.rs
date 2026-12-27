@@ -96,6 +96,34 @@ impl ParsedCssomProperty {
             return None;
         };
         if !append && rest.is_empty() {
+            // The numeric form of vertical-align is a baseline shift with
+            // the other baseline properties reset by the shorthand.
+            if matches!(first, TypedInput::Unit { .. } | TypedInput::Math(_))
+                && property.as_shorthand().ok() == Some(ShorthandId::VerticalAlign)
+            {
+                use crate::properties::{LonghandId, shorthands::vertical_align};
+                let shift = PropertyId::NonCustom(LonghandId::BaselineShift.into());
+                let mut parsed = Self::typed_item(&shift, first, context, &remaining)?;
+                let PropertyDeclaration::BaselineShift(value) =
+                    parsed.declarations.declarations.pop()?
+                else {
+                    return None;
+                };
+                // An explicit 0px and the omitted shift in "baseline"
+                // otherwise have exactly the same declaration.
+                if let TypedInput::Unit { value: n, unit } = first
+                    && parsed.specified_items.is_empty()
+                    && value == crate::values::specified::BaselineShift::zero()
+                {
+                    parsed
+                        .specified_items
+                        .push(SpecifiedItem::unit(0, SpecifiedUnit::new(*n, unit.clone())));
+                }
+                parsed.property = property;
+                vertical_align::expand(None, None, Some(value))
+                    .expand(&mut parsed.declarations, context);
+                return Some(parsed);
+            }
             return Self::typed_item(&property, first, context, &remaining);
         }
         let id = property.longhand_id().filter(|id| id.is_typed_om_list())?;
@@ -660,6 +688,10 @@ mod tests {
                 ),
             ];
             for id in NonCustomPropertyId::iter() {
+                // vertical-align expands a numeric input into three declarations.
+                if id.as_shorthand() == Some(ShorthandId::VerticalAlign) {
+                    continue;
+                }
                 let name = id.name();
                 let numeric = |text: &str| {
                     // Only the CSS text grammar accepts a percentage here.

@@ -338,7 +338,12 @@ impl PropertyDeclarationBlock {
             {
                 return StyleMapValue::Opaque(OpaqueValue::text(css.to_owned()));
             }
-            StyleMapValue::shorthand(shorthand, list.iter().copied().cloned())
+            let specified = if shorthand == ShorthandId::VerticalAlign {
+                self.specified_items(crate::properties::LonghandId::BaselineShift)
+            } else {
+                &[]
+            };
+            StyleMapValue::shorthand(shorthand, list.iter().copied().cloned(), specified)
         })
     }
 
