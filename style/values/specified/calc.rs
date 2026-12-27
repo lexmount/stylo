@@ -1036,7 +1036,7 @@ impl CalcNode {
                 NumericNode::Unit(v) => {
                     // CSS stores percentages as fractions. Scale before narrowing,
                     // just as cssparser does when producing a Percentage token.
-                    let magnitude = if v.unit == "percent" {
+                    let magnitude = if v.unit.as_str() == "percent" {
                         v.value / 100.
                     } else {
                         v.value

@@ -75,13 +75,20 @@ impl MathValue {
     }
 }
 
+// Moli keeps parsed expression graphs alive on wrappers. Servo atoms fit
+// short unit names inline and can be cloned without copying a String.
+#[cfg(feature = "moli")]
+type UnitName = crate::Atom;
+#[cfg(not(feature = "moli"))]
+type UnitName = String;
+
 /// A CSSUnitValue before narrowing for a style or layout representation.
 #[derive(Clone, Debug, ToShmem)]
 pub struct NumericUnit {
     /// Original double-precision magnitude.
     pub value: f64,
     /// Normalized CSSUnitValue unit name.
-    pub unit: String,
+    pub unit: UnitName,
 }
 
 impl PartialEq for NumericUnit {
@@ -248,7 +255,7 @@ impl NumericNode {
             nodes.push(match value {
                 NumericValue::Unit(unit) => Self::Unit(NumericUnit {
                     value: f64::from(unit.value),
-                    unit: unit.css_unit_name().to_ascii_lowercase(),
+                    unit: unit.css_unit_name().to_ascii_lowercase().into(),
                 }),
                 NumericValue::Math(math) => {
                     let (op, children) = math.operands();

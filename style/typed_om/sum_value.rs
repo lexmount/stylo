@@ -76,7 +76,7 @@ impl NumericUnit {
     }
 
     fn convert(&self, unit: &str) -> Option<f64> {
-        if self.unit == unit {
+        if self.unit.as_str() == unit {
             return Some(self.value);
         }
         let (from, from_ratio) = canonical_unit(&self.unit);
@@ -112,7 +112,7 @@ impl Term {
         };
         Ok(NumericUnit {
             value: self.value,
-            unit,
+            unit: unit.into(),
         })
     }
 
@@ -155,10 +155,10 @@ impl NumericNode {
             match &nodes[index] {
                 Self::Unit(unit) => {
                     let (name, value) = unit.canonical();
-                    if name != unit.unit {
+                    if name != unit.unit.as_str() {
                         nodes[index] = Self::Unit(NumericUnit {
                             value,
-                            unit: name.to_owned(),
+                            unit: name.into(),
                         });
                     }
                 },
@@ -168,7 +168,7 @@ impl NumericNode {
                     };
                     let value = match kind {
                         Kind::Negate => -first.value,
-                        Kind::Invert if first.unit == "number" && first.value != 0.0 => {
+                        Kind::Invert if first.unit.as_str() == "number" && first.value != 0.0 => {
                             first.value.recip()
                         },
                         Kind::Min | Kind::Max | Kind::Clamp
@@ -366,7 +366,10 @@ impl SumValue {
                     true
                 }
             });
-            result.push(NumericUnit { value, unit: name });
+            result.push(NumericUnit {
+                value,
+                unit: name.into(),
+            });
         }
         if values.is_empty() {
             Ok(result)
@@ -379,7 +382,11 @@ impl SumValue {
     pub fn to_unit(&self, unit: &str) -> Result<UnitValue, ()> {
         let unit = unit.to_ascii_lowercase();
         let value = self.to_double(&unit).map_err(|_| ())?;
-        Ok(NumericUnit { unit, value }.into_style_unit())
+        Ok(NumericUnit {
+            unit: unit.into(),
+            value,
+        }
+        .into_style_unit())
     }
 
     /// Convert to a style-engine sum after matching all requested units.
@@ -447,7 +454,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(sum.to_double("PX"), Ok(16777217.));
-        assert_eq!(sum.to_doubles(&["PX"]).unwrap()[0].unit, "px");
+        assert_eq!(sum.to_doubles(&["PX"]).unwrap()[0].unit.as_str(), "px");
         assert!(sum.to_doubles(&["px", "s"]).is_err());
         let sum = SumValue::from_nodes(&[
             Math(Kind::Product, vec![1, 2]),

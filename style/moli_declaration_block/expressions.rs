@@ -129,7 +129,7 @@ impl<'a> NumericInput<'a> {
 
     pub(crate) fn number(self, percentages: PercentageContext) -> Option<Number> {
         if let Some(unit) = self.literal() {
-            return (unit.unit == "number").then(|| Number::new(unit.value as f32));
+            return (unit.unit.as_str() == "number").then(|| Number::new(unit.value as f32));
         }
         let calc = self.calc(percentages)?.into_number(self.range).ok()?;
         Some(Number::new_calc(Box::new(calc)))

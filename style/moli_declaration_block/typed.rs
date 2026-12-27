@@ -250,7 +250,7 @@ impl ParsedCssomProperty {
                     // value time. Reuse the native math path for its operand.
                     let parsed = calculation(&[NumericNode::Unit(NumericUnit {
                         value,
-                        unit: unit.clone(),
+                        unit: unit.as_str().into(),
                     })])?;
                     let (canonical, ratio) = canonical_unit(unit);
                     source = SpecifiedUnit::calculation(original * ratio, canonical.into());
