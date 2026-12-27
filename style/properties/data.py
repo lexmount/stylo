@@ -901,9 +901,6 @@ class PropertiesData(object):
         self.shorthands = []
         self.shorthands_by_name = {}
         self.shorthand_aliases = []
-        self.counted_unknown_properties = [
-            CountedUnknownProperty(p) for p in COUNTED_UNKNOWN_PROPERTIES
-        ]
 
         self.style_structs = [
             StyleStruct("Background", inherited=False),
@@ -953,6 +950,13 @@ class PropertiesData(object):
                     raise TypeError(f"{name} should have an initial value (only vector properties should lack one)")
                 args['initial_value'] = args.pop('initial', None)
                 self.declare_longhand(style_struct, name, **args)
+
+        # A longhand supported by only one engine may still be counted as
+        # unknown by the other. Each name must have just one parser entry.
+        self.counted_unknown_properties = [
+            CountedUnknownProperty(p) for p in COUNTED_UNKNOWN_PROPERTIES
+            if p not in self.longhands_by_name
+        ]
 
         for group, props in self.logical_groups.items():
             logical_count = sum(1 for p in props if p.logical)

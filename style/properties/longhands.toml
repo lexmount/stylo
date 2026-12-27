@@ -1904,6 +1904,15 @@ boxed = true
 ignored_when_colors_disabled = true
 affects = "paint"
 
+[speak]
+engine = "servo"
+struct = "inherited_ui"
+spec = "https://drafts.csswg.org/css-speech-1/#propdef-speak"
+animation_type = "discrete"
+affects = ""
+servo_restyle_damage = ""
+keyword = { values = ["auto", "never", "always"] }
+
 [-moz-line-scroll-amount]
 type = "length::NonNegativeLengthOrAuto"
 initial = "computed::length::NonNegativeLengthOrAuto::auto()"

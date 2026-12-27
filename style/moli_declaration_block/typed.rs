@@ -828,6 +828,35 @@ mod tests {
     }
 
     #[test]
+    fn speak_is_inherited_and_reifies_speech_keywords() {
+        use crate::properties::{LonghandId, longhands::speak};
+        assert!(LonghandId::Speak.inherited());
+        assert!(LonghandId::Speak.is_discrete_animatable());
+        assert_eq!(speak::get_initial_value(), speak::computed_value::T::Auto);
+        with_detached_style_context(|context| {
+            let write = |word: &str| {
+                ParsedCssomProperty::from_typed(
+                    "speak",
+                    &[TypedInput::Keyword(word.into())],
+                    false,
+                    None,
+                    context,
+                )
+            };
+            for word in ["auto", "never", "always"] {
+                let parsed = write(&word.to_ascii_uppercase()).unwrap();
+                assert_eq!(parsed.value().as_deref(), Some(word));
+                assert!(
+                    matches!(parsed.single_typed_item(), Some(TypedValue::Keyword(k)) if k.0 == word)
+                );
+            }
+            for invalid in ["normal", "none", "spell-out", "digits"] {
+                assert!(write(invalid).is_none());
+            }
+        });
+    }
+
+    #[test]
     fn css_wide_inputs_and_escaped_identifiers_stay_typed() {
         static_prefs::set_pref!("layout.grid.enabled", true);
         with_detached_style_context(|context| {
