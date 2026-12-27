@@ -1082,8 +1082,8 @@ impl Parse for TextIndent {
                 }
             }
 
-            // Servo doesn't support the keywords, so just break and let the caller deal with it.
-            if cfg!(feature = "servo") {
+            // Moli forwards both flags to Parley during line layout.
+            if cfg!(all(feature = "servo", not(feature = "moli"))) {
                 break;
             }
 
