@@ -35,6 +35,20 @@ impl<T: ToTyped + ToCss> StyleItem for T {
     }
 }
 
+/// An item whose property grammar is compound even when its storage is
+/// currently a single scalar. Keep the item's original CSSOM spelling.
+pub(crate) struct OpaqueItem<'a>(pub &'a dyn StyleItem);
+
+impl StyleItem for OpaqueItem<'_> {
+    fn reify(&self) -> Option<TypedValue> {
+        None
+    }
+
+    fn css_text(&self) -> String {
+        self.0.css_text()
+    }
+}
+
 /// Return `Break(())` to avoid visiting subsequent list items.
 pub type StyleItemVisitor<'a> = dyn FnMut(&dyn StyleItem) -> ControlFlow<()> + 'a;
 
@@ -172,6 +186,57 @@ mod tests {
                 property.append_to_declaration_list(&mut block);
                 let list = block.property_value_to_typed_value_list(&id).unwrap();
                 assert_eq!(list.map(|l| l.values.len()), expected);
+            }
+        });
+    }
+
+    #[test]
+    fn computed_colors_are_snapshots_of_the_foreground() {
+        let style = initial_style();
+        for id in [
+            LonghandId::BorderLeftColor,
+            LonghandId::BorderInlineStartColor,
+            LonghandId::CaretColor,
+            LonghandId::OutlineColor,
+        ] {
+            let _ = style.visit_computed_items(id, &mut |item| {
+                assert!(item.reify().is_none(), "{id:?}");
+                assert_eq!(item.css_text(), "rgb(0, 0, 0)", "{id:?}");
+                ControlFlow::Continue(())
+            });
+        }
+        assert!(style.clone_border_left_color().is_currentcolor());
+        let _ = style.visit_computed_items(LonghandId::AccentColor, &mut |item| {
+            assert!(matches!(item.reify(), Some(TypedValue::Keyword(k)) if k.0 == "auto"));
+            ControlFlow::Continue(())
+        });
+    }
+
+    #[test]
+    fn single_stored_components_keep_their_property_grammar() {
+        use crate::moli_declaration_block::{ParsedCssomProperty, with_detached_style_context};
+        static_prefs::set_pref!("layout.columns.enabled", true);
+        let style = initial_style();
+        with_detached_style_context(|context| {
+            for (name, css, specified, computed) in [
+                ("column-rule-width", "2px", true, false),
+                ("column-rule-style", "solid", true, false),
+                ("transition-property", "all", false, true),
+                ("transition-property", "width", false, true),
+                ("transition-property", "none", true, true),
+                ("transition-property", "--custom", true, true),
+            ] {
+                let parsed = ParsedCssomProperty::parse(name, css, false, context).unwrap();
+                let _ = parsed.visit_specified_items(&mut |item| {
+                    assert_eq!(item.reify().is_some(), specified, "{name}: {css}");
+                    assert_eq!(item.css_text(), css);
+                    ControlFlow::Continue(())
+                });
+                let id = parsed.property().longhand_id().unwrap();
+                let _ = style.visit_computed_items(id, &mut |item| {
+                    assert_eq!(item.reify().is_some(), computed, "{name}");
+                    ControlFlow::Continue(())
+                });
             }
         });
     }
