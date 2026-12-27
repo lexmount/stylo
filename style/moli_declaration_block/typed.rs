@@ -333,6 +333,109 @@ impl ParsedCssomProperty {
 mod tests {
     use super::*;
 
+    #[test]
+    fn typed_keywords_share_the_longhand_grammar() {
+        static_prefs::set_pref!("layout.writing-mode.enabled", true);
+        with_detached_style_context(|context| {
+            let check = |name: &str, keyword: &str| {
+                let parsed = ParsedCssomProperty::from_typed(
+                    name,
+                    &[TypedInput::Keyword(keyword.into())],
+                    false,
+                    None,
+                    context,
+                )
+                .unwrap_or_else(|| panic!("{name}: {keyword}"));
+                assert_eq!(parsed.value().as_deref(), Some(keyword));
+                let Some(TypedValue::Keyword(value)) = parsed.single_typed_item() else {
+                    panic!("expected a keyword for {name}: {keyword}");
+                };
+                assert_eq!(value.0, keyword);
+            };
+            for name in ["break-before", "break-after"] {
+                for keyword in ["avoid-page", "avoid-column", "column", "recto", "verso"] {
+                    check(name, keyword);
+                    let legacy = format!("page-{name}");
+                    assert!(ParsedCssomProperty::parse(&legacy, keyword, false, context).is_none());
+                }
+            }
+            for caps in [
+                "all-small-caps",
+                "petite-caps",
+                "all-petite-caps",
+                "unicase",
+                "titling-caps",
+            ] {
+                check("font-variant-caps", caps);
+            }
+            check("text-wrap-style", "pretty");
+            check("writing-mode", "sideways-lr");
+            check("writing-mode", "sideways-rl");
+            check("pointer-events", "bounding-box");
+            for pan in ["pan-left", "pan-right", "pan-up", "pan-down"] {
+                check("touch-action", pan);
+            }
+        });
+    }
+
+    #[test]
+    fn math_display_defaults_to_inline_and_preserves_explicit_block() {
+        with_detached_style_context(|context| {
+            let parse = |text| ParsedCssomProperty::parse("display", text, false, context);
+            for text in ["math", "inline math", "math inline"] {
+                let value = parse(text).unwrap();
+                assert_eq!(value.value().as_deref(), Some("math"));
+                assert!(matches!(
+                    value.single_typed_item(),
+                    Some(TypedValue::Keyword(_))
+                ));
+            }
+            for text in ["block math", "math block"] {
+                let value = parse(text).unwrap();
+                assert_eq!(value.value().as_deref(), Some("block math"));
+                assert!(value.single_typed_item().is_none());
+            }
+            for text in [
+                "math math",
+                "math list-item",
+                "flex math",
+                "inline block math",
+            ] {
+                assert!(parse(text).is_none(), "{text}");
+            }
+        });
+    }
+
+    #[test]
+    fn touch_action_allows_one_pan_per_axis() {
+        with_detached_style_context(|context| {
+            let parse = |text| ParsedCssomProperty::parse("touch-action", text, false, context);
+            for (text, canonical) in [
+                (
+                    "pan-down pinch-zoom pan-right",
+                    "pan-right pan-down pinch-zoom",
+                ),
+                ("pan-down pan-x", "pan-x pan-down"),
+                ("pan-y pan-left", "pan-left pan-y"),
+            ] {
+                let value = parse(text).unwrap();
+                assert_eq!(value.value().as_deref(), Some(canonical));
+                assert!(value.single_typed_item().is_none());
+            }
+            for text in [
+                "pan-left pan-right",
+                "pan-x pan-right",
+                "pan-down pan-up",
+                "pan-y pan-up",
+                "pan-down pan-down",
+                "auto pan-left",
+                "pan-up manipulation",
+            ] {
+                assert!(parse(text).is_none(), "{text}");
+            }
+        });
+    }
+
     fn scalar(value: f64, unit: &str) -> TypedInput {
         TypedInput::Unit {
             value,

@@ -50,9 +50,9 @@ pub enum WritingModeProperty {
     #[parse(aliases = "tb,tb-rl")]
     VerticalRl,
     VerticalLr,
-    #[cfg(feature = "gecko")]
+    #[cfg(any(feature = "gecko", feature = "moli"))]
     SidewaysRl,
-    #[cfg(feature = "gecko")]
+    #[cfg(any(feature = "gecko", feature = "moli"))]
     SidewaysLr,
 }
 
@@ -163,14 +163,14 @@ impl WritingMode {
                     flags.insert(WritingMode::INLINE_REVERSED);
                 }
             },
-            #[cfg(feature = "gecko")]
+            #[cfg(any(feature = "gecko", feature = "moli"))]
             WritingModeProperty::SidewaysRl => {
                 flags.insert(WritingMode::WRITING_MODE_SIDEWAYS_RL);
                 if direction == Direction::Rtl {
                     flags.insert(WritingMode::INLINE_REVERSED);
                 }
             },
-            #[cfg(feature = "gecko")]
+            #[cfg(any(feature = "gecko", feature = "moli"))]
             WritingModeProperty::SidewaysLr => {
                 flags.insert(WritingMode::WRITING_MODE_SIDEWAYS_LR);
                 if direction == Direction::Ltr {

@@ -180,6 +180,8 @@ pub enum DisplayInside {
     #[cfg(feature = "gecko")]
     RubyTextContainer,
     WebkitBox,
+    #[cfg(feature = "moli")]
+    Math,
 }
 
 impl DisplayInside {
@@ -194,11 +196,13 @@ impl DisplayInside {
 
     /// https://drafts.csswg.org/css-display/#inside-model:
     ///     If <display-outside> is omitted, the element’s outside display type defaults to block
-    ///     — except for ruby, which defaults to inline.
+    ///     — except for ruby and math, which default to inline.
     fn default_display_outside(self) -> DisplayOutside {
         match self {
             #[cfg(feature = "gecko")]
             DisplayInside::Ruby => DisplayOutside::Inline,
+            #[cfg(feature = "moli")]
+            DisplayInside::Math => DisplayOutside::Inline,
             _ => DisplayOutside::Block,
         }
     }
@@ -535,7 +539,7 @@ impl DisplayKeyword {
 
             "list-item" => ListItem,
 
-            /// <display-inside> = flow | flow-root | table | flex | grid | ruby
+            /// <display-inside> = flow | flow-root | table | flex | grid | ruby | math
             /// https://drafts.csswg.org/css-display/#typedef-display-inside
             "flow" => Inside(DisplayInside::Flow),
             "flex" => Inside(DisplayInside::Flex),
@@ -544,6 +548,8 @@ impl DisplayKeyword {
             "grid" if grid_enabled() => Inside(DisplayInside::Grid),
             #[cfg(feature = "gecko")]
             "ruby" => Inside(DisplayInside::Ruby),
+            #[cfg(feature = "moli")]
+            "math" => Inside(DisplayInside::Math),
         })
     }
 }
@@ -565,8 +571,12 @@ impl ToCss for Display {
                 (DisplayOutside::Inline, DisplayInside::Grid) => dest.write_str("inline-grid"),
                 (DisplayOutside::Inline, DisplayInside::Flex) => dest.write_str("inline-flex"),
                 (DisplayOutside::Inline, DisplayInside::Table) => dest.write_str("inline-table"),
-                #[cfg(feature = "gecko")]
-                (DisplayOutside::Block, DisplayInside::Ruby) => dest.write_str("block ruby"),
+                (DisplayOutside::Block, inside)
+                    if inside.default_display_outside() == DisplayOutside::Inline =>
+                {
+                    dest.write_str("block ")?;
+                    inside.to_css(dest)
+                },
                 (_, inside) => {
                     if self.is_list_item() {
                         if outside != DisplayOutside::Block {
@@ -598,8 +608,9 @@ impl ToTyped for Display {
         let outside = self.outside();
         let inside = self.inside();
 
-        #[cfg(feature = "gecko")]
-        if outside == DisplayOutside::Block && inside == DisplayInside::Ruby {
+        if outside == DisplayOutside::Block
+            && inside.default_display_outside() == DisplayOutside::Inline
+        {
             return Err(());
         }
 
@@ -677,6 +688,10 @@ impl SpecifiedValueInfo for Display {
             "inline list-item",
             "inline flow-root list-item",
             "list-item",
+            #[cfg(feature = "moli")]
+            "math",
+            #[cfg(feature = "moli")]
+            "block math",
             "none",
             "block ruby",
             "ruby",
@@ -1335,6 +1350,12 @@ impl Parse for WillChange {
     }
 }
 
+// Directional touch actions need four additional independent flags.
+#[cfg(feature = "moli")]
+type TouchActionBits = u16;
+#[cfg(not(feature = "moli"))]
+type TouchActionBits = u8;
+
 /// Values for the `touch-action` property.
 #[derive(
     Clone,
@@ -1351,11 +1372,22 @@ impl Parse for WillChange {
     ToShmem,
     ToTyped,
 )]
-#[css(bitflags(single = "none,auto,manipulation", mixed = "pan-x,pan-y,pinch-zoom"))]
+#[cfg_attr(
+    not(feature = "moli"),
+    css(bitflags(single = "none,auto,manipulation", mixed = "pan-x,pan-y,pinch-zoom"))
+)]
+#[cfg_attr(
+    feature = "moli",
+    css(bitflags(
+        single = "none,auto,manipulation",
+        mixed = "pan-x,pan-left,pan-right,pan-y,pan-up,pan-down,pinch-zoom",
+        validate_mixed = "Self::valid_pan_axes",
+    ))
+)]
 #[repr(C)]
-pub struct TouchAction(u8);
+pub struct TouchAction(TouchActionBits);
 bitflags! {
-    impl TouchAction: u8 {
+    impl TouchAction: TouchActionBits {
         /// `none` variant
         const NONE = 1 << 0;
         /// `auto` variant
@@ -1368,10 +1400,29 @@ bitflags! {
         const MANIPULATION = 1 << 4;
         /// `pinch-zoom` variant
         const PINCH_ZOOM = 1 << 5;
+        /// `pan-left` variant
+        #[cfg(feature = "moli")]
+        const PAN_LEFT = 1 << 6;
+        /// `pan-right` variant
+        #[cfg(feature = "moli")]
+        const PAN_RIGHT = 1 << 7;
+        /// `pan-up` variant
+        #[cfg(feature = "moli")]
+        const PAN_UP = 1 << 8;
+        /// `pan-down` variant
+        #[cfg(feature = "moli")]
+        const PAN_DOWN = 1 << 9;
     }
 }
 
 impl TouchAction {
+    #[cfg(feature = "moli")]
+    fn valid_pan_axes(&self) -> bool {
+        let horizontal = Self::PAN_X | Self::PAN_LEFT | Self::PAN_RIGHT;
+        let vertical = Self::PAN_Y | Self::PAN_UP | Self::PAN_DOWN;
+        (*self & horizontal).bits().count_ones() <= 1 && (*self & vertical).bits().count_ones() <= 1
+    }
+
     #[inline]
     /// Get default `touch-action` as `auto`
     pub fn auto() -> TouchAction {
@@ -2035,6 +2086,16 @@ pub enum BreakBetween {
     Avoid,
     Left,
     Right,
+    #[cfg(feature = "moli")]
+    AvoidPage,
+    #[cfg(feature = "moli")]
+    AvoidColumn,
+    #[cfg(feature = "moli")]
+    Column,
+    #[cfg(feature = "moli")]
+    Recto,
+    #[cfg(feature = "moli")]
+    Verso,
 }
 
 impl BreakBetween {
@@ -2050,7 +2111,7 @@ impl BreakBetween {
             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                 Ok(break_value)
             },
-            BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -2067,7 +2128,7 @@ impl BreakBetween {
                 self.to_css(dest)
             },
             BreakBetween::Page => dest.write_str("always"),
-            BreakBetween::Always => Ok(()),
+            _ => Ok(()),
         }
     }
 }
