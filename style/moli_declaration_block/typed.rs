@@ -47,8 +47,13 @@ pub enum TypedInput {
     Text(String),
     Opaque(Arc<OpaqueValue>),
     Unparsed(String),
+    /// The only segment is a variable reference with no fallback.
+    VariableReference(String),
     Keyword(String),
-    Unit { value: f64, unit: String },
+    Unit {
+        value: f64,
+        unit: String,
+    },
     Math(Expression),
     Transform(Vec<TransformInput>),
     Image(Arc<ImageValue>),
@@ -146,15 +151,37 @@ impl ParsedCssomProperty {
                 Self::parse_input(property.clone(), Some(input), false, ctx)
             })
         };
-        let single = |decl| Self {
+        let prepared = |declarations| Self {
             property: property.clone(),
             importance: Importance::Normal,
-            declarations: SourcePropertyDeclaration::with_one(decl),
+            declarations,
             specified_items: Vec::new(),
         };
+        let single = |decl| prepared(SourcePropertyDeclaration::with_one(decl));
         match input {
             TypedInput::Opaque(value) => value.prepare(property, context),
             TypedInput::Text(text) => Self::parse_typed_text(property.clone(), text, context),
+            TypedInput::VariableReference(name) => {
+                use crate::custom_properties::VariableValue;
+                use crate::properties::{CustomDeclaration, CustomDeclarationValue};
+                let value = VariableValue::variable_reference(name, context.url_data)?;
+                let mut declarations = SourcePropertyDeclaration::default();
+                match property {
+                    PropertyId::Custom(name) => {
+                        declarations.push(PropertyDeclaration::Custom(CustomDeclaration {
+                            name: name.clone(),
+                            value: CustomDeclarationValue::Unparsed(Arc::new(value)),
+                        }))
+                    },
+                    PropertyId::NonCustom(id) => {
+                        declarations.push_with_variables(id.longhand_or_shorthand(), value);
+                        if let Some(counters) = context.use_counters {
+                            counters.non_custom_properties.record(*id);
+                        }
+                    },
+                }
+                Some(prepared(declarations))
+            },
             TypedInput::Unparsed(text) => {
                 let parsed = parse(text)?;
                 (matches!(property, PropertyId::Custom(_)) || parsed.has_unresolved_value())
@@ -471,6 +498,27 @@ mod tests {
         }
         let none = ImageValue::Specified(crate::values::specified::Image::None);
         assert!(write("background-image", &[TypedInput::Image(Arc::new(none))]).is_none());
+    }
+
+    #[test]
+    fn standalone_variables_match_pending_declarations() {
+        with_detached_style_context(|context| {
+            for property in ["--x", "width", "-webkit-transform", "margin", "all"] {
+                let write = |input| {
+                    ParsedCssomProperty::from_typed(property, &[input], false, None, context)
+                };
+                let direct = write(TypedInput::VariableReference("--a b".into())).unwrap();
+                let parsed = write(TypedInput::Unparsed(r"var(--a\ b)".into())).unwrap();
+                assert_eq!(direct.value(), parsed.value(), "{property}");
+                assert_eq!(direct.affected_names(), parsed.affected_names());
+                assert_eq!(direct.has_unresolved_value(), parsed.has_unresolved_value());
+                assert_eq!(
+                    direct.declarations.declarations, parsed.declarations.declarations,
+                    "{property}"
+                );
+                assert!(write(TypedInput::VariableReference("--".into())).is_none());
+            }
+        });
     }
 
     #[test]

@@ -901,7 +901,7 @@ fn parse_non_custom_property_declaration_value_into(
         &mut Parser,
     ) -> Result<(), ParseError>,
     parsed_wide_keyword: impl FnOnce(&mut SourcePropertyDeclaration, CSSWideKeyword),
-    parsed_custom: impl FnOnce(&mut SourcePropertyDeclaration, custom_properties::VariableValue),
+    id: Result<LonghandId, ShorthandId>,
 ) -> Result<(), ParseError> {
     let mut starts_with_curly_block = false;
     if let Ok(token) = input.next() {
@@ -982,7 +982,7 @@ fn parse_non_custom_property_declaration_value_into(
     if !saw_arbitrary_substitution_functions && !value.references.has_functions {
         return Err(err);
     }
-    parsed_custom(declarations, value);
+    declarations.push_with_variables(id, value);
     Ok(())
 }
 
@@ -1144,15 +1144,7 @@ impl PropertyDeclaration {
                     |declarations, wk| {
                         declarations.push(PropertyDeclaration::css_wide_keyword(longhand_id, wk));
                     },
-                    |declarations, variable_value| {
-                        declarations.push(PropertyDeclaration::WithVariables(VariableDeclaration {
-                            id: longhand_id,
-                            value: Arc::new(UnparsedValue {
-                                variable_value,
-                                from_shorthand: None,
-                            }),
-                        }))
-                    },
+                    Ok(longhand_id),
                 )?;
             },
             Err(shorthand_id) => {
@@ -1174,24 +1166,7 @@ impl PropertyDeclaration {
                             }
                         }
                     },
-                    |declarations, variable_value| {
-                        let unparsed = Arc::new(UnparsedValue {
-                            variable_value,
-                            from_shorthand: Some(shorthand_id),
-                        });
-                        if shorthand_id == ShorthandId::All {
-                            declarations.all_shorthand = AllShorthand::WithVariables(unparsed)
-                        } else {
-                            for id in shorthand_id.longhands() {
-                                declarations.push(PropertyDeclaration::WithVariables(
-                                    VariableDeclaration {
-                                        id,
-                                        value: unparsed.clone(),
-                                    },
-                                ))
-                            }
-                        }
-                    },
+                    Err(shorthand_id),
                 )?;
             },
         }
@@ -1689,6 +1664,34 @@ impl SourcePropertyDeclaration {
         let mut result = Self::default();
         result.declarations.push(decl);
         result
+    }
+
+    /// Store a pending substitution using the same expansion for parsed and
+    /// directly supplied variable references, including the compact all case.
+    pub(crate) fn push_with_variables(
+        &mut self,
+        id: Result<LonghandId, ShorthandId>,
+        variable_value: custom_properties::VariableValue,
+    ) {
+        let value = Arc::new(UnparsedValue {
+            variable_value,
+            from_shorthand: id.err(),
+        });
+        match id {
+            Ok(id) => self.push(PropertyDeclaration::WithVariables(VariableDeclaration {
+                id,
+                value,
+            })),
+            Err(ShorthandId::All) => self.all_shorthand = AllShorthand::WithVariables(value),
+            Err(shorthand) => {
+                for id in shorthand.longhands() {
+                    self.push(PropertyDeclaration::WithVariables(VariableDeclaration {
+                        id,
+                        value: value.clone(),
+                    }));
+                }
+            },
+        }
     }
 
     /// Similar to Vec::drain: leaves this empty when the return value is dropped.
