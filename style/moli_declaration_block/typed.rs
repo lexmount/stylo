@@ -383,6 +383,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_indent_flags_preserve_the_entire_value() {
+        with_detached_style_context(|context| {
+            let parse = |text| ParsedCssomProperty::parse("text-indent", text, false, context);
+            assert!(parse("2em").unwrap().single_typed_item().is_some());
+            for (input, css) in [
+                ("hanging 2em", "2em hanging"),
+                ("2em each-line", "2em each-line"),
+                ("each-line 2em hanging", "2em hanging each-line"),
+            ] {
+                let value = parse(input).unwrap();
+                assert_eq!(value.value().as_deref(), Some(css));
+                assert!(value.single_typed_item().is_none());
+            }
+            for invalid in ["hanging", "2em hanging hanging", "each-line 0 each-line"] {
+                assert!(parse(invalid).is_none());
+            }
+        });
+    }
+
+    #[test]
     fn typed_keywords_share_the_longhand_grammar() {
         static_prefs::set_pref!("layout.writing-mode.enabled", true);
         with_detached_style_context(|context| {
