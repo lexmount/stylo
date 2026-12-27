@@ -2181,6 +2181,7 @@ fn resolve_line_height_length(context: &Context, length: NoCalcLength) -> CSSPix
 /// with equivalent `em` lengths, and all lengths are resolved to absolute lengths.
 fn map_line_height_leaf(context: &Context, leaf: &Leaf) -> Leaf {
     let length = match leaf {
+        Leaf::RandomBase(_) => return leaf.to_computed_value(Some(context), None),
         Leaf::Percentage(p) => NoCalcLength::from_em(p.get()),
         Leaf::Length(l) => *l,
         _ => return leaf.clone(),

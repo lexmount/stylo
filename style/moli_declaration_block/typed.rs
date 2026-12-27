@@ -151,12 +151,13 @@ impl ParsedCssomProperty {
                 Self::parse_input(property.clone(), Some(input), false, ctx)
             })
         };
-        let single = |decl| Self {
+        let prepared = |declarations| Self {
             property: property.clone(),
             importance: Importance::Normal,
-            declarations: SourcePropertyDeclaration::with_one(decl),
+            declarations,
             specified_items: Vec::new(),
         };
+        let single = |decl| prepared(SourcePropertyDeclaration::with_one(decl));
         match input {
             TypedInput::Opaque(value) => value.prepare(property, context),
             TypedInput::Text(text) => Self::parse_typed_text(property.clone(), text, context),
@@ -164,27 +165,22 @@ impl ParsedCssomProperty {
                 use crate::custom_properties::VariableValue;
                 use crate::properties::{CustomDeclaration, CustomDeclarationValue};
                 let value = VariableValue::variable_reference(name, context.url_data)?;
+                let mut declarations = SourcePropertyDeclaration::default();
                 match property {
                     PropertyId::Custom(name) => {
-                        Some(single(PropertyDeclaration::Custom(CustomDeclaration {
+                        declarations.push(PropertyDeclaration::Custom(CustomDeclaration {
                             name: name.clone(),
                             value: CustomDeclarationValue::Unparsed(Arc::new(value)),
-                        })))
+                        }))
                     },
                     PropertyId::NonCustom(id) => {
-                        let mut declarations = SourcePropertyDeclaration::default();
                         declarations.push_with_variables(id.longhand_or_shorthand(), value);
                         if let Some(counters) = context.use_counters {
                             counters.non_custom_properties.record(*id);
                         }
-                        Some(Self {
-                            property: property.clone(),
-                            importance: Importance::Normal,
-                            declarations,
-                            specified_items: Vec::new(),
-                        })
                     },
                 }
+                Some(prepared(declarations))
             },
             TypedInput::Unparsed(text) => {
                 let parsed = parse(text)?;

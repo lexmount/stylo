@@ -285,6 +285,28 @@ pub type GenericCalcAnchorFunction<L> =
 pub type GenericCalcAnchorSizeFunction<L> =
     GenericAnchorSizeFunction<Box<GenericAnchorFunctionFallback<L>>>;
 
+/// Bounds may depend on a percentage basis that is unavailable until layout.
+/// The base is a dimensionless random key, sampled once when computing style.
+#[derive(
+    Clone,
+    Debug,
+    Deserialize,
+    MallocSizeOf,
+    PartialEq,
+    Serialize,
+    ToAnimatedZero,
+    ToResolvedValue,
+    ToShmem,
+)]
+pub struct GenericRandomRange<L> {
+    /// The specified key or the sampled number.
+    pub base: L,
+    /// Lower bound.
+    pub min: GenericCalcNode<L>,
+    /// Upper bound.
+    pub max: GenericCalcNode<L>,
+}
+
 /// A generic node in a calc expression.
 ///
 /// FIXME: This would be much more elegant if we used `Self` in the types below,
@@ -379,6 +401,8 @@ pub enum GenericCalcNode<L> {
     Abs(Box<Self>),
     /// A `sign()` function.
     Sign(Box<Self>),
+    /// A `random()` function.
+    Random(Box<GenericRandomRange<L>>),
     /// A `progress()` function.
     Progress {
         /// Clamping mode for the result.
@@ -814,6 +838,9 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 }
                 NumericType::number()
             },
+            CalcNode::Random(range) => {
+                NumericType::add_two_types(&range.min.numeric_type()?, &range.max.numeric_type()?)?
+            },
             CalcNode::Progress {
                 value, start, end, ..
             } => {
@@ -943,6 +970,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             | CalcNode::Log(..)
             | CalcNode::Exp(..)
             | CalcNode::Abs(..)
+            | CalcNode::Random(_)
             | CalcNode::Progress { .. }
             | CalcNode::Anchor(..)
             | CalcNode::AnchorSize(..) => {
@@ -1086,6 +1114,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 | CalcNode::Sqrt(_)
                 | CalcNode::Log(..)
                 | CalcNode::Exp(_)
+                | CalcNode::Random(_)
                 | CalcNode::Progress { .. } => Err(()),
             }
         }
@@ -1190,6 +1219,11 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             Self::Exp(ref c) => CalcNode::Exp(Box::new(c.map_leaves_internal(map))),
             Self::Abs(ref c) => CalcNode::Abs(Box::new(c.map_leaves_internal(map))),
             Self::Sign(ref c) => CalcNode::Sign(Box::new(c.map_leaves_internal(map))),
+            Self::Random(ref range) => CalcNode::Random(Box::new(GenericRandomRange {
+                base: map(&range.base),
+                min: range.min.map_leaves_internal(map),
+                max: range.max.map_leaves_internal(map),
+            })),
             Self::Progress {
                 clamping_mode,
                 ref value,
@@ -1574,6 +1608,20 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 let sign = crate::values::calc_sign(value);
                 Ok((sign, NumericType::number()))
             },
+            Self::Random(range) => {
+                let base = leaf_to_output_fn(&range.base)?
+                    .canonical_value()
+                    .ok_or(())?;
+                let (min, min_ty) = range.min.resolve_internal(leaf_to_output_fn)?;
+                let (max, max_ty) = range.max.resolve_internal(leaf_to_output_fn)?;
+                let ty = NumericType::add_two_types(&min_ty, &max_ty)?;
+                let value = if max <= min {
+                    min
+                } else {
+                    (min as f64 + base as f64 * (max as f64 - min as f64)) as f32
+                };
+                Ok((value, ty))
+            },
             Self::Progress {
                 clamping_mode,
                 value,
@@ -1664,6 +1712,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             } => {
                 dividend.map_node_internal(mapping_fn)?;
                 divisor.map_node_internal(mapping_fn)?;
+            },
+            Self::Random(range) => {
+                range.min.map_node_internal(mapping_fn)?;
+                range.max.map_node_internal(mapping_fn)?;
             },
             Self::Progress {
                 value, start, end, ..
@@ -1777,6 +1829,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             },
             Self::Abs(ref mut value) | Self::Sign(ref mut value) => {
                 value.visit_depth_first_internal(f);
+            },
+            Self::Random(ref mut range) => {
+                range.min.visit_depth_first_internal(f);
+                range.max.visit_depth_first_internal(f);
             },
             Self::Progress {
                 ref mut value,
@@ -2422,6 +2478,12 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                     },
                 }
             },
+            Self::Random(_) => {
+                // A specified random key or a missing percentage basis prevents folding.
+                let value = value_or_stop!(self.resolve());
+                *self = Self::Leaf(value);
+                SimplificationResult::Simplified
+            },
             Self::Progress {
                 clamping_mode,
                 ref mut value,
@@ -2566,6 +2628,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             },
             Self::Sign(_) => {
                 dest.write_str("sign(")?;
+                true
+            },
+            Self::Random(_) => {
+                dest.write_str("random(")?;
                 true
             },
             Self::Progress { .. } => {
@@ -2732,6 +2798,16 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             },
             Self::Abs(ref v) | Self::Sign(ref v) => {
                 v.to_css_impl(dest, ArgumentLevel::ArgumentRoot)?
+            },
+            Self::Random(ref range) => {
+                if let Some(base) = range.base.as_number() {
+                    dest.write_str("fixed ")?;
+                    base.to_css(dest)?;
+                    dest.write_str(", ")?;
+                }
+                range.min.to_css_impl(dest, ArgumentLevel::ArgumentRoot)?;
+                dest.write_str(", ")?;
+                range.max.to_css_impl(dest, ArgumentLevel::ArgumentRoot)?;
             },
             Self::Progress {
                 clamping_mode,
