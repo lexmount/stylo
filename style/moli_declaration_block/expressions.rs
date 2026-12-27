@@ -299,6 +299,7 @@ impl TransformInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::moli_declaration_block::typed::RetainedInput;
     use crate::typed_om::expression::{MathOperator as Op, NumericUnit};
 
     fn unit(n: f64, u: &str) -> NumericNode {
@@ -341,7 +342,7 @@ mod tests {
                     object.specified_items,
                     [SpecifiedItem {
                         index: 0,
-                        input: SpecifiedInput::Math(nodes)
+                        input: RetainedInput::Specified(SpecifiedInput::Math(nodes))
                     }]
                 );
                 assert!(authored.specified_items.is_empty());

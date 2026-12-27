@@ -1,6 +1,7 @@
 //! Owned snapshots for bindings. A declared value can carry a more precise
 //! magnitude than the representation used by the cascade.
 
+use super::typed::RetainedInput;
 use super::*;
 use crate::parser::Parse;
 use crate::properties::SpecifiedUnit;
@@ -165,7 +166,7 @@ fn visit_values(
 ) -> ControlFlow<()> {
     visit_items(units, walk, |index, item, input| {
         visit(match input {
-            Some(input) => StyleMapValue::Specified(input.clone()),
+            Some(input) => input.style_value(),
             None => match declaration {
                 Some(decl) => item
                     .reify()
@@ -180,7 +181,7 @@ fn visit_values(
 fn visit_items(
     units: &[SpecifiedItem],
     walk: impl FnOnce(&mut StyleItemVisitor<'_>) -> ControlFlow<()>,
-    mut visit: impl FnMut(usize, &dyn StyleItem, Option<&SpecifiedInput>) -> ControlFlow<()>,
+    mut visit: impl FnMut(usize, &dyn StyleItem, Option<&RetainedInput>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     let mut units = units.iter().peekable();
     let mut index = 0;
@@ -192,10 +193,17 @@ fn visit_items(
     })
 }
 
-impl SpecifiedInput {
+impl RetainedInput {
+    pub(super) fn style_value(&self) -> StyleMapValue {
+        match self {
+            Self::Specified(input) => StyleMapValue::Specified(input.clone()),
+            Self::BorderImageRepeat(keyword) => StyleMapValue::from_item(keyword),
+        }
+    }
+
     fn underflow(&self) -> Option<&SpecifiedUnit> {
         match self {
-            Self::Unit(unit) if unit.underflows() => Some(unit),
+            Self::Specified(SpecifiedInput::Unit(unit)) if unit.underflows() => Some(unit),
             _ => None,
         }
     }
@@ -220,7 +228,7 @@ impl SpecifiedItem {
                 if !text.is_empty() {
                     text.push_str(", ");
                 }
-                if let Some(unit) = input.and_then(SpecifiedInput::underflow)
+                if let Some(unit) = input.and_then(RetainedInput::underflow)
                     && let Some(suffix) = unit.suffix()
                 {
                     let calc = unit.is_calculation()

@@ -6,6 +6,7 @@ use crate::derives::ToShmem;
 use crate::properties::{CSSWideKeyword, SpecifiedUnit};
 use crate::typed_om::expression::{MathOperator, NumericNode, NumericUnit};
 use crate::typed_om::{ImageValue, NumericValue, TypedValue};
+use crate::values::specified::border::{BorderImageRepeat, BorderImageRepeatKeyword};
 use crate::values::specified::color::{Color, SystemColor};
 use servo_arc::Arc;
 use std::ops::ControlFlow;
@@ -20,22 +21,28 @@ pub enum SpecifiedInput {
 }
 
 #[derive(Clone, Debug, PartialEq, ToShmem)]
+pub(super) enum RetainedInput {
+    Specified(SpecifiedInput),
+    BorderImageRepeat(BorderImageRepeatKeyword),
+}
+
+#[derive(Clone, Debug, PartialEq, ToShmem)]
 pub(crate) struct SpecifiedItem {
     pub index: usize,
-    pub input: SpecifiedInput,
+    pub(super) input: RetainedInput,
 }
 
 impl SpecifiedItem {
     pub(crate) fn unit(index: usize, unit: SpecifiedUnit) -> Self {
         Self {
             index,
-            input: SpecifiedInput::Unit(unit),
+            input: RetainedInput::Specified(SpecifiedInput::Unit(unit)),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn as_unit(&self) -> &SpecifiedUnit {
-        let SpecifiedInput::Unit(unit) = &self.input else {
+        let RetainedInput::Specified(SpecifiedInput::Unit(unit)) = &self.input else {
             panic!("expected a unit")
         };
         unit
@@ -239,6 +246,20 @@ impl ParsedCssomProperty {
                         None => parse(wide.to_str()),
                     };
                 }
+                // A keyword object is one specified item. CSS text and computed
+                // values represent the same repeat pair as an opaque value.
+                if property.longhand_id() == Some(crate::properties::LonghandId::BorderImageRepeat)
+                {
+                    let repeat = BorderImageRepeatKeyword::from_ident(keyword).ok()?;
+                    let mut parsed = single(PropertyDeclaration::BorderImageRepeat(
+                        BorderImageRepeat(repeat, repeat),
+                    ));
+                    parsed.specified_items.push(SpecifiedItem {
+                        index: 0,
+                        input: RetainedInput::BorderImageRepeat(repeat),
+                    });
+                    return Some(parsed);
+                }
                 // CSSColorValue.parse returns keywords for these colors. A property
                 // read may still reify a system color as an opaque CSSStyleValue.
                 let named = if keyword.eq_ignore_ascii_case("currentcolor") {
@@ -276,7 +297,7 @@ impl ParsedCssomProperty {
                 }
                 parsed.specified_items.push(SpecifiedItem {
                     index: 0,
-                    input: SpecifiedInput::Math(nodes.clone()),
+                    input: RetainedInput::Specified(SpecifiedInput::Math(nodes.clone())),
                 });
                 Some(parsed)
             },
@@ -295,7 +316,7 @@ impl ParsedCssomProperty {
                 {
                     parsed.specified_items.push(SpecifiedItem {
                         index: 0,
-                        input: SpecifiedInput::Transform(items.clone()),
+                        input: RetainedInput::Specified(SpecifiedInput::Transform(items.clone())),
                     });
                 }
                 Some(parsed)
@@ -526,7 +547,7 @@ mod tests {
                     assert_eq!(deferred.value, value);
                     assert!(matches!(
                         &sum.specified_items[0].input,
-                        SpecifiedInput::Math(_)
+                        RetainedInput::Specified(SpecifiedInput::Math(_))
                     ));
                 }
             }
@@ -656,7 +677,7 @@ mod tests {
                             unreachable!()
                         };
                         assert!(
-                            matches!(&parsed.specified_items[0].input, SpecifiedInput::Math(saved) if saved == nodes),
+                            matches!(&parsed.specified_items[0].input, RetainedInput::Specified(SpecifiedInput::Math(saved)) if saved == nodes),
                             "{name} {text}"
                         );
                     }
@@ -699,7 +720,7 @@ mod tests {
                         let retained = matches!(
                             parsed.specified_items.as_slice(),
                             [SpecifiedItem {
-                                input: SpecifiedInput::Math(_),
+                                input: RetainedInput::Specified(SpecifiedInput::Math(_)),
                                 ..
                             }]
                         );
