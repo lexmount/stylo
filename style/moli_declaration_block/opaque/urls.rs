@@ -6,7 +6,7 @@ use crate::properties::PropertyDeclaration as Decl;
 use crate::stylesheets::CorsMode;
 use crate::values::generics::svg::SVGPaintKind;
 use crate::values::specified::{
-    Image, SVGPaint, TextDecorationPaint,
+    Filter, Image, SVGPaint, TextDecorationPaint,
     basic_shape::{ClipPath, ShapeOutside},
     counters::{Content, ContentItem},
     motion::{OffsetPath, OffsetPathFunction},
@@ -18,6 +18,14 @@ pub(super) fn rebase(decl: &mut Decl, context: &ParserContext) -> Option<()> {
         *value = value.for_typed_write(context, CorsMode::None)?;
         Some(())
     };
+    let filters = |list: &mut [Filter]| {
+        for filter in list {
+            if let Filter::Url(value) = filter {
+                url(value)?;
+            }
+        }
+        Some(())
+    };
     let paint = |value: &mut SVGPaint| {
         if let SVGPaintKind::PaintServer(server) = &mut value.kind {
             url(server)?;
@@ -26,6 +34,8 @@ pub(super) fn rebase(decl: &mut Decl, context: &ParserContext) -> Option<()> {
     };
     let image = |value: &mut Image| value.rebase_for_typed_write(context, CorsMode::None);
     match decl {
+        Decl::Filter(list) => filters(&mut list.0)?,
+        Decl::BackdropFilter(list) => filters(&mut list.0)?,
         Decl::BackgroundImage(list) => list.0.iter_mut().try_for_each(image)?,
         Decl::MaskImage(list) => list
             .0
@@ -76,11 +86,34 @@ pub(super) fn rebase(decl: &mut Decl, context: &ParserContext) -> Option<()> {
 mod tests {
     use crate::context::QuirksMode;
     use crate::moli_declaration_block::{
-        ParsedCssomProperty, StyleMapValue, TypedInput, style_context,
+        ParsedCssomProperty, StyleMapValue, TypedInput, style_context, with_detached_style_context,
     };
     use crate::stylesheets::UrlExtraData;
     use servo_arc::Arc;
     use std::ops::ControlFlow;
+
+    #[test]
+    fn filter_urls_obey_the_filter_list_grammar() {
+        static_prefs::set_pref!("layout.unimplemented", true);
+        with_detached_style_context(|context| {
+            for name in ["filter", "backdrop-filter"] {
+                let parse = |css| ParsedCssomProperty::parse_typed(name, css, context);
+                let value = parse(r#"url(#local) blur(4px) url("filters.svg#fx")"#).unwrap();
+                assert_eq!(
+                    value.value().as_deref(),
+                    Some(r##"url("#local") blur(4px) url("filters.svg#fx")"##)
+                );
+                for invalid in [
+                    "url(a), blur(1px)",
+                    "none url(a)",
+                    "url(a) none",
+                    r#"url("a" "b")"#,
+                ] {
+                    assert!(parse(invalid).is_none(), "{name}: {invalid}");
+                }
+            }
+        });
+    }
 
     #[test]
     fn opaque_writes_resolve_embedded_urls_against_the_destination() {
@@ -99,6 +132,11 @@ mod tests {
             ("list-style", "url(a)"),
             ("cursor", "url(a) 1 2, url(b), auto"),
             ("content", r#"url(a) "label" url(b)"#),
+            ("filter", "url(filters.svg) blur(4px) saturate(150%)"),
+            (
+                "backdrop-filter",
+                "blur(1px) url(a.svg#first) url(b.svg#second)",
+            ),
             ("clip-path", "url(a.svg#clip)"),
             ("offset-path", "url(a.svg#path)"),
             ("marker", "url(a.svg#marker)"),
