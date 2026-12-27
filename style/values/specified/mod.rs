@@ -374,6 +374,19 @@ impl_parse_non_negative!(NumberOrPercentage);
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]
 pub struct Opacity(NumberOrPercentage);
 
+#[cfg(feature = "moli")]
+impl Opacity {
+    // shape-image-threshold accepts percentages in CSS text, but its Typed OM
+    // dimension is number. Percentage factors can cancel in a product.
+    pub(crate) fn from_typed_number(
+        input: crate::moli_declaration_block::NumericInput,
+    ) -> Option<Self> {
+        input
+            .number(PercentageContext::allowed())
+            .map(|n| Self(NumberOrPercentage::Number(n)))
+    }
+}
+
 impl Parse for Opacity {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {

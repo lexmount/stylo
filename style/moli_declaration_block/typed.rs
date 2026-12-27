@@ -438,6 +438,38 @@ mod tests {
     }
 
     #[test]
+    fn shape_threshold_accepts_numeric_objects_only_if_the_result_is_a_number() {
+        with_detached_style_context(|context| {
+            let write = |v| {
+                ParsedCssomProperty::from_typed("shape-image-threshold", &[v], false, None, context)
+            };
+            assert!(write(scalar(0.5, "number")).is_some());
+            assert!(write(scalar(50., "percent")).is_none());
+            assert!(
+                write(expression(
+                    MathOperator::Sum,
+                    &[(0., "percent"), (0., "percent")]
+                ))
+                .is_none()
+            );
+            assert!(write(TypedInput::Text("50%".into())).is_some());
+            let ratio = TypedInput::Math(vec![
+                NumericNode::Math(MathOperator::Product, vec![1, 2]),
+                NumericNode::Unit(NumericUnit {
+                    value: 50.,
+                    unit: "percent".into(),
+                }),
+                NumericNode::Math(MathOperator::Invert, vec![3]),
+                NumericNode::Unit(NumericUnit {
+                    value: 20.,
+                    unit: "percent".into(),
+                }),
+            ]);
+            assert!(write(ratio).is_some());
+        });
+    }
+
+    #[test]
     fn native_numeric_inputs_match_css_for_each_longhand_and_alias() {
         use crate::properties::NonCustomPropertyId;
         use MathOperator::*;
@@ -503,6 +535,10 @@ mod tests {
             for id in NonCustomPropertyId::iter() {
                 let name = id.name();
                 let numeric = |text: &str| {
+                    // Only the CSS text grammar accepts a percentage here.
+                    if name == "shape-image-threshold" && text.contains('%') {
+                        return None;
+                    }
                     ParsedCssomProperty::parse(name, text, false, ctx).filter(|p| {
                         p.property.longhand_id().is_some()
                             && matches!(p.single_typed_item(), Some(TypedValue::Numeric(_)))

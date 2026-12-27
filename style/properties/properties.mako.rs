@@ -301,6 +301,11 @@ impl PropertyDeclaration {
         visit: &mut crate::typed_om::StyleItemVisitor<'_>,
     ) -> std::ops::ControlFlow<()> {
         match *self {
+            // A property reference is opaque in a declaration. Its computed
+            // counterpart is an identifier, as are custom identifiers here.
+            Self::TransitionProperty(ref value)
+                if matches!(value.0.first(), Some(crate::values::specified::TransitionProperty::NonCustom(_))) =>
+                visit(&crate::typed_om::OpaqueItem(value)),
             <% lists = {p.camel_case for p in data.longhands if p.typed_om_list} %>
             % for variant in data.declaration_variants:
             % if variant["name"] in lists:
@@ -1061,7 +1066,11 @@ impl LonghandId {
                 % elif p.parse_method == "parse_positive":
                 let input = input.at_least_one()?;
                 % endif
+                % if p.ident == "shape_image_threshold":
+                let item = crate::values::specified::Opacity::from_typed_number(input)?;
+                % else:
                 let item = input.get::<crate::values::specified::${p.predefined_type}>()?;
+                % endif
                 % if p.vector:
                 let item = longhands::${p.ident}::SpecifiedValue(vec![item].into());
                 % endif
@@ -2163,11 +2172,26 @@ impl ComputedValues {
         ) -> std::ops::ControlFlow<()>,
     ) -> std::ops::ControlFlow<()> {
         let single = || self.computed_or_resolved_declaration(property_id, None);
+        <% colors = [p for p in data.longhands if not p.logical and p.predefined_type in ("Color", "ColorOrAuto", "color::CaretColor", "SVGPaint")] %>
         match property_id.to_physical(self.writing_mode) {
+            // Resolve foreground-dependent colors once, including caret-color:
+            // auto. Use the same declaration for both reification and writeback.
+            ${" |\n".join("LonghandId::{}".format(p.camel_case) for p in colors)} => {
+                let mut context = resolved::Context {
+                    style: self,
+                    for_property: PropertyId::NonCustom(property_id.into()),
+                    current_longhand: None,
+                };
+                let decl = self.computed_or_resolved_declaration(property_id, Some(&mut context));
+                decl.visit_specified_items(&mut |item| visit(item, &|| decl.clone()))
+            },
             % for prop in data.longhands:
-            % if not prop.logical:
+            % if not prop.logical and prop not in colors:
             <% field = "self.get_{}().{}".format(prop.style_struct.name_lower, prop.ident) %>
-            % if prop.predefined_type in ("BoxShadow", "SimpleShadow"):
+            % if prop.ident in ("column_rule_style", "column_rule_width"):
+            // Computed column rules are lists, even for a single rule.
+            LonghandId::${prop.camel_case} => visit(&crate::typed_om::OpaqueItem(&${field}), &single),
+            % elif prop.predefined_type in ("BoxShadow", "SimpleShadow"):
             LonghandId::${prop.camel_case} => {
                 let value = &${field};
                 if value.0.is_empty() {
