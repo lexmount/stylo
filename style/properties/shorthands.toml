@@ -466,7 +466,8 @@ spec = "https://drafts.csswg.org/css-ui/#propdef-outline"
 
 [columns]
 sub_properties = ["column-width", "column-count"]
-spec = "https://drafts.csswg.org/css-multicol/#propdef-columns"
+extra_servo_sub_properties = ["column-height", "column-wrap"]
+spec = "https://drafts.csswg.org/css-multicol-2/#propdef-columns"
 servo_pref = "layout.columns.enabled"
 
 [column-rule]
