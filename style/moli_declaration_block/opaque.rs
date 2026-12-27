@@ -344,6 +344,34 @@ mod tests {
     }
 
     #[test]
+    fn grid_auto_flow_preserves_repeats_only_on_the_template_axis() {
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        with_detached_style_context(|context| {
+            let id = ShorthandId::Grid;
+            for (css, conflict) in [
+                ("repeat(3, 80px) / auto-flow", "grid-template-columns: 1px"),
+                (
+                    "auto-flow dense / repeat(auto-fit, 20px)",
+                    "grid-template-rows: 1px",
+                ),
+            ] {
+                let block = parse_declarations(&format!("grid: {css}"));
+                assert!(block.has_cssom_shorthand(id), "{css}");
+                let Some(StyleMapValue::Opaque(value)) = block.shorthand_style_value(id) else {
+                    panic!("{css}")
+                };
+                assert_eq!(value.css_text().as_deref(), Some(css));
+                let input = [TypedInput::Opaque(Arc::new(value))];
+                let written =
+                    ParsedCssomProperty::from_typed("grid", &input, false, None, context).unwrap();
+                assert_eq!(written.value().as_deref(), Some(css));
+                let invalid = parse_declarations(&format!("grid: {css}; {conflict}"));
+                assert!(!invalid.has_cssom_shorthand(id), "{css}");
+            }
+        });
+    }
+
+    #[test]
     fn pending_shorthand_components_have_no_standalone_value() {
         with_detached_style_context(|context| {
             let parsed = ParsedCssomProperty::parse_typed("margin", "var(--gap)", context).unwrap();
