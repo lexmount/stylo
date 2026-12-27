@@ -259,8 +259,16 @@ fn literal(
     let token = input.next().ok()?.clone();
     let raw = input.slice_from(start);
     let unit = parsed.css_unit_name();
+    let (value, len) = literal_value(&token, raw, unit)?;
+    let start = start.byte_index();
+    SpecifiedUnit::needs_precision(value, parsed.value)
+        .then(|| (SpecifiedUnit::new(value, unit.into()), start..start + len))
+}
+
+/// Recover the double from a validated cssparser token, including escaped units.
+pub(super) fn literal_value(token: &Token, raw: &str, unit: &str) -> Option<(f64, usize)> {
     let (number, divisor) = match token {
-        Token::Number { value, .. } if unit == "number" || value == 0. => (raw, 1.),
+        Token::Number { value, .. } if unit == "number" || *value == 0. => (raw, 1.),
         Token::Percentage { .. } if matches!(unit, "percent" | "number") => (
             raw.strip_suffix('%')?,
             if unit == "number" { 100. } else { 1. },
@@ -284,13 +292,7 @@ fn literal(
         .ok()?
         .clamp(f32::MIN as f64, f32::MAX as f64)
         / divisor;
-    let start = start.byte_index();
-    SpecifiedUnit::needs_precision(value, parsed.value).then(|| {
-        (
-            SpecifiedUnit::new(value, unit.into()),
-            start..start + number.len(),
-        )
-    })
+    Some((value, number.len()))
 }
 
 #[cfg(test)]

@@ -186,7 +186,7 @@ pub fn parse_color_keyword(ident: &str) -> Result<SpecifiedColor, ()> {
 /// Parse a CSS color using the specified [`ColorParser`] and return a new color
 /// value on success.
 pub fn parse_color_with(
-    context: &ParserContext,
+    mut context: &ParserContext,
     input: &mut Parser,
 ) -> Result<SpecifiedColor, ParseError> {
     let token = input.next()?;
@@ -199,7 +199,7 @@ pub fn parse_color_with(
         Token::Function(ref name) => {
             let name = name.clone();
             return input.parse_nested_block(|arguments| {
-                Ok(parse_color_function(context, name, arguments)?.into_specified_color())
+                Ok(parse_color_function(&mut context, name, arguments)?.into_specified_color())
             });
         },
         _ => Err(()),
@@ -218,14 +218,29 @@ impl ColorFunction<SpecifiedColor> {
     }
 }
 
+/// Component hooks are local to one function. In particular the origin of
+/// a relative color is parsed with the ordinary specified-value parser.
+pub(crate) trait ColorParser {
+    const PRESERVE_COMPONENTS: bool = false;
+    fn context(&self) -> &ParserContext<'_>;
+    fn literal(&mut self, _token: &Token, _source: &str) {}
+    fn calculation(&mut self, _node: &crate::values::specified::calc::CalcNode) {}
+}
+
+impl ColorParser for &ParserContext<'_> {
+    fn context(&self) -> &ParserContext<'_> {
+        self
+    }
+}
+
 /// Parse one of the color functions: rgba(), lab(), color(), etc.
 #[inline]
-fn parse_color_function<'i>(
-    context: &ParserContext,
+pub(crate) fn parse_color_function<'i>(
+    context: &mut impl ColorParser,
     name: CowRcStr<'i>,
     arguments: &mut Parser<'i>,
 ) -> Result<ColorFunction<SpecifiedColor>, ParseError> {
-    let origin_color = parse_origin_color(context, arguments)?;
+    let origin_color = parse_origin_color(context.context(), arguments)?;
     let color = match_ignore_ascii_case! { &name,
         "rgb" | "rgba" => parse_rgb(context, arguments, origin_color),
         "hsl" | "hsla" => parse_hsl(context, arguments, origin_color),
@@ -267,7 +282,7 @@ fn parse_origin_color(
 
 #[inline]
 fn parse_rgb(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
     origin_color: Option<SpecifiedColor>,
 ) -> Result<ColorFunction<SpecifiedColor>, ParseError> {
@@ -316,7 +331,7 @@ fn parse_rgb(
 /// <https://drafts.csswg.org/css-color/#the-hsl-notation>
 #[inline]
 fn parse_hsl(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
     origin_color: Option<SpecifiedColor>,
 ) -> Result<ColorFunction<SpecifiedColor>, ParseError> {
@@ -362,7 +377,7 @@ fn parse_hsl(
 /// <https://drafts.csswg.org/css-color/#the-hbw-notation>
 #[inline]
 fn parse_hwb(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
     origin_color: Option<SpecifiedColor>,
 ) -> Result<ColorFunction<SpecifiedColor>, ParseError> {
@@ -396,7 +411,7 @@ type IntoLabFn<Output> = fn(
 
 #[inline]
 fn parse_lab_like(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
     origin_color: Option<SpecifiedColor>,
     into_color: IntoLabFn<ColorFunction<SpecifiedColor>>,
@@ -425,7 +440,7 @@ type IntoLchFn<Output> = fn(
 
 #[inline]
 fn parse_lch_like(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
     origin_color: Option<SpecifiedColor>,
     into_color: IntoLchFn<ColorFunction<SpecifiedColor>>,
@@ -453,7 +468,7 @@ fn parse_lch_like(
 /// Parse the color() function.
 #[inline]
 fn parse_color_with_color_space(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
     origin_color: Option<SpecifiedColor>,
 ) -> Result<ColorFunction<SpecifiedColor>, ParseError> {
@@ -492,7 +507,7 @@ fn parse_color_with_color_space(
 /// Parse the alpha() function.
 #[inline]
 fn parse_relative_alpha(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
     origin_color: SpecifiedColor,
 ) -> Result<ColorFunction<SpecifiedColor>, ParseError> {
@@ -640,12 +655,12 @@ impl ColorComponentType for f32 {
 
 /// Parse an `<number>` or `<angle>` value.
 fn parse_number_or_angle(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     input: &mut Parser,
     allow_none: bool,
     allowed_channel_keywords: ChannelKeyword,
 ) -> Result<ColorComponent<NumberOrAngleComponent>, ParseError> {
-    ColorComponent::parse(
+    ColorComponent::parse_with(
         context,
         input,
         allow_none,
@@ -656,12 +671,12 @@ fn parse_number_or_angle(
 
 /// Parse a `<percentage>` value.
 fn parse_percentage(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     input: &mut Parser,
     allow_none: bool,
     allowed_channel_keywords: ChannelKeyword,
 ) -> Result<ColorComponent<NumberOrPercentageComponent>, ParseError> {
-    let value = ColorComponent::<NumberOrPercentageComponent>::parse(
+    let value = ColorComponent::<NumberOrPercentageComponent>::parse_with(
         context,
         input,
         allow_none,
@@ -677,12 +692,12 @@ fn parse_percentage(
 
 /// Parse a `<number>` value.
 fn parse_number(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     input: &mut Parser,
     allow_none: bool,
     allowed_channel_keywords: ChannelKeyword,
 ) -> Result<ColorComponent<NumberOrPercentageComponent>, ParseError> {
-    let value = ColorComponent::<NumberOrPercentageComponent>::parse(
+    let value = ColorComponent::<NumberOrPercentageComponent>::parse_with(
         context,
         input,
         allow_none,
@@ -699,12 +714,12 @@ fn parse_number(
 
 /// Parse a `<number>` or `<percentage>` value.
 fn parse_number_or_percentage(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     input: &mut Parser,
     allow_none: bool,
     allowed_channel_keywords: ChannelKeyword,
 ) -> Result<ColorComponent<NumberOrPercentageComponent>, ParseError> {
-    ColorComponent::parse(
+    ColorComponent::parse_with(
         context,
         input,
         allow_none,
@@ -714,7 +729,7 @@ fn parse_number_or_percentage(
 }
 
 fn parse_legacy_alpha(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
 ) -> Result<ColorComponent<NumberOrPercentageComponent>, ParseError> {
     if !arguments.is_exhausted() {
@@ -726,7 +741,7 @@ fn parse_legacy_alpha(
 }
 
 fn parse_modern_alpha(
-    context: &ParserContext,
+    context: &mut impl ColorParser,
     arguments: &mut Parser,
     allowed_channel_keywords: ChannelKeyword,
 ) -> Result<ColorComponent<NumberOrPercentageComponent>, ParseError> {
