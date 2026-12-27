@@ -111,6 +111,11 @@ impl<T> Parse for Rect<T>
 where
     T: Clone + Parse,
 {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get::<T>().map(Self::all)
+    }
+
     #[inline]
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_with(context, input, T::parse)

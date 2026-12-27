@@ -248,17 +248,25 @@ impl ToComputedValue for AbsoluteFontWeight {
     }
 }
 
+impl AbsoluteFontWeight {
+    fn from_number(number: Number) -> Option<Self> {
+        if matches!(number.get(), Some(v) if !(MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT).contains(&v)) {
+            return None;
+        }
+        Some(Self::Weight(number))
+    }
+}
+
 impl Parse for AbsoluteFontWeight {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Self::from_number(input.get()?)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(number) = input.try_parse(|input| Number::parse(context, input)) {
-            // We could add another AllowedNumericType value, but it doesn't
-            // seem worth it just for a single property with such a weird range,
-            // so we do the clamping here manually.
-            if matches!(number.get(), Some(v) if !(MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT).contains(&v))
-            {
-                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-            }
-            return Ok(AbsoluteFontWeight::Weight(number));
+            return Self::from_number(number)
+                .ok_or_else(|| ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
 
         Ok(try_match_ident_ignore_ascii_case! { input,
@@ -862,6 +870,11 @@ pub enum FontSizeAdjustFactor {
 pub type FontSizeAdjust = generics::GenericFontSizeAdjust<FontSizeAdjustFactor>;
 
 impl Parse for FontSizeAdjust {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::ExHeight)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         // First check if we have an adjustment factor without a metrics-basis keyword.
         if let Ok(factor) = input.try_parse(|i| FontSizeAdjustFactor::parse(context, i)) {
@@ -2051,6 +2064,11 @@ pub enum MathDepth {
 }
 
 impl Parse for MathDepth {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::Absolute)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<MathDepth, ParseError> {
         if input
             .try_parse(|i| i.expect_ident_matching("auto-add"))

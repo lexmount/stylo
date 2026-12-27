@@ -1185,10 +1185,6 @@ impl CalcNode {
         flags: CalcParseFlags,
     ) -> Result<Self, ParseError> {
         input.parse_nested_block(|input| {
-            #[cfg(feature = "moli")]
-            if let Some(nodes) = context.typed_math {
-                return Self::from_typed_math(context, flags, nodes);
-            }
             macro_rules! require_consistent_type {
                 ($a:expr, $b:expr) => {{
                     Self::consistent_type([&$a, &$b].into_iter(), flags)

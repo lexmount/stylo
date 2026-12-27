@@ -609,6 +609,15 @@ impl Parse for Rotate {
 pub type Translate = generic::Translate<LengthPercentage, Length>;
 
 impl Parse for Translate {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self::Translate(
+            input.get()?,
+            crate::Zero::zero(),
+            crate::Zero::zero(),
+        ))
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
             return Ok(generic::Translate::None);

@@ -313,6 +313,14 @@ impl BorderImageSideWidth {
 }
 
 impl Parse for BorderImageSlice {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self {
+            offsets: input.get()?,
+            fill: false,
+        })
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         let mut fill = input.try_parse(|i| i.expect_ident_matching("fill")).is_ok();
         let offsets = Rect::parse_with(context, input, NonNegativeNumberOrPercentage::parse)?;
@@ -342,6 +350,12 @@ impl Parse for BorderRadius {
 }
 
 impl Parse for BorderCornerRadius {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        let v = input.get::<NonNegativeLengthPercentage>()?;
+        Some(GenericBorderCornerRadius(Size2D::new(v.clone(), v)))
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Size2D::parse_with(context, input, NonNegativeLengthPercentage::parse)
             .map(GenericBorderCornerRadius)

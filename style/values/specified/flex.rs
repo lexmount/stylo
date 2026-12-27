@@ -28,6 +28,11 @@ impl FlexBasis {
 }
 
 impl Parse for FlexBasis {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::Size)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         let v = input.try_parse(|i| {
             Ok(try_match_ident_ignore_ascii_case! {i, "content" => Self::Content, })

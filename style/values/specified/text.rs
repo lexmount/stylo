@@ -4,20 +4,20 @@
 
 //! Specified types for text properties.
 
+use crate::Zero;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::properties::longhands::writing_mode::computed_value::T as SpecifiedWritingMode;
 use crate::values::computed;
 use crate::values::computed::text::TextEmphasisStyle as ComputedTextEmphasisStyle;
 use crate::values::computed::{Context, ToComputedValue};
+use crate::values::generics::NumberOrAuto;
 use crate::values::generics::text::{
     GenericHyphenateLimitChars, GenericInitialLetter, GenericTextDecorationInset,
     GenericTextDecorationLength, GenericTextIndent,
 };
-use crate::values::generics::NumberOrAuto;
 use crate::values::specified::length::{Length, LengthPercentage};
 use crate::values::specified::{AllowQuirks, Integer, NonNegativePercentage, Number};
-use crate::Zero;
 use cssparser::Parser;
 use icu_segmenter::GraphemeClusterSegmenter;
 use std::fmt::{self, Write};
@@ -38,6 +38,11 @@ pub enum Spacing {
 }
 
 impl Parse for Spacing {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::Value)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if input
             .try_parse(|i| i.expect_ident_matching("normal"))
@@ -178,6 +183,15 @@ impl crate::values::resolved::ToResolvedValue for TextSizeAdjust {
 pub type HyphenateLimitChars = GenericHyphenateLimitChars<Integer>;
 
 impl Parse for HyphenateLimitChars {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self {
+            total_word_length: input.get()?,
+            pre_hyphen_length: NumberOrAuto::Auto,
+            post_hyphen_length: NumberOrAuto::Auto,
+        })
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         type IntegerOrAuto = NumberOrAuto<Integer>;
 
@@ -197,6 +211,14 @@ impl Parse for HyphenateLimitChars {
 }
 
 impl Parse for InitialLetter {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self {
+            size: input.at_least_one()?.get()?,
+            sink: crate::Zero::zero(),
+        })
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if input
             .try_parse(|i| i.expect_ident_matching("normal"))
@@ -1034,6 +1056,15 @@ pub enum OverflowWrap {
 pub type TextIndent = GenericTextIndent<LengthPercentage>;
 
 impl Parse for TextIndent {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self {
+            length: input.get()?,
+            hanging: false,
+            each_line: false,
+        })
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         let mut length = None;
         let mut hanging = false;

@@ -4,6 +4,7 @@
 
 //! Specified types for CSS values that are related to motion path.
 
+use crate::Zero;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::values::computed::motion::OffsetRotate as ComputedOffsetRotate;
@@ -13,7 +14,6 @@ use crate::values::specified::basic_shape::BasicShape;
 use crate::values::specified::position::{HorizontalPosition, VerticalPosition};
 use crate::values::specified::url::SpecifiedUrl;
 use crate::values::specified::{Angle, Position};
-use crate::Zero;
 use cssparser::Parser;
 use style_traits::{ParseError, StyleParseErrorKind};
 
@@ -263,6 +263,14 @@ impl OffsetRotate {
 }
 
 impl Parse for OffsetRotate {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self {
+            direction: OffsetRotateDirection::None,
+            angle: input.get()?,
+        })
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         let mut direction = input.try_parse(OffsetRotateDirection::parse);
         let angle = input.try_parse(|i| Angle::parse(context, i));

@@ -646,6 +646,11 @@ impl SpecifiedValueInfo for Integer {}
 pub type PositiveInteger = GreaterThanOrEqualToOne<Integer>;
 
 impl Parse for PositiveInteger {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.at_least_one()?.get().map(GreaterThanOrEqualToOne)
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Integer::parse_positive(context, input).map(GreaterThanOrEqualToOne)
     }

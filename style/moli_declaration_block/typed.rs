@@ -148,11 +148,6 @@ impl ParsedCssomProperty {
         remaining: &std::cell::Cell<usize>,
     ) -> Option<Self> {
         let parse = |text: &str| Self::parse_typed_value(property.clone(), text, context);
-        let parse_calculation = |nodes: &[NumericNode]| {
-            TypedCalculation::parse(nodes, context, remaining, |ctx, input| {
-                Self::parse_input(property.clone(), Some(input), false, ctx)
-            })
-        };
         let prepared = |declarations| Self {
             property: property.clone(),
             importance: Importance::Normal,
@@ -160,6 +155,14 @@ impl ParsedCssomProperty {
             specified_items: Vec::new(),
         };
         let single = |decl| prepared(SourcePropertyDeclaration::with_one(decl));
+        let calculation = |nodes: &[NumericNode]| {
+            let plan = TypedCalculation::new(nodes, remaining)?;
+            let input = NumericInput::calculation(context, &plan);
+            property
+                .longhand_id()?
+                .from_typed_numeric(input)
+                .map(single)
+        };
         let color = |value| {
             property
                 .non_custom_id()?
@@ -208,31 +211,15 @@ impl ParsedCssomProperty {
                 let parsed = if let Some(decl) = direct {
                     single(decl)
                 } else {
-                    // Composite grammars may accept a scalar without a calculation.
-                    // Keep the CSSUnitValue representation when they do.
-                    let suffix = source.suffix()?;
-                    let text = format!("{value}{suffix}");
-                    parse(&text)
-                        .filter(|parsed| {
-                            !source.underflows()
-                                || parsed.accepts_nonzero(
-                                    &text,
-                                    0..text.len() - suffix.len(),
-                                    value,
-                                    context,
-                                )
-                        })
-                        .or_else(|| {
-                            // A range-restricted value defers clamping to computed
-                            // value time. Reuse the native math path for its operand.
-                            let parsed = parse_calculation(&[NumericNode::Unit(NumericUnit {
-                                value,
-                                unit: unit.clone(),
-                            })])?;
-                            let (canonical, ratio) = canonical_unit(unit);
-                            source = SpecifiedUnit::calculation(original * ratio, canonical.into());
-                            Some(parsed)
-                        })?
+                    // A range-restricted value defers clamping to computed
+                    // value time. Reuse the native math path for its operand.
+                    let parsed = calculation(&[NumericNode::Unit(NumericUnit {
+                        value,
+                        unit: unit.clone(),
+                    })])?;
+                    let (canonical, ratio) = canonical_unit(unit);
+                    source = SpecifiedUnit::calculation(original * ratio, canonical.into());
+                    parsed
                 };
                 let TypedValue::Numeric(numeric) = parsed.single_typed_item()? else {
                     return None;
@@ -270,7 +257,7 @@ impl ParsedCssomProperty {
             },
             TypedInput::Math(nodes) => {
                 let id = property.longhand_id()?;
-                let mut parsed = parse_calculation(nodes)?;
+                let mut parsed = calculation(nodes)?;
                 let TypedValue::Numeric(value) = parsed.single_typed_item()? else {
                     return None;
                 };
@@ -366,6 +353,7 @@ mod tests {
                 ("padding-top", 3., "px", "3px"),
                 ("line-height", 1.5, "number", "1.5"),
                 ("order", -3., "number", "-3"),
+                ("order", 1e45, "number", "2147483647"),
                 ("opacity", 25., "percent", "25%"),
                 ("animation-duration", 2., "s", "2s"),
                 ("transition-duration", 0.5, "ms", "0.5ms"),
@@ -389,6 +377,50 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(typed.value(), parsed.value(), "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn native_math_and_css_agree_for_each_numeric_longhand() {
+        use crate::properties::NonCustomPropertyId;
+
+        static_prefs::set_pref!("layout.unimplemented", true);
+        static_prefs::set_pref!("layout.columns.enabled", true);
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        with_detached_style_context(|ctx| {
+            let unit = |value, name: &str| {
+                NumericNode::Unit(NumericUnit {
+                    value,
+                    unit: name.to_owned(),
+                })
+            };
+            for (css, left, right) in [
+                ("calc(-2px + 1px)", "px", "px"),
+                ("calc(-2em + 1%)", "em", "percent"),
+                ("calc(-2% + 1%)", "percent", "percent"),
+                ("calc(-2 + 1)", "number", "number"),
+                ("calc(-2deg + 1deg)", "deg", "deg"),
+                ("calc(-2s + 1s)", "s", "s"),
+            ] {
+                let math = [TypedInput::Math(vec![
+                    NumericNode::Math(MathOperator::Sum, vec![1, 2]),
+                    unit(-2., left),
+                    unit(1., right),
+                ])];
+                for id in NonCustomPropertyId::iter() {
+                    let name = id.name();
+                    let expected = ParsedCssomProperty::parse(name, css, false, ctx).filter(|p| {
+                        p.property.longhand_id().is_some()
+                            && matches!(p.single_typed_item(), Some(TypedValue::Numeric(_)))
+                    });
+                    let actual = ParsedCssomProperty::from_typed(name, &math, false, None, ctx);
+                    assert_eq!(
+                        actual.map(|v| v.declarations.declarations),
+                        expected.map(|v| v.declarations.declarations),
+                        "{name} {css}"
+                    );
+                }
             }
         });
     }

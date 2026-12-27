@@ -7,13 +7,13 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
+use crate::values::CustomIdent;
 use crate::values::generics::grid::{
     Flex, FlexUnit, GridTemplateComponent, ImplicitGridTracks, RepeatCount,
 };
 use crate::values::generics::grid::{LineNameList, LineNameListValue, NameRepeat, TrackBreadth};
 use crate::values::generics::grid::{TrackList, TrackListValue, TrackRepeat, TrackSize};
 use crate::values::specified::{Integer, LengthPercentage};
-use crate::values::CustomIdent;
 use cssparser::{Parser, Token};
 use style_traits::{ParseError, StyleParseErrorKind};
 
@@ -65,6 +65,17 @@ impl Parse for TrackBreadth<LengthPercentage> {
 }
 
 impl Parse for TrackSize<LengthPercentage> {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        let input = input.non_negative()?;
+        let breadth = if let Some(unit) = input.literal().filter(|unit| unit.unit == "fr") {
+            TrackBreadth::Flex(Flex(unit.value as f32))
+        } else {
+            TrackBreadth::Breadth(input.get()?)
+        };
+        Some(Self::Breadth(breadth))
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(b) = input.try_parse(|i| TrackBreadth::parse(context, i)) {
             return Ok(TrackSize::Breadth(b));
@@ -96,6 +107,11 @@ impl Parse for TrackSize<LengthPercentage> {
 }
 
 impl Parse for ImplicitGridTracks<TrackSize<LengthPercentage>> {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        Some(Self(vec![input.get()?].into()))
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         use style_traits::{Separator, Space};
         let track_sizes = Space::parse(input, |i| TrackSize::parse(context, i))?;
@@ -269,7 +285,10 @@ impl Parse for TrackList<LengthPercentage, Integer> {
 
 #[inline]
 fn allow_grid_template_subgrids() -> bool {
-    crate::pref!("layout.css.grid-template-subgrid-value.enabled", gecko = true)
+    crate::pref!(
+        "layout.css.grid-template-subgrid-value.enabled",
+        gecko = true
+    )
 }
 
 #[inline]
@@ -278,6 +297,16 @@ fn allow_grid_template_masonry() -> bool {
 }
 
 impl Parse for GridTemplateComponent<LengthPercentage, Integer> {
+    #[cfg(feature = "moli")]
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        // A single numeric track has an empty line-name list on either side.
+        Some(Self::TrackList(Box::new(TrackList {
+            auto_repeat_index: usize::MAX,
+            values: vec![TrackListValue::TrackSize(input.get()?)].into(),
+            line_names: vec![Default::default(), Default::default()].into(),
+        })))
+    }
+
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
             return Ok(GridTemplateComponent::None);
