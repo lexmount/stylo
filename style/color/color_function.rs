@@ -7,17 +7,21 @@
 use std::fmt::Write;
 
 use super::{
+    AbsoluteColor, ColorFlags, ColorSpace,
     component::ColorComponent,
     convert::normalize_hue,
     parsing::{NumberOrAngleComponent, NumberOrPercentageComponent},
-    AbsoluteColor, ColorFlags, ColorSpace,
 };
 use crate::derives::*;
 use crate::values::{
     computed, computed::color::Color as ComputedColor, generics::Optional, normalize,
     specified::color::Color as SpecifiedColor,
 };
-use cssparser::color::{clamp_floor_256_f32, OPAQUE};
+use cssparser::color::{OPAQUE, clamp_floor_256_f32};
+
+// The 100% chroma basis is also used for the inverse Typed OM projection.
+pub(crate) const LCH_CHROMA: f64 = 150.0;
+pub(crate) const OKLCH_CHROMA: f64 = 0.4;
 
 /// Represents a specified color function.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToAnimatedValue, ToShmem)]
@@ -417,12 +421,11 @@ impl ColorFunction<ComputedColor> {
                 // for L: 0% = 0.0, 100% = 100.0
                 // for C: 0% = 0, 100% = 150
                 const LIGHTNESS_RANGE: f32 = 100.0;
-                const CHROMA_RANGE: f32 = 150.0;
 
                 AbsoluteColor::new(
                     ColorSpace::Lch,
                     l.resolve()?.map(|l| l.to_number(LIGHTNESS_RANGE)),
-                    c.resolve()?.map(|c| c.to_number(CHROMA_RANGE)),
+                    c.resolve()?.map(|c| c.to_number(LCH_CHROMA as f32)),
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     alpha!(alpha),
                 )
@@ -445,12 +448,11 @@ impl ColorFunction<ComputedColor> {
                 // for L: 0% = 0.0, 100% = 1.0
                 // for C: 0% = 0.0 100% = 0.4
                 const LIGHTNESS_RANGE: f32 = 1.0;
-                const CHROMA_RANGE: f32 = 0.4;
 
                 AbsoluteColor::new(
                     ColorSpace::Oklch,
                     l.resolve()?.map(|l| l.to_number(LIGHTNESS_RANGE)),
-                    c.resolve()?.map(|c| c.to_number(CHROMA_RANGE)),
+                    c.resolve()?.map(|c| c.to_number(OKLCH_CHROMA as f32)),
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     alpha!(alpha),
                 )

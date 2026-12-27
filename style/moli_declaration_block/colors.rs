@@ -2,7 +2,7 @@
 use super::{Expression, TypedCalculation};
 use crate::color::component::{ColorComponent, ColorComponentType};
 use crate::color::parsing::{ChannelKeyword, NumberOrAngleComponent, NumberOrPercentageComponent};
-use crate::color::{ColorFunction, ColorSpace};
+use crate::color::{AbsoluteColor, ColorFunction, ColorSpace, LCH_CHROMA, OKLCH_CHROMA};
 use crate::parser::ParserContext;
 use crate::typed_om::NumericBaseType;
 use crate::typed_om::expression::NumericUnit;
@@ -17,18 +17,42 @@ pub enum ColorChannel {
     Math(Expression),
 }
 
-type Channels = [ColorChannel; 4];
+/// Use the same notation for parsed components and live snapshots.
+/// In particular, rgb() and color(srgb ...) have distinct component units.
+pub enum TypedColor<T> {
+    Rgb([T; 4]),
+    Hsl([T; 4]),
+    Hwb([T; 4]),
+    Lab([T; 4]),
+    Lch([T; 4]),
+    OkLab([T; 4]),
+    OkLch([T; 4]),
+    Color(ColorSpace, [T; 4]),
+}
 
-/// The function is distinct from the color space, e.g. rgb() vs. color(srgb …).
-pub enum ColorInput {
-    Rgb(Channels),
-    Hsl(Channels),
-    Hwb(Channels),
-    Lab(Channels),
-    Lch(Channels),
-    OkLab(Channels),
-    OkLch(Channels),
-    Color(ColorSpace, Channels),
+impl TypedColor<Option<f64>> {
+    /// Project a resolved color into the units exposed by CSS Typed OM.
+    /// Relative rgb() retains fractional channels in modern sRGB.
+    pub fn from_absolute(color: &AbsoluteColor, relative_rgb: bool) -> Self {
+        use ColorSpace::*;
+        let [x, y, z] = [color.c0(), color.c1(), color.c2()].map(|c| c.map(f64::from));
+        let percent = |v: f64| v * 100.;
+        let a = color.alpha().map(f64::from).map(percent);
+        let legacy = color.is_legacy_syntax();
+        match color.color_space {
+            Srgb if legacy || relative_rgb => {
+                let rgb = |v: f64| if legacy { (v * 255.).round() } else { v * 255. };
+                Self::Rgb([x.map(rgb), y.map(rgb), z.map(rgb), a])
+            },
+            Hsl => Self::Hsl([x, y, z, a]),
+            Hwb => Self::Hwb([x, y, z, a]),
+            Lab => Self::Lab([x, y, z, a]),
+            Lch => Self::Lch([x, y.map(|v| v / (LCH_CHROMA / 100.)), z, a]),
+            Oklab => Self::OkLab([x.map(percent), y, z, a]),
+            Oklch => Self::OkLch([x.map(percent), y.map(|v| v * (100. / OKLCH_CHROMA)), z, a]),
+            space => Self::Color(space, [x.map(percent), y.map(percent), z.map(percent), a]),
+        }
+    }
 }
 
 fn channel<T: ColorComponentType>(
@@ -50,7 +74,7 @@ fn channel<T: ColorComponentType>(
     }
 }
 
-impl ColorInput {
+impl TypedColor<ColorChannel> {
     pub(super) fn specified(
         &self,
         context: &ParserContext,
@@ -133,7 +157,7 @@ mod tests {
     #[test]
     fn native_channels_follow_the_destination_color_grammar() {
         with_detached_style_context(|ctx| {
-            let rgb = TypedInput::Color(Box::new(ColorInput::Rgb([
+            let rgb = TypedInput::Color(Box::new(TypedColor::Rgb([
                 unit(127.49999, "number"),
                 unit(50., "percent"),
                 ColorChannel::None,
@@ -165,11 +189,33 @@ mod tests {
                 "border",
                 "background",
                 "fill",
+                "text-decoration-fill",
+                "caret-color",
             ] {
                 assert!(accepted.contains(&name), "{name}");
             }
             assert!(write("--x", &rgb).is_none());
         });
+    }
+
+    #[test]
+    fn component_units_follow_the_authored_notation() {
+        let project = |space, relative| {
+            let color = AbsoluteColor::new(space, Some(0.5), Some(0.25), None, Some(0.5));
+            TypedColor::from_absolute(&color, relative)
+        };
+        let TypedColor::Rgb(rgb) = project(ColorSpace::Srgb, true) else {
+            panic!()
+        };
+        assert_eq!(rgb, [Some(127.5), Some(63.75), None, Some(50.)]);
+        let TypedColor::Color(ColorSpace::Srgb, srgb) = project(ColorSpace::Srgb, false) else {
+            panic!()
+        };
+        assert_eq!(srgb, [Some(50.), Some(25.), None, Some(50.)]);
+        let TypedColor::OkLch(oklch) = project(ColorSpace::Oklch, false) else {
+            panic!()
+        };
+        assert_eq!(oklch, [Some(50.), Some(62.5), None, Some(50.)]);
     }
 
     #[test]
@@ -186,7 +232,7 @@ mod tests {
                     unit: "percent".into(),
                 }),
             ]);
-            let hsl = TypedInput::Color(Box::new(ColorInput::Hsl([
+            let hsl = TypedInput::Color(Box::new(TypedColor::Hsl([
                 unit(0.2, "turn"),
                 sum,
                 unit(40., "percent"),

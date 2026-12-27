@@ -199,11 +199,6 @@ pub fn parse_color_with(
         Token::Function(ref name) => {
             let name = name.clone();
             return input.parse_nested_block(|arguments| {
-                #[cfg(feature = "moli")]
-                if let Some(crate::parser::TypedOperand::Color(color)) = context.typed_operand {
-                    debug_assert!(name == "rgb" && arguments.is_exhausted());
-                    return Ok(color.clone());
-                }
                 Ok(parse_color_function(context, name, arguments)?.into_specified_color())
             });
         },

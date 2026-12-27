@@ -827,13 +827,7 @@ impl specified::CalcLengthPercentage {
             Leaf::ColorComponent(..) | Leaf::Frequency(..) | Leaf::Flex(..) => {
                 unreachable!("Not part of the length-percentage grammar")
             },
-            Leaf::Random(ref range) => {
-                use crate::values::generics::calc::CalcNodeLeaf;
-                let value =
-                    range.sample(context, |l| Self::compute_leaf(l, context, compute_length));
-                ComputedLeaf::new_from_typed_value(value, leaf.numeric_type())
-                    .expect("checked random range type")
-            },
+            Leaf::RandomBase(base) => ComputedLeaf::Number(base.sample(context)),
             Leaf::TreeCountingFunction(t) => {
                 ComputedLeaf::Number(t.to_computed_value(context) as f32)
             },

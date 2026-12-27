@@ -945,6 +945,40 @@ pub struct References {
 }
 
 impl References {
+    // Parsed functions reserve their place before walking nested arguments.
+    // A native reference already knows its end and has no surrounding tokens.
+    fn push(
+        &mut self,
+        substitution_kind: SubstitutionFunctionKind,
+        name: SubstitutionFunctionName,
+        range: std::ops::Range<usize>,
+        prev_token_type: TokenSerializationType,
+    ) -> &mut SubstitutionFunctionReference {
+        if name.has_font_relative_length() {
+            self.flags.insert(ReferenceFlags::FONT_UNITS);
+        }
+        match substitution_kind {
+            SubstitutionFunctionKind::Var => self.flags.insert(ReferenceFlags::VAR),
+            SubstitutionFunctionKind::Env => self.flags.insert(ReferenceFlags::ENV),
+            SubstitutionFunctionKind::Attr => self.flags.insert(ReferenceFlags::ATTR),
+            #[cfg(feature = "moli")]
+            SubstitutionFunctionKind::Function => self.has_functions = true,
+        }
+        self.refs.push_mut(SubstitutionFunctionReference {
+            name,
+            start: range.start,
+            end: range.end,
+            prev_token_type,
+            next_token_type: TokenSerializationType::Nothing,
+            fallback: None,
+            attribute_data: AttributeData {
+                kind: AttributeType::None,
+                namespace: ParsedNamespace::Known(Namespace::default()),
+            },
+            substitution_kind,
+        })
+    }
+
     /// A function body may depend on variables cascaded after this declaration.
     pub(crate) fn depends_on_substitution(&self) -> bool {
         #[cfg(feature = "moli")]
@@ -1023,20 +1057,13 @@ impl VariableValue {
             TokenSerializationType::Function,
             TokenSerializationType::Function,
         );
-        value.references.flags = ReferenceFlags::VAR;
-        value.references.refs = vec![SubstitutionFunctionReference {
-            name: SubstitutionFunctionName::Static(variable),
-            start: 0,
-            end: value.css.len(),
-            prev_token_type: TokenSerializationType::Nothing,
-            next_token_type: TokenSerializationType::Nothing,
-            fallback: None,
-            attribute_data: AttributeData {
-                kind: AttributeType::None,
-                namespace: ParsedNamespace::Known(Namespace::default()),
-            },
-            substitution_kind: SubstitutionFunctionKind::Var,
-        }];
+        value.references.refs.reserve_exact(1);
+        value.references.push(
+            SubstitutionFunctionKind::Var,
+            SubstitutionFunctionName::Static(variable),
+            0..value.css.len(),
+            TokenSerializationType::Nothing,
+        );
         Some(value)
     }
 
@@ -1357,21 +1384,15 @@ fn parse_declaration_value_block(
                     nested!(")", empty);
                     if empty {
                         prev_reference_index = Some(references.refs.len());
-                        references.refs.push(SubstitutionFunctionReference {
-                            name: SubstitutionFunctionName::Static(name),
-                            start: token_start.byte_index() - input_start.byte_index(),
-                            end: input.position().byte_index() - input_start.byte_index()
-                                + missing_closing_characters.len(),
+                        let start = token_start.byte_index() - input_start.byte_index();
+                        let end = input.position().byte_index() - input_start.byte_index()
+                            + missing_closing_characters.len();
+                        references.push(
+                            SubstitutionFunctionKind::Function,
+                            SubstitutionFunctionName::Static(name),
+                            start..end,
                             prev_token_type,
-                            next_token_type: TokenSerializationType::Nothing,
-                            fallback: None,
-                            attribute_data: AttributeData {
-                                kind: AttributeType::None,
-                                namespace: ParsedNamespace::Known(Namespace::default()),
-                            },
-                            substitution_kind: SubstitutionFunctionKind::Function,
-                        });
-                        references.has_functions = true;
+                        );
                     }
                     continue;
                 }
@@ -1416,9 +1437,6 @@ fn parse_declaration_value_block(
                                 input.expect_ident()?.as_ref(),
                             ))
                         };
-                        if name.has_font_relative_length() {
-                            references.flags.insert(ReferenceFlags::FONT_UNITS);
-                        }
 
                         // Indexed environment variables accept one or more non-negative
                         // integer indices between their name and optional fallback.
@@ -1439,33 +1457,15 @@ fn parse_declaration_value_block(
                             }
                         }
 
-                        let attribute_kind = if substitution_kind == SubstitutionFunctionKind::Attr
-                        {
-                            parse_attr_type(input)
-                        } else {
-                            AttributeType::None
-                        };
-
-                        // We want the order of the references to match source order. So we need to reserve our slot
-                        // now, _before_ parsing our fallback. Note that we don't care if parsing fails after all, since
-                        // if this fails we discard the whole result anyways.
                         let start = token_start.byte_index() - input_start.byte_index();
-                        references.refs.push(SubstitutionFunctionReference {
-                            name,
-                            start,
-                            // To be fixed up after parsing fallback and auto-closing via our_ref_index.
-                            end: start,
-                            prev_token_type,
-                            // To be fixed up (if needed) on the next loop iteration via prev_reference_index.
-                            next_token_type: TokenSerializationType::Nothing,
-                            // To be fixed up after parsing fallback.
-                            fallback: None,
-                            attribute_data: AttributeData {
-                                kind: attribute_kind,
+                        let reference =
+                            references.push(substitution_kind, name, start..start, prev_token_type);
+                        if substitution_kind == SubstitutionFunctionKind::Attr {
+                            reference.attribute_data = AttributeData {
+                                kind: parse_attr_type(input),
                                 namespace,
-                            },
-                            substitution_kind,
-                        });
+                            };
+                        }
 
                         let mut fallback = None;
                         if input.try_parse(|input| input.expect_comma()).is_ok() {
@@ -1521,13 +1521,6 @@ fn parse_declaration_value_block(
                     reference.end = input.position().byte_index() - input_start.byte_index()
                         + missing_closing_characters.len();
                     reference.fallback = fallback;
-                    references.flags |= match substitution_kind {
-                        SubstitutionFunctionKind::Var => ReferenceFlags::VAR,
-                        SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
-                        SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
-                        #[cfg(feature = "moli")]
-                        SubstitutionFunctionKind::Function => unreachable!("Handled above"),
-                    };
                     // Bubble up flags from our fallback, so we know what we might reference from the outer scope.
                     if let Some(ref fb) = reference.fallback {
                         references.flags |= fb.references.flags;
