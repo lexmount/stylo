@@ -193,6 +193,13 @@ impl NumericNode {
                     pending.push(Value(child));
                     Op::Invert
                 },
+                // Variable-arity operations can exceed the entire remaining
+                // budget. Check before allocating storage for their operands.
+                Value(C::Sum(children) | C::Product(children) | C::MinMax(children, _))
+                    if children.len() > MAX_WORK - start =>
+                {
+                    return None;
+                },
                 Value(C::Sum(children)) => {
                     for (i, child) in children.iter().enumerate() {
                         if i > 0
