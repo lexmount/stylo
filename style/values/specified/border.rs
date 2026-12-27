@@ -172,16 +172,7 @@ impl LineWidth {
     }
 }
 
-impl Parse for LineWidth {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.get().map(Self::Length)
-    }
-
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Self::parse_quirky(context, input, AllowQuirks::No)
-    }
-}
+impl_parse_for_quirky_length!(LineWidth, Length);
 
 impl ToComputedValue for LineWidth {
     type ComputedValue = Au;
@@ -205,7 +196,9 @@ impl ToComputedValue for LineWidth {
 
 /// A specified value for a single side of the `border-width` property. The difference between this
 /// and LineWidth is whether we snap to device pixels or not.
-#[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped)]
+#[derive(
+    Clone, Debug, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped,
+)]
 pub struct BorderSideWidth(LineWidth);
 
 impl BorderSideWidth {
@@ -226,17 +219,6 @@ impl BorderSideWidth {
         allow_quirks: AllowQuirks,
     ) -> Result<Self, ParseError> {
         Ok(Self(LineWidth::parse_quirky(context, input, allow_quirks)?))
-    }
-}
-
-impl Parse for BorderSideWidth {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.get().map(Self)
-    }
-
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        Self::parse_quirky(context, input, AllowQuirks::No)
     }
 }
 

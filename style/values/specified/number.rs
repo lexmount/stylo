@@ -371,22 +371,7 @@ impl Zero for Number {
 /// A Number which is >= 0.0.
 pub type NonNegativeNumber = NonNegative<Number>;
 
-impl Parse for NonNegativeNumber {
-    #[cfg(feature = "moli")]
-    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        input.non_negative()?.get().map(NonNegative)
-    }
-
-    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        parse_number_with_clamping_mode(
-            context,
-            input,
-            AllowedNumericType::NonNegative,
-            PercentageContext::not_allowed(),
-        )
-        .map(NonNegative::<Number>)
-    }
-}
+impl_parse_non_negative!(Number);
 
 impl One for NonNegativeNumber {
     #[inline]
