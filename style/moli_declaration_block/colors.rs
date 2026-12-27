@@ -132,10 +132,16 @@ impl Components<'_, '_> {
     }
 }
 
-impl StyleMapValue {
-    /// Only CSSColorValue.parse reifies a color into mutable components.
-    /// Ordinary property reads retain their property-bound representation.
-    pub fn parse_color(source: &str, context: &ParserContext) -> Option<Self> {
+/// Only CSSColorValue.parse reifies mutable components. Keep the four
+/// channels out of the storage for every ordinary style map entry.
+pub enum ParsedColor {
+    Components(TypedColor),
+    /// Keywords and unresolved colors use the normal property bindings.
+    Value(StyleMapValue),
+}
+
+impl ParsedColor {
+    pub fn parse(source: &str, context: &ParserContext) -> Option<Self> {
         let mut input = Parser::new(source);
         let mut components = Components {
             context,
@@ -147,26 +153,28 @@ impl StyleMapValue {
         }) {
             input.expect_exhausted().ok()?;
             if let Some(value) = components.finish(&function) {
-                return Some(Self::Color(value));
+                return Some(Self::Components(value));
             }
             function.into_specified_color()
         } else {
             input.parse_entirely(|p| Color::parse(context, p)).ok()?
         };
         Some(match color {
-            Color::CurrentColor | Color::System(_) => Self::Typed(TypedValue::Keyword(
-                KeywordValue(color.to_css_string().to_ascii_lowercase()),
+            Color::CurrentColor | Color::System(_) => Self::Value(StyleMapValue::Typed(
+                TypedValue::Keyword(KeywordValue(color.to_css_string().to_ascii_lowercase())),
             )),
-            Color::Absolute(value) => Self::Color(TypedColor::from_absolute(&value.color, false)),
+            Color::Absolute(value) => {
+                Self::Components(TypedColor::from_absolute(&value.color, false))
+            },
             _ => {
                 // Relative rgb() resolves to modern sRGB, just like color(srgb ...).
                 let rgb = matches!(&color, Color::ColorFunction(f) if matches!(**f, ColorFunction::Rgb(..)));
                 if let Ok(value) = color.to_computed_color(None)
                     && let Some(absolute) = value.as_absolute()
                 {
-                    return Some(Self::Color(TypedColor::from_absolute(absolute, rgb)));
+                    return Some(Self::Components(TypedColor::from_absolute(absolute, rgb)));
                 }
-                Self::Opaque(OpaqueValue::color(color))
+                Self::Value(StyleMapValue::Opaque(OpaqueValue::color(color)))
             },
         })
     }
@@ -410,8 +418,8 @@ mod tests {
     fn parsed_components_precede_color_resolution() {
         use ColorChannel::{Angle, Math, Number, Percent};
         with_detached_style_context(|ctx| {
-            let parse = |text| StyleMapValue::parse_color(text, ctx);
-            let Some(StyleMapValue::Color(TypedColor::Rgb([r, g, b, a]))) =
+            let parse = |text| ParsedColor::parse(text, ctx);
+            let Some(ParsedColor::Components(TypedColor::Rgb([r, g, b, a]))) =
                 parse("rgb(10% /**/ 127.49999 calc(20 + 10) / .3)")
             else {
                 panic!()
@@ -423,14 +431,14 @@ mod tests {
             assert_eq!(nodes[0], NumericNode::Math(MathOperator::Sum, vec![1, 2]));
             assert!(matches!(&nodes[1], NumericNode::Unit(x) if x.value == 20.));
             assert!(matches!(&nodes[2], NumericNode::Unit(y) if y.value == 10.));
-            let Some(StyleMapValue::Color(TypedColor::Rgb([r, _, b, _]))) =
+            let Some(ParsedColor::Components(TypedColor::Rgb([r, _, b, _]))) =
                 parse("rgb(10% sin(1) 127.49999)")
             else {
                 panic!()
             };
             assert_eq!(r, Percent(10.));
             assert_eq!(b, Number(127.49999));
-            let Some(StyleMapValue::Color(TypedColor::Hsl(hsl))) =
+            let Some(ParsedColor::Components(TypedColor::Hsl(hsl))) =
                 parse(r"hsl(.123456789t\75 rn 55 none)")
             else {
                 panic!()
@@ -448,7 +456,7 @@ mod tests {
             assert!(parse("rgb(1 2 3) #aaa").is_none());
             assert!(matches!(
                 parse("rgb(from currentColor r g b)"),
-                Some(StyleMapValue::Opaque(_))
+                Some(ParsedColor::Value(StyleMapValue::Opaque(_)))
             ));
         });
     }

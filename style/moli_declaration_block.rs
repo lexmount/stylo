@@ -22,7 +22,7 @@ use crate::{
 #[cfg(feature = "moli")]
 mod colors;
 #[cfg(feature = "moli")]
-pub use colors::{ColorChannel, TypedColor};
+pub use colors::{ColorChannel, ParsedColor, TypedColor};
 #[cfg(feature = "moli")]
 mod expressions;
 #[cfg(feature = "moli")]
