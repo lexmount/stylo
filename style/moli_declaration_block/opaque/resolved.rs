@@ -140,11 +140,12 @@ impl ComputedValues {
     }
 
     pub fn computed_map_shorthand(&self, id: ShorthandId) -> Option<StyleMapValue> {
-        if id.has_computed_value() {
+        if id.has_computed_value() || id == ShorthandId::VerticalAlign {
             return Some(StyleMapValue::shorthand(
                 id,
                 id.longhands()
                     .map(|lh| self.computed_or_resolved_declaration(lh, None)),
+                &[],
             ));
         }
         let form = shorthand_form(self, id)?;

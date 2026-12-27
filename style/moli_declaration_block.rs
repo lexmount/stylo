@@ -361,6 +361,14 @@ impl ParsedCssomProperty {
             // Visit the original token stream once for the whole declaration.
             [PropertyDeclaration::WithVariables(decl), ..] => visit(&decl.value.variable_value),
             [value] if self.property.as_shorthand().is_err() => value.visit_specified_items(visit),
+            #[cfg(feature = "moli")]
+            items if self.property.as_shorthand().ok() == Some(ShorthandId::VerticalAlign) => {
+                crate::properties::shorthands::vertical_align::typed_component(
+                    items,
+                    !self.specified_items.is_empty(),
+                )
+                .map_or(std::ops::ControlFlow::Continue(()), visit)
+            },
             _ => std::ops::ControlFlow::Continue(()),
         }
     }
@@ -505,7 +513,7 @@ impl ParsedCssomProperty {
         target.update(self.declarations.drain(), self.importance, updates);
         #[cfg(feature = "moli")]
         if !self.specified_items.is_empty()
-            && let Some(id) = self.property.longhand_id()
+            && let Some(id) = self.property.specified_item_longhand()
         {
             target.save_specified_items(id, self.specified_items);
         }

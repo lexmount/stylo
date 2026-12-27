@@ -110,6 +110,18 @@ pub(super) struct PropertyItems {
     items: Vec<SpecifiedItem>,
 }
 
+impl PropertyId {
+    /// The longhand that owns a retained Typed OM input. The numeric form of
+    /// vertical-align has one shift even though the shorthand resets three properties.
+    pub(crate) fn specified_item_longhand(&self) -> Option<LonghandId> {
+        match self.as_shorthand() {
+            Ok(ShorthandId::VerticalAlign) => Some(LonghandId::BaselineShift),
+            Ok(_) => None,
+            Err(id) => id.as_longhand(),
+        }
+    }
+}
+
 impl PropertyDeclarationBlock {
     pub(super) fn underflow_css(&self, decl: &PropertyDeclaration) -> Option<String> {
         if self.specified_items.is_empty() {
@@ -145,15 +157,14 @@ impl PropertyDeclarationBlock {
         if self.specified_items.is_empty() {
             return !incoming.is_empty();
         }
-        match property.as_shorthand() {
-            Ok(id) => self
-                .specified_items
-                .iter()
-                .any(|entry| PropertyDeclarationId::Longhand(entry.id).is_longhand_of(id)),
-            Err(id) => id
-                .as_longhand()
-                .is_some_and(|id| self.specified_items(id) != incoming),
+        if let Some(id) = property.specified_item_longhand() {
+            return self.specified_items(id) != incoming;
         }
+        property.as_shorthand().is_ok_and(|id| {
+            self.specified_items
+                .iter()
+                .any(|entry| PropertyDeclarationId::Longhand(entry.id).is_longhand_of(id))
+        })
     }
 
     pub(super) fn discard_items_for(&mut self, id: Option<LonghandId>) -> bool {
@@ -274,6 +285,46 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn vertical_align_preserves_the_shift_until_a_component_changes() {
+        use crate::moli_declaration_block::{SpecifiedInput, StyleMapValue};
+        use crate::typed_om::TypedValue;
+        let mut block = PropertyDeclarationBlock::new();
+        let read = |b: &PropertyDeclarationBlock| {
+            b.shorthand_style_value(ShorthandId::VerticalAlign).unwrap()
+        };
+        for n in [1.123456789123, 0.] {
+            assert!(set(&mut block, "vertical-align", &[scalar(n, "px")]));
+            assert!(
+                matches!(read(&block), StyleMapValue::Specified(SpecifiedInput::Unit(u)) if u.value == n && u.unit == "px")
+            );
+            assert!(!set(&mut block, "vertical-align", &[scalar(n, "px")]));
+        }
+        assert!(set(
+            &mut block,
+            "vertical-align",
+            &[TypedInput::Keyword("baseline".into())]
+        ));
+        assert!(
+            matches!(read(&block), StyleMapValue::Typed(TypedValue::Keyword(k)) if k.0 == "baseline")
+        );
+        assert!(set_css(&mut block, "vertical-align", "inherit"));
+        assert!(
+            matches!(read(&block), StyleMapValue::Typed(TypedValue::Keyword(k)) if k.0 == "inherit")
+        );
+        assert!(set_css(&mut block, "vertical-align", "middle 3px"));
+        assert!(matches!(read(&block), StyleMapValue::Opaque(_)));
+        assert!(set(&mut block, "vertical-align", &[scalar(25., "percent")]));
+        assert!(matches!(
+            read(&block),
+            StyleMapValue::Typed(TypedValue::Numeric(_))
+        ));
+        assert!(set_css(&mut block, "baseline-shift", "super"));
+        assert!(
+            matches!(read(&block), StyleMapValue::Typed(TypedValue::Keyword(k)) if k.0 == "super")
+        );
     }
 
     #[test]

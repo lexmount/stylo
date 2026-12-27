@@ -98,7 +98,9 @@ impl ParsedCssomProperty {
         context: &ParserContext,
     ) -> Option<Self> {
         let mut parsed = Self::parse_typed_value(id, source, context)?;
-        if parsed.property.longhand_id().is_none() || !source.bytes().any(|b| b.is_ascii_digit()) {
+        if parsed.property.specified_item_longhand().is_none()
+            || !source.bytes().any(|b| b.is_ascii_digit())
+        {
             return Some(parsed);
         }
         let mut input = Parser::new(source);
