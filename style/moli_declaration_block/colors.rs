@@ -1,17 +1,18 @@
 //! Project live Typed OM components through the same color functions as CSS.
 use super::{Expression, OpaqueValue, StyleMapValue, TypedCalculation};
 use crate::color::component::{ColorComponent, ColorComponentType};
-use crate::color::parsing::{
-    self, ColorParser, NumberOrAngleComponent, NumberOrPercentageComponent,
-};
+use crate::color::parsing::{ColorParser, NumberOrAngleComponent, NumberOrPercentageComponent};
 use crate::color::{
     AbsoluteColor, ColorFunction, ColorSpace, LAB_AB, LCH_CHROMA, OKLAB_AB, OKLCH_CHROMA,
 };
-use crate::parser::{Parse, ParserContext};
+use crate::parser::ParserContext;
 use crate::typed_om::NumericBaseType;
 use crate::typed_om::ToTyped;
 use crate::typed_om::expression::{NumericNode, NumericUnit};
-use crate::typed_om::{KeywordValue, TypedValue};
+use crate::typed_om::{
+    KeywordValue, MathInvert, MathProduct, MathValue, NumericType, NumericValue, TypedValue,
+    UnitValue,
+};
 use crate::values::generics::Optional;
 use crate::values::specified::{
     Color,
@@ -58,14 +59,20 @@ pub enum TypedColor {
     Color(ColorSpace, Channels),
 }
 
+// Keep Stylo's numeric type until the color space determines the IDL unit.
+enum Component {
+    Literal(ColorChannel),
+    Calculation(NumericValue),
+}
+
 // A color function has at most four components. Only the outer function
 // participates, so nested colors cannot add entries or shift the alpha slot.
 struct Components<'a, 'b> {
     context: &'a ParserContext<'b>,
-    values: ArrayVec<Option<ColorChannel>, 4>,
+    values: ArrayVec<Option<Component>, 4>,
 }
 
-impl ColorParser for Components<'_, '_> {
+impl ColorParser for &mut Components<'_, '_> {
     const PRESERVE_COMPONENTS: bool = true;
     fn context(&self) -> &ParserContext<'_> {
         self.context
@@ -73,15 +80,18 @@ impl ColorParser for Components<'_, '_> {
 
     fn literal(&mut self, token: &Token, raw: &str) {
         let value = |unit| super::values::literal_value(token, raw, unit).map(|v| v.0);
-        self.values.push(match token {
-            Token::Number { .. } => value("number").map(ColorChannel::Number),
-            Token::Percentage { .. } => value("percent").map(ColorChannel::Percent),
-            Token::Dimension { unit, .. } => AngleUnit::from_str(unit)
-                .ok()
-                .and_then(|angle| value(unit).map(|v| ColorChannel::Angle(v, angle))),
-            Token::Ident(..) => Some(ColorChannel::None),
-            _ => None,
-        });
+        self.values.push(
+            match token {
+                Token::Number { .. } => value("number").map(ColorChannel::Number),
+                Token::Percentage { .. } => value("percent").map(ColorChannel::Percent),
+                Token::Dimension { unit, .. } => AngleUnit::from_str(unit)
+                    .ok()
+                    .and_then(|angle| value(unit).map(|v| ColorChannel::Angle(v, angle))),
+                Token::Ident(..) => Some(ColorChannel::None),
+                _ => None,
+            }
+            .map(Component::Literal),
+        );
     }
 
     fn calculation(&mut self, node: &CalcNode) {
@@ -89,18 +99,16 @@ impl ColorParser for Components<'_, '_> {
         // function such as sin(), resolve only this component if possible.
         let value = node
             .to_numeric_value()
-            .and_then(|v| NumericNode::from_value(&v).ok())
-            .map(ColorChannel::Math)
+            .map(Component::Calculation)
             .or_else(|| {
-                let crate::typed_om::NumericValue::Unit(v) =
-                    node.resolve().ok()?.to_numeric_value()?
-                else {
+                let NumericValue::Unit(v) = node.resolve().ok()?.to_numeric_value()? else {
                     return None;
                 };
                 ColorChannel::from_unit(NumericUnit {
                     value: v.value.into(),
                     unit: v.css_unit_name().into(),
                 })
+                .map(Component::Literal)
             });
         self.values.push(value);
     }
@@ -125,10 +133,10 @@ impl Components<'_, '_> {
         };
         let mut values = self.values;
         if values.len() == 3 {
-            values.push(Some(ColorChannel::Percent(100.)));
+            values.push(Some(Component::Literal(ColorChannel::Percent(100.))));
         }
         let [x, y, z, alpha] = values.into_inner().ok()?;
-        Some(TypedColor::project(space, rgb, [x?, y?, z?, alpha?]))
+        TypedColor::project(space, rgb, [x?, y?, z?, alpha?])
     }
 }
 
@@ -147,24 +155,20 @@ impl ParsedColor {
             context,
             values: ArrayVec::new(),
         };
-        let color = if let Ok(function) = input.try_parse(|p| {
-            let name = p.expect_function()?.clone();
-            p.parse_nested_block(|args| parsing::parse_color_function(&mut components, name, args))
-        }) {
-            input.expect_exhausted().ok()?;
-            if let Some(value) = components.finish(&function) {
-                return Some(Self::Components(value));
-            }
-            function.into_specified_color()
-        } else {
-            input.parse_entirely(|p| Color::parse(context, p)).ok()?
-        };
+        let color = input
+            .parse_entirely(|p| Color::parse_with_components(&mut components, p))
+            .ok()?;
+        if let Color::ColorFunction(function) = &color
+            && let Some(value) = components.finish(function)
+        {
+            return Some(Self::Components(value));
+        }
         Some(match color {
             Color::CurrentColor | Color::System(_) => Self::Value(StyleMapValue::Typed(
                 TypedValue::Keyword(KeywordValue(color.to_css_string().to_ascii_lowercase())),
             )),
             Color::Absolute(value) => {
-                Self::Components(TypedColor::from_absolute(&value.color, false))
+                Self::Components(TypedColor::from_absolute(&value.color, false)?)
             },
             _ => {
                 // Relative rgb() resolves to modern sRGB, just like color(srgb ...).
@@ -172,7 +176,7 @@ impl ParsedColor {
                 if let Ok(value) = color.to_computed_color(None)
                     && let Some(absolute) = value.as_absolute()
                 {
-                    return Some(Self::Components(TypedColor::from_absolute(absolute, rgb)));
+                    return Some(Self::Components(TypedColor::from_absolute(absolute, rgb)?));
                 }
                 Self::Value(StyleMapValue::Opaque(OpaqueValue::color(color)))
             },
@@ -180,31 +184,68 @@ impl ParsedColor {
     }
 }
 
-impl ColorChannel {
-    fn percent(self, basis: f64) -> Self {
+impl Component {
+    fn channel(self) -> Option<ColorChannel> {
         match self {
-            Self::Number(value) => Self::Percent(value * (100. / basis)),
-            channel => channel,
+            Self::Literal(value) => Some(value),
+            Self::Calculation(v) => NumericNode::from_value(&v).ok().map(ColorChannel::Math),
         }
     }
 
-    fn number(self, basis: f64) -> Self {
+    // Apply a unit conversion to the result, keeping the original operands
+    // live even for products, min(), and clamp().
+    fn scale(value: NumericValue, factor: f64, unit: &str, divide: bool) -> Option<ColorChannel> {
+        let scale = NumericValue::Unit(UnitValue {
+            numeric_type: NumericType::try_from_unit(unit).ok()?,
+            value: factor as f32,
+            unit: unit.into(),
+        });
+        let scale = if divide {
+            NumericValue::Math(MathValue::Invert(MathInvert::from_numeric_value(scale)))
+        } else {
+            scale
+        };
+        let product = MathProduct::try_from_numeric_values([value, scale].into()).ok()?;
+        Self::Calculation(NumericValue::Math(MathValue::Product(product))).channel()
+    }
+
+    fn percent(self, basis: f64) -> Option<ColorChannel> {
         match self {
-            Self::Percent(value) => Self::Number(value * (basis / 100.)),
-            channel => channel,
+            Self::Literal(ColorChannel::Number(x)) => {
+                Some(ColorChannel::Percent(x * (100. / basis)))
+            },
+            Self::Calculation(v) if v.numeric_type().matches_number() => {
+                Self::scale(v, 100. / basis, "percent", false)
+            },
+            v => v.channel(),
         }
     }
 
-    fn hue(self) -> Self {
+    fn number(self, basis: f64) -> Option<ColorChannel> {
         match self {
-            Self::Number(value) => Self::Angle(value, AngleUnit::Deg),
-            channel => channel,
+            Self::Literal(ColorChannel::Percent(x)) => {
+                Some(ColorChannel::Number(x * (basis / 100.)))
+            },
+            Self::Calculation(v) if v.numeric_type().matches_percentage() => {
+                Self::scale(v, 100. / basis, "percent", true)
+            },
+            v => v.channel(),
+        }
+    }
+
+    fn hue(self) -> Option<ColorChannel> {
+        match self {
+            Self::Literal(ColorChannel::Number(x)) => Some(ColorChannel::Angle(x, AngleUnit::Deg)),
+            Self::Calculation(v) if v.numeric_type().matches_number() => {
+                Self::scale(v, 1., "deg", false)
+            },
+            v => v.channel(),
         }
     }
 }
 
 impl TypedColor {
-    fn from_absolute(color: &AbsoluteColor, relative_rgb: bool) -> Self {
+    fn from_absolute(color: &AbsoluteColor, relative_rgb: bool) -> Option<Self> {
         let legacy = color.is_legacy_syntax();
         let rgb = color.color_space == ColorSpace::Srgb && (legacy || relative_rgb);
         let mut values = [color.c0(), color.c1(), color.c2(), color.alpha()]
@@ -219,24 +260,24 @@ impl TypedColor {
                 }
             }
         }
-        Self::project(color.color_space, rgb, values)
+        Self::project(color.color_space, rgb, values.map(Component::Literal))
     }
 
     // CSS accepts alternative spellings for channels whose IDL has one
     // dimension. RGB alone accepts both numbers and percentages directly.
-    fn project(space: ColorSpace, rgb: bool, [x, y, z, a]: Channels) -> Self {
+    fn project(space: ColorSpace, rgb: bool, [x, y, z, a]: [Component; 4]) -> Option<Self> {
         use ColorSpace::*;
-        let a = a.percent(1.);
-        match space {
-            Srgb if rgb => Self::Rgb([x, y, z, a]),
-            Hsl => Self::Hsl([x.hue(), y.percent(100.), z.percent(100.), a]),
-            Hwb => Self::Hwb([x.hue(), y.percent(100.), z.percent(100.), a]),
-            Lab => Self::Lab([x.percent(100.), y.number(LAB_AB), z.number(LAB_AB), a]),
-            Lch => Self::Lch([x.percent(100.), y.percent(LCH_CHROMA), z.hue(), a]),
-            Oklab => Self::OkLab([x.percent(1.), y.number(OKLAB_AB), z.number(OKLAB_AB), a]),
-            Oklch => Self::OkLch([x.percent(1.), y.percent(OKLCH_CHROMA), z.hue(), a]),
-            space => Self::Color(space, [x.percent(1.), y.percent(1.), z.percent(1.), a]),
-        }
+        let a = a.percent(1.)?;
+        Some(match space {
+            Srgb if rgb => Self::Rgb([x.channel()?, y.channel()?, z.channel()?, a]),
+            Hsl => Self::Hsl([x.hue()?, y.percent(100.)?, z.percent(100.)?, a]),
+            Hwb => Self::Hwb([x.hue()?, y.percent(100.)?, z.percent(100.)?, a]),
+            Lab => Self::Lab([x.percent(100.)?, y.number(LAB_AB)?, z.number(LAB_AB)?, a]),
+            Lch => Self::Lch([x.percent(100.)?, y.percent(LCH_CHROMA)?, z.hue()?, a]),
+            Oklab => Self::OkLab([x.percent(1.)?, y.number(OKLAB_AB)?, z.number(OKLAB_AB)?, a]),
+            Oklch => Self::OkLch([x.percent(1.)?, y.percent(OKLCH_CHROMA)?, z.hue()?, a]),
+            space => Self::Color(space, [x.percent(1.)?, y.percent(1.)?, z.percent(1.)?, a]),
+        })
     }
 }
 
@@ -398,7 +439,7 @@ mod tests {
         use ColorChannel::{None as Missing, Number, Percent};
         let project = |space, relative| {
             let color = AbsoluteColor::new(space, Some(0.5), Some(0.25), None, Some(0.5));
-            TypedColor::from_absolute(&color, relative)
+            TypedColor::from_absolute(&color, relative).unwrap()
         };
         let TypedColor::Rgb(rgb) = project(ColorSpace::Srgb, true) else {
             panic!()
@@ -458,6 +499,42 @@ mod tests {
                 parse("rgb(from currentColor r g b)"),
                 Some(ParsedColor::Value(StyleMapValue::Opaque(_)))
             ));
+        });
+    }
+
+    #[test]
+    fn parsed_calculations_have_the_idl_channel_dimension() {
+        with_detached_style_context(|ctx| {
+            for (source, unit) in [
+                ("hsl(calc(10 + 20) 50% 40% / calc(.1 + .2))", "deg"),
+                ("lab(50% calc(5% + 5%) 0)", "number"),
+                ("color(display-p3 calc(.1 + .2) 0 0)", "percent"),
+                ("lch(15 calc(11 + 4) 90)", "percent"),
+                ("oklab(.5 calc(5% + 5%) 0)", "number"),
+            ] {
+                let Some(ParsedColor::Components(color)) = ParsedColor::parse(source, ctx) else {
+                    panic!("{source}");
+                };
+                let channel = match &color {
+                    TypedColor::Hsl([h, _, _, _]) => h,
+                    TypedColor::Lab([_, a, _, _]) | TypedColor::OkLab([_, a, _, _]) => a,
+                    TypedColor::Color(_, [r, _, _, _]) => r,
+                    TypedColor::Lch([_, c, _, _]) => c,
+                    _ => panic!("{source}"),
+                };
+                let ColorChannel::Math(nodes) = channel else {
+                    panic!("{source}")
+                };
+                let sum = crate::typed_om::sum_value::SumValue::from_nodes(nodes).unwrap();
+                assert!(sum.to_double(unit).is_ok(), "{source}");
+                let specified = color
+                    .specified(ctx, &Cell::new(100))
+                    .unwrap_or_else(|| panic!("{source}"));
+                let css = Parser::new(source)
+                    .parse_entirely(|p| <Color as crate::parser::Parse>::parse(ctx, p))
+                    .unwrap();
+                assert_eq!(specified.to_css_string(), css.to_css_string(), "{source}");
+            }
         });
     }
 
