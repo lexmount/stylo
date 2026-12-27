@@ -189,6 +189,13 @@ pub fn parse_color_with(
     mut context: &ParserContext,
     input: &mut Parser,
 ) -> Result<SpecifiedColor, ParseError> {
+    parse_color(&mut context, input)
+}
+
+pub(crate) fn parse_color<P: ColorParser>(
+    parser: &mut P,
+    input: &mut Parser,
+) -> Result<SpecifiedColor, ParseError> {
     let token = input.next()?;
     match *token {
         Token::Hash(ref value) | Token::IDHash(ref value) => parse_hash_color(value.as_bytes())
@@ -199,7 +206,12 @@ pub fn parse_color_with(
         Token::Function(ref name) => {
             let name = name.clone();
             return input.parse_nested_block(|arguments| {
-                Ok(parse_color_function(&mut context, name, arguments)?.into_specified_color())
+                let function = parse_color_function(parser, name, arguments)?;
+                Ok(if P::PRESERVE_COMPONENTS {
+                    SpecifiedColor::ColorFunction(Box::new(function))
+                } else {
+                    function.into_specified_color()
+                })
             });
         },
         _ => Err(()),
@@ -235,7 +247,7 @@ impl ColorParser for &ParserContext<'_> {
 
 /// Parse one of the color functions: rgba(), lab(), color(), etc.
 #[inline]
-pub(crate) fn parse_color_function<'i>(
+fn parse_color_function<'i>(
     context: &mut impl ColorParser,
     name: CowRcStr<'i>,
     arguments: &mut Parser<'i>,

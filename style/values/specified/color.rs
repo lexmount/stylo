@@ -6,7 +6,7 @@
 
 use super::AllowQuirks;
 use crate::color::mix::ColorInterpolationMethod;
-use crate::color::{parsing, AbsoluteColor, ColorFunction, ColorMixItemList, ColorSpace};
+use crate::color::{AbsoluteColor, ColorFunction, ColorMixItemList, ColorSpace, parsing};
 use crate::derives::*;
 use crate::device::Device;
 use crate::parser::{Parse, ParserContext};
@@ -14,20 +14,20 @@ use crate::typed_om::{KeywordValue, ToTyped, TypedValue};
 use crate::values::computed::{
     Color as ComputedColor, Context, Percentage as ComputedPercentage, ToComputedValue,
 };
+use crate::values::generics::Optional;
 use crate::values::generics::color::{
     ColorMixFlags, GenericCaretColor, GenericColorMix, GenericColorMixItem, GenericColorOrAuto,
     GenericLightDark,
 };
-use crate::values::generics::Optional;
-use crate::values::specified::percentage::ToPercentage;
 use crate::values::specified::Percentage;
-use crate::values::{normalize, CustomIdent};
-use cssparser::{match_ignore_ascii_case, Parser, Token};
+use crate::values::specified::percentage::ToPercentage;
+use crate::values::{CustomIdent, normalize};
+use cssparser::{Parser, Token, match_ignore_ascii_case};
 use std::fmt::{self, Write};
 use std::io::Write as IoWrite;
 use style_traits::{
-    owned_slice::OwnedSlice, CssString, CssType, CssWriter, KeywordsCollectFn, ParseError,
-    SpecifiedValueInfo, StyleParseErrorKind, ToCss,
+    CssString, CssType, CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo,
+    StyleParseErrorKind, ToCss, owned_slice::OwnedSlice,
 };
 
 /// A specified color-mix().
@@ -544,8 +544,16 @@ impl Parse for Color {
 }
 
 impl Color {
+    #[cfg(feature = "moli")]
+    pub(crate) fn parse_with_components(
+        parser: impl parsing::ColorParser,
+        input: &mut Parser,
+    ) -> Result<Self, ParseError> {
+        Self::parse_internal(parser, input, PreserveAuthored::Yes)
+    }
+
     fn parse_internal(
-        context: &ParserContext,
+        mut parser: impl parsing::ColorParser,
         input: &mut Parser,
         preserve_authored: PreserveAuthored,
     ) -> Result<Self, ParseError> {
@@ -562,7 +570,7 @@ impl Color {
             },
         };
 
-        match input.try_parse(|i| parsing::parse_color_with(context, i)) {
+        match input.try_parse(|i| parsing::parse_color(&mut parser, i)) {
             Ok(mut color) => {
                 if let Color::Absolute(ref mut absolute) = color {
                     // Because we can't set the `authored` value at construction time, we have to set it
@@ -572,6 +580,7 @@ impl Color {
                 Ok(color)
             },
             Err(e) => {
+                let context = parser.context();
                 {
                     #[cfg(feature = "gecko")]
                     if let Ok(system) = input.try_parse(|i| SystemColor::parse(context, i)) {
