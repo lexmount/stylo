@@ -999,6 +999,10 @@ impl FontSizeKeyword {
                 FONT_SIZE_MAPPING
             };
             Length::new(mapping[(base_size_px - 9) as usize][html_size] as f32)
+        } else if cfg!(feature = "moli") {
+            // Blink multiplies by a float factor. Rounding after multiplying by
+            // the integer percentage can cross a font cache size boundary.
+            base_size * (FONT_SIZE_FACTORS[html_size] as f32 / 100.0)
         } else {
             base_size * FONT_SIZE_FACTORS[html_size] as f32 / 100.0
         })
