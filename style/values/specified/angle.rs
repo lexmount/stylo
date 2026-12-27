@@ -20,7 +20,8 @@ use std::ops::Neg;
 use style_traits::{CssString, CssWriter, ParseError, SpecifiedValueInfo, ToCss};
 
 /// Number of degrees per radian.
-const DEG_PER_RAD: f32 = 180.0 / PI;
+/// Use the precomputed factor to avoid rounding π to f32 before division.
+const DEG_PER_RAD: f32 = 1.0_f32.to_degrees();
 /// Number of degrees per turn.
 const DEG_PER_TURN: f32 = 360.0;
 /// Number of degrees per gradian.
@@ -413,6 +414,19 @@ impl Neg for Angle {
                 c.node.negate();
                 Self::new_calc(c)
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NoCalcAngle;
+
+    #[test]
+    fn radians_use_the_nearest_degree_conversion_factor() {
+        for radians in [1.0_f32, -1.75] {
+            let angle = NoCalcAngle::from_radians(radians);
+            assert_eq!(angle.degrees(), f64::from(radians).to_degrees() as f32);
         }
     }
 }
