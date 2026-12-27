@@ -623,6 +623,15 @@ spec = "https://drafts.csswg.org/css-align-3/#propdef-column-gap"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+[column-height]
+engine = "servo"
+type = "length::NonNegativeLengthOrAuto"
+initial = "computed::length::NonNegativeLengthOrAuto::auto()"
+struct = "column"
+servo_pref = "layout.columns.enabled"
+spec = "https://drafts.csswg.org/css-multicol-2/#propdef-column-height"
+affects = "layout"
+
 [column-rule-color]
 type = "Color"
 initial = "computed_value::T::currentcolor()"
@@ -3821,6 +3830,15 @@ animation_type = "discrete"
 affects = "layout"
 servo_pref = "layout.columns.enabled"
 keyword = { values = ["none", "all"] }
+
+[column-wrap]
+engine = "servo"
+struct = "column"
+servo_pref = "layout.columns.enabled"
+spec = "https://drafts.csswg.org/css-multicol-2/#propdef-column-wrap"
+animation_type = "discrete"
+affects = "layout"
+keyword = { values = ["auto", "nowrap", "wrap"] }
 
 [font-variant-caps]
 struct = "font"

@@ -1588,6 +1588,59 @@ mod tests {
     }
 
     #[test]
+    fn columns_preserve_width_count_and_reset_height_and_wrap() {
+        use crate::properties::{LonghandId, longhands::column_height};
+        static_prefs::set_pref!("layout.columns.enabled", true);
+        assert!(column_height::get_initial_value().is_auto());
+        assert!(!LonghandId::ColumnHeight.inherited());
+        assert!(LonghandId::ColumnHeight.is_animatable());
+        assert!(LonghandId::ColumnWrap.is_discrete_animatable());
+
+        for (input, expected) in [
+            ("auto auto", "auto"),
+            ("auto 3", "3"),
+            ("0 1", "0px 1"),
+            ("2 10px", "10px 2"),
+            ("10px auto / auto", "10px"),
+            ("auto / 0", "auto / 0px"),
+            ("2 / 5em", "2 / 5em"),
+            ("2 10px / 100px", "10px 2 / 100px"),
+        ] {
+            let block = parse_declaration_block(&format!("columns: {input}"));
+            assert_eq!(block.property_value("columns").as_deref(), Some(expected));
+        }
+        let mut block = parse_declaration_block("columns: 2 / 12px; column-wrap: wrap");
+        assert_eq!(
+            block.property_value("column-height").as_deref(),
+            Some("12px")
+        );
+        assert_eq!(block.property_value("columns").as_deref(), Some(""));
+        for invalid in [
+            "/ 1px",
+            "2 /",
+            "2 / 1",
+            "2 / 5%",
+            "2 / -1px",
+            "2 / auto nowrap",
+        ] {
+            assert_eq!(
+                block.set_property("columns", invalid, false),
+                CssSetResult::ParseError
+            );
+        }
+        assert_eq!(block.property_value("column-wrap").as_deref(), Some("wrap"));
+        assert_eq!(
+            block.property_value("column-height").as_deref(),
+            Some("12px")
+        );
+        block.set_property("columns", "2", false);
+        for property in ["column-height", "column-wrap"] {
+            assert_eq!(block.property_value(property).as_deref(), Some("auto"));
+        }
+        assert_eq!(block.property_value("columns").as_deref(), Some("2"));
+    }
+
+    #[test]
     fn declaration_block_exposes_moli_cssom_compat_properties() {
         static_prefs::set_pref!("layout.columns.enabled", true);
         static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);

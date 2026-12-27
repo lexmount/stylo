@@ -810,6 +810,8 @@ pub mod columns {
 
     use super::*;
     use crate::properties::longhands::{column_count, column_width};
+    #[cfg(feature = "servo")]
+    use crate::properties::longhands::{column_height, column_wrap};
 
     pub fn parse_value(
         context: &ParserContext,
@@ -848,13 +850,20 @@ pub mod columns {
 
         let values = autos + column_count.iter().len() + column_width.iter().len();
         if values == 0 || values > 2 {
-            Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
-        } else {
-            Ok(expanded! {
-                column_count: unwrap_or_initial!(column_count),
-                column_width: unwrap_or_initial!(column_width),
-            })
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
+        Ok(Longhands {
+            column_count: unwrap_or_initial!(column_count),
+            column_width: unwrap_or_initial!(column_width),
+            #[cfg(feature = "servo")]
+            column_height: if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                column_height::parse(context, input)?
+            } else {
+                column_height::get_initial_specified_value()
+            },
+            #[cfg(feature = "servo")]
+            column_wrap: column_wrap::get_initial_specified_value(),
+        })
     }
 
     impl<'a> ToCss for LonghandsToSerialize<'a> {
@@ -862,13 +871,24 @@ pub mod columns {
         where
             W: fmt::Write,
         {
-            if self.column_width.is_auto() {
-                return self.column_count.to_css(dest);
+            // A non-initial reset-only component cannot be expressed by columns.
+            #[cfg(feature = "servo")]
+            if *self.column_wrap != column_wrap::get_initial_specified_value() {
+                return Ok(());
             }
-            self.column_width.to_css(dest)?;
-            if !self.column_count.is_auto() {
-                dest.write_char(' ')?;
+            if self.column_width.is_auto() {
                 self.column_count.to_css(dest)?;
+            } else {
+                self.column_width.to_css(dest)?;
+                if !self.column_count.is_auto() {
+                    dest.write_char(' ')?;
+                    self.column_count.to_css(dest)?;
+                }
+            }
+            #[cfg(feature = "servo")]
+            if !self.column_height.is_auto() {
+                dest.write_str(" / ")?;
+                self.column_height.to_css(dest)?;
             }
             Ok(())
         }

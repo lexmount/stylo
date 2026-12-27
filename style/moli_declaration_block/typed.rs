@@ -446,10 +446,13 @@ mod tests {
     #[test]
     fn native_units_share_the_specified_grammar() {
         static_prefs::set_pref!("layout.unimplemented", true);
+        static_prefs::set_pref!("layout.columns.enabled", true);
         with_detached_style_context(|context| {
             for (name, value, unit, text) in [
                 ("width", 12.5, "px", "12.5px"),
                 ("height", 5., "em", "5em"),
+                ("column-height", 3.125, "cm", "3.125cm"),
+                ("column-height", 0., "px", "0px"),
                 ("min-width", 50., "percent", "50%"),
                 ("margin-left", -5., "rem", "-5rem"),
                 ("left", 4., "px", "4px"),
