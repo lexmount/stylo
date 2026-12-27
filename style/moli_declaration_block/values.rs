@@ -259,6 +259,7 @@ fn literal(
     let raw = input.slice_from(start);
     let unit = parsed.css_unit_name();
     let (value, len) = literal_value(&token, raw, unit)?;
+    let value = value.clamp(f32::MIN as f64, f32::MAX as f64);
     let start = start.byte_index();
     SpecifiedUnit::needs_precision(value, parsed.value)
         .then(|| (SpecifiedUnit::new(value, unit.into()), start..start + len))
@@ -295,10 +296,7 @@ pub(super) fn literal_value(token: &Token, raw: &str, unit: &str) -> Option<(f64
     let value = match *integer {
         Some(0) if number.starts_with('-') => -0.,
         Some(n) if !matches!(n, i32::MIN | i32::MAX) => f64::from(n),
-        _ => number
-            .parse::<f64>()
-            .ok()?
-            .clamp(f32::MIN as f64, f32::MAX as f64),
+        _ => number.parse::<f64>().ok()?,
     } / divisor;
     Some((value, number.len()))
 }

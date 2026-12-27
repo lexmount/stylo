@@ -1034,10 +1034,17 @@ impl CalcNode {
         for &i in &expression.order {
             let node = match &nodes[i] {
                 NumericNode::Unit(v) => {
-                    let raw = if v.value.is_finite() {
-                        v.value.clamp(f32::MIN as f64, f32::MAX as f64)
+                    // CSS stores percentages as fractions. Scale before narrowing,
+                    // just as cssparser does when producing a Percentage token.
+                    let magnitude = if v.unit == "percent" {
+                        v.value / 100.
                     } else {
                         v.value
+                    };
+                    let raw = if magnitude.is_finite() {
+                        magnitude.clamp(f32::MIN as f64, f32::MAX as f64)
+                    } else {
+                        magnitude
                     };
                     match v.unit.as_str() {
                         "number" => Self::Leaf(Leaf::Number(NoCalcNumber::new(raw as f32))),
@@ -1045,10 +1052,7 @@ impl CalcNode {
                             let PercentageContext::Allowed(hint) = flags.percentage_context else {
                                 return Err(invalid());
                             };
-                            Self::Leaf(Leaf::Percentage(CalcPercentageLeaf::new(
-                                (raw / 100.) as f32,
-                                hint,
-                            )))
+                            Self::Leaf(Leaf::Percentage(CalcPercentageLeaf::new(raw as f32, hint)))
                         },
                         unit => Self::dimension(context, flags, raw as f32, unit)?,
                     }
@@ -1070,10 +1074,13 @@ impl CalcNode {
                         }
                     });
                     match op {
-                        Op::Negate => Self::Negate(Box::new(args.next().unwrap())),
+                        Op::Negate => {
+                            let mut value = args.next().unwrap();
+                            value.negate();
+                            value
+                        },
                         Op::Invert => Self::Invert(Box::new(args.next().unwrap())),
-                        Op::Sum => Self::Sum(args.collect::<Vec<_>>().into()),
-                        Op::Product => Self::Product(args.collect::<Vec<_>>().into()),
+                        Op::Sum | Op::Product => Self::typed_arithmetic(args, *op == Op::Product)?,
                         Op::Min | Op::Max => Self::MinMax(
                             args.collect::<Vec<_>>().into(),
                             if *op == Op::Min {
@@ -1522,6 +1529,71 @@ impl CalcNode {
         })
     }
 
+    // Apply a division directly when possible. Multiplying by a rounded
+    // reciprocal changes half-way results and can overflow even for x / x.
+    fn try_divide_in_place(&mut self, rhs: &Self) -> Result<bool, ParseError> {
+        if let Ok(resolved) = rhs.resolve()
+            && let Some(number) = resolved.as_number()
+            && number != 1.
+            && self.is_product_distributive()
+        {
+            self.map(|v| v / number)
+                .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Restore CSS folding for a captured function without a CSSMathValue
+    /// equivalent before falling back to a scalar result.
+    #[cfg(feature = "moli")]
+    pub(crate) fn resolve_captured(&self) -> Option<Leaf> {
+        let mut node = self.clone();
+        let mut valid = true;
+        node.visit_depth_first(|child| {
+            let product = matches!(child, Self::Product(_));
+            if let Self::Product(args) | Self::Sum(args) = child {
+                match Self::typed_arithmetic(std::mem::take(args).into_vec().into_iter(), product) {
+                    Ok(folded) => *child = folded,
+                    Err(_) => valid = false,
+                }
+            }
+        });
+        valid.then(|| node.resolve().ok()).flatten()
+    }
+
+    /// Use the same left-to-right operations as the CSS parser. Only fold the
+    /// temporary cascade tree, never the editable Typed OM operands.
+    #[cfg(feature = "moli")]
+    fn typed_arithmetic(
+        args: impl Iterator<Item = Self>,
+        product: bool,
+    ) -> Result<Self, ParseError> {
+        let mut terms = SmallVec::<[Self; 1]>::new();
+        for mut rhs in args {
+            if let Some(lhs) = terms.last_mut() {
+                let folded = if !product {
+                    lhs.try_sum_in_place(&rhs).is_ok()
+                } else if let Self::Invert(divisor) = &rhs {
+                    lhs.try_divide_in_place(divisor)?
+                } else {
+                    lhs.try_product_in_place(&mut rhs)
+                };
+                if folded {
+                    continue;
+                }
+            }
+            terms.push(rhs);
+        }
+        Ok(if terms.len() == 1 {
+            terms.pop().unwrap()
+        } else if product {
+            Self::Product(terms.into_boxed_slice().into())
+        } else {
+            Self::Sum(terms.into_boxed_slice().into())
+        })
+    }
+
     /// Parse a top-level `calc` expression, and all the products that may
     /// follow, and stop as soon as a non-product expression is found.
     ///
@@ -1557,61 +1629,15 @@ impl CalcNode {
                 Ok(&Token::Delim('/')) => {
                     let rhs = Self::parse_one(context, input, flags)?;
 
-                    enum InPlaceDivisionResult {
-                        /// The right was merged into the left.
-                        Merged,
-                        /// The right is not a number or could not be resolved, so the left is
-                        /// unchanged.
-                        Unchanged,
-                        /// The division should have been applied in-place, but could not due
-                        /// to an error, making the calculation invalid.
-                        Invalid,
+                    // CSS syntax restricts denominators to numbers. Typed operands
+                    // can also cancel dimensions (e.g. a ratio of lengths).
+                    if !matches!(rhs.numeric_type(), Ok(ty) if ty.is_number()) {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
                     }
-
-                    fn try_division_in_place(
-                        left: &mut CalcNode,
-                        right: &CalcNode,
-                        in_place_operations: CalcNodeParseInPlaceOperations,
-                    ) -> InPlaceDivisionResult {
-                        // Keep the web-exposed grammar's number denominator
-                        // restriction. NumericType still owns internal unit
-                        // algebra, including typed AST cancellation.
-                        if !matches!(right.numeric_type(), Ok(ty) if ty.is_number()) {
-                            return InPlaceDivisionResult::Invalid;
-                        }
-                        if in_place_operations == CalcNodeParseInPlaceOperations::No {
-                            return InPlaceDivisionResult::Unchanged;
-                        }
-
-                        if let Ok(resolved) = right.resolve() {
-                            if let Some(number) = resolved.as_number() {
-                                if number != 1.0 && left.is_product_distributive() {
-                                    if left.map(|l| l / number).is_err() {
-                                        return InPlaceDivisionResult::Invalid;
-                                    }
-                                    return InPlaceDivisionResult::Merged;
-                                }
-                            }
-                        }
-                        InPlaceDivisionResult::Unchanged
-                    }
-
-                    // If the left-hand side supported in-place division and the right-hand
-                    // side was a resolved number, then the division was already applied
-                    // and merged, so no further work is required. Otherwise, the right-hand
-                    // side is emitted as an Invert node.
-                    match try_division_in_place(
-                        product.last_mut().unwrap(),
-                        &rhs,
-                        flags.in_place_operations,
-                    ) {
-                        InPlaceDivisionResult::Merged => {},
-                        InPlaceDivisionResult::Unchanged => {
-                            product.push(Self::Invert(Box::new(rhs)))
-                        },
-                        InPlaceDivisionResult::Invalid => {
-                            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                        },
+                    if flags.in_place_operations == CalcNodeParseInPlaceOperations::No
+                        || !product.last_mut().unwrap().try_divide_in_place(&rhs)?
+                    {
+                        product.push(Self::Invert(Box::new(rhs)));
                     }
                 },
                 _ => {

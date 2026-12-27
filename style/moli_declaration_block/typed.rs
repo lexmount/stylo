@@ -58,7 +58,7 @@ pub enum TypedInput {
     Math(Expression),
     Transform(Vec<TransformInput>),
     Image(Arc<ImageValue>),
-    Color(Box<TypedColor>),
+    Color(Arc<TypedColor>),
 }
 
 impl ParsedCssomProperty {
