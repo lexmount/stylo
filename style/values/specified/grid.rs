@@ -18,12 +18,16 @@ use cssparser::{Parser, Token};
 use style_traits::{ParseError, StyleParseErrorKind};
 
 impl Flex {
+    fn from_dimension(value: f32, unit: &str) -> Option<Self> {
+        (FlexUnit::matches(unit) && value.is_sign_positive()).then_some(Self(value))
+    }
+
     /// Parse a single flexible length.
     fn parse(input: &mut Parser) -> Result<Self, ParseError> {
         match *input.next()? {
             Token::Dimension {
                 value, ref unit, ..
-            } if FlexUnit::matches(unit) && value.is_sign_positive() => Ok(Self(value)),
+            } => Self::from_dimension(value, unit).ok_or_else(ParseError::unexpected_token),
             _ => Err(ParseError::unexpected_token()),
         }
     }
@@ -68,8 +72,11 @@ impl Parse for TrackSize<LengthPercentage> {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
         let input = input.non_negative()?;
-        let breadth = if let Some(unit) = input.literal().filter(|unit| unit.unit == "fr") {
-            TrackBreadth::Flex(Flex(unit.value as f32))
+        let breadth = if let Some(flex) = input
+            .literal()
+            .and_then(|unit| Flex::from_dimension(unit.value as f32, &unit.unit))
+        {
+            TrackBreadth::Flex(flex)
         } else {
             TrackBreadth::Breadth(input.get()?)
         };

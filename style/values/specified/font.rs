@@ -249,8 +249,11 @@ impl ToComputedValue for AbsoluteFontWeight {
 }
 
 impl AbsoluteFontWeight {
-    fn from_number(number: Number) -> Option<Self> {
-        if matches!(number.get(), Some(v) if !(MIN_FONT_WEIGHT..=MAX_FONT_WEIGHT).contains(&v)) {
+    fn from_number(number: Number, literal: Option<f64>) -> Option<Self> {
+        // Validate a Typed OM literal before its magnitude rounds to an endpoint.
+        if let Some(v) = literal.or_else(|| number.get().map(f64::from))
+            && !(f64::from(MIN_FONT_WEIGHT)..=f64::from(MAX_FONT_WEIGHT)).contains(&v)
+        {
             return None;
         }
         Some(Self::Weight(number))
@@ -260,12 +263,12 @@ impl AbsoluteFontWeight {
 impl Parse for AbsoluteFontWeight {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        Self::from_number(input.get()?)
+        Self::from_number(input.get()?, input.literal().map(|unit| unit.value))
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(number) = input.try_parse(|input| Number::parse(context, input)) {
-            return Self::from_number(number)
+            return Self::from_number(number, None)
                 .ok_or_else(|| ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
 
