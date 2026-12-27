@@ -7,12 +7,8 @@ use crate::color::{
 };
 use crate::parser::ParserContext;
 use crate::typed_om::NumericBaseType;
-use crate::typed_om::ToTyped;
-use crate::typed_om::expression::{NumericNode, NumericUnit};
-use crate::typed_om::{
-    KeywordValue, MathInvert, MathProduct, MathValue, NumericType, NumericValue, TypedValue,
-    UnitValue,
-};
+use crate::typed_om::expression::{MathOperator, NumericNode, NumericUnit};
+use crate::typed_om::{KeywordValue, NumericType, TypedValue};
 use crate::values::generics::Optional;
 use crate::values::specified::{
     Color,
@@ -32,6 +28,64 @@ pub enum ColorChannel {
     Percent(f64),
     Angle(f64, AngleUnit),
     Math(Expression),
+    /// The CSS component uses a different reference range from the JS IDL.
+    /// Keep the CSS unit until the wrapper is actually observed.
+    Projected(ChannelProjection, Box<ColorChannel>),
+}
+
+/// A color unit conversion needed only by the JS view. The specified
+/// color keeps its original unit, so a percentage projection cannot cause
+/// premature rounding, overflow (OKLCH) or underflow (LCH).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelProjection {
+    Hundred,
+    Lab,
+    OkLab,
+    Lch,
+    OkLch,
+}
+
+impl ChannelProjection {
+    /// A percentage operand multiplying the source, or dividing it for Lab.
+    pub fn scale(self) -> (f64, bool) {
+        match self {
+            Self::Hundred => (1., false),
+            Self::Lab => (100. / LAB_AB, true),
+            Self::OkLab => (100. / OKLAB_AB, true),
+            Self::Lch => (100. / LCH_CHROMA, false),
+            Self::OkLch => (100. / OKLCH_CHROMA, false),
+        }
+    }
+
+    fn project(self, component: Component) -> ColorChannel {
+        let (_, divide) = self.scale();
+        let convert = match &component {
+            Component::Literal(ColorChannel::Number(_)) => !divide,
+            Component::Literal(ColorChannel::Percent(_)) => divide,
+            Component::Calculation(ty, _) if divide => ty.matches_percentage(),
+            Component::Calculation(ty, _) => ty.matches_number(),
+            _ => false,
+        };
+        let source = component.channel();
+        if convert {
+            ColorChannel::Projected(self, Box::new(source))
+        } else {
+            source
+        }
+    }
+
+    /// Convert a scalar at JS precision. Return both the source and its view.
+    pub fn scalar(self, x: f64) -> (ColorChannel, ColorChannel) {
+        let (scale, divide) = self.scale();
+        if divide {
+            (
+                ColorChannel::Percent(x),
+                ColorChannel::Number(x * scale.recip()),
+            )
+        } else {
+            (ColorChannel::Number(x), ColorChannel::Percent(x * scale))
+        }
+    }
 }
 
 impl ColorChannel {
@@ -62,7 +116,7 @@ pub enum TypedColor {
 // Keep Stylo's numeric type until the color space determines the IDL unit.
 enum Component {
     Literal(ColorChannel),
-    Calculation(NumericValue),
+    Calculation(NumericType, Expression),
 }
 
 // A color function has at most four components. Only the outer function
@@ -97,18 +151,12 @@ impl ColorParser for &mut Components<'_, '_> {
     fn calculation(&mut self, node: &CalcNode) {
         // Keep the expression when it has a CSSMathValue counterpart. For a
         // function such as sin(), resolve only this component if possible.
-        let value = node
-            .to_numeric_value()
-            .map(Component::Calculation)
+        let value = NumericNode::from_calc(node)
+            .zip(node.numeric_type().ok())
+            .map(|(nodes, ty)| Component::Calculation(ty, nodes))
             .or_else(|| {
-                let NumericValue::Unit(v) = node.resolve().ok()?.to_numeric_value()? else {
-                    return None;
-                };
-                ColorChannel::from_unit(NumericUnit {
-                    value: v.value.into(),
-                    unit: v.css_unit_name().into(),
-                })
-                .map(Component::Literal)
+                let unit = NumericUnit::from_calc_leaf(&node.resolve_captured()?)?;
+                ColorChannel::from_unit(unit).map(Component::Literal)
             });
         self.values.push(value);
     }
@@ -136,7 +184,7 @@ impl Components<'_, '_> {
             values.push(Some(Component::Literal(ColorChannel::Percent(100.))));
         }
         let [x, y, z, alpha] = values.into_inner().ok()?;
-        TypedColor::project(space, rgb, [x?, y?, z?, alpha?])
+        Some(TypedColor::project(space, rgb, [x?, y?, z?, alpha?]))
     }
 }
 
@@ -168,7 +216,7 @@ impl ParsedColor {
                 TypedValue::Keyword(KeywordValue(color.to_css_string().to_ascii_lowercase())),
             )),
             Color::Absolute(value) => {
-                Self::Components(TypedColor::from_absolute(&value.color, false)?)
+                Self::Components(TypedColor::from_absolute(&value.color, false))
             },
             _ => {
                 // Relative rgb() resolves to modern sRGB, just like color(srgb ...).
@@ -176,7 +224,7 @@ impl ParsedColor {
                 if let Ok(value) = color.to_computed_color(None)
                     && let Some(absolute) = value.as_absolute()
                 {
-                    return Some(Self::Components(TypedColor::from_absolute(absolute, rgb)?));
+                    return Some(Self::Components(TypedColor::from_absolute(absolute, rgb)));
                 }
                 Self::Value(StyleMapValue::Opaque(OpaqueValue::color(color)))
             },
@@ -185,67 +233,45 @@ impl ParsedColor {
 }
 
 impl Component {
-    fn channel(self) -> Option<ColorChannel> {
+    fn channel(self) -> ColorChannel {
         match self {
-            Self::Literal(value) => Some(value),
-            Self::Calculation(v) => NumericNode::from_value(&v).ok().map(ColorChannel::Math),
+            Self::Literal(value) => value,
+            Self::Calculation(_, nodes) => ColorChannel::Math(nodes),
         }
     }
 
-    // Apply a unit conversion to the result, keeping the original operands
-    // live even for products, min(), and clamp().
-    fn scale(value: NumericValue, factor: f64, unit: &str, divide: bool) -> Option<ColorChannel> {
-        let scale = NumericValue::Unit(UnitValue {
-            numeric_type: NumericType::try_from_unit(unit).ok()?,
-            value: factor as f32,
+    // The extra factor is an ordinary editable CSSUnitValue. Keep every
+    // source operand and its index intact by moving the root to the end.
+    fn scale(mut nodes: Expression, value: f64, unit: &str) -> ColorChannel {
+        nodes.push(NumericNode::Unit(NumericUnit {
+            value,
             unit: unit.into(),
-        });
-        let scale = if divide {
-            NumericValue::Math(MathValue::Invert(MathInvert::from_numeric_value(scale)))
-        } else {
-            scale
-        };
-        let product = MathProduct::try_from_numeric_values([value, scale].into()).ok()?;
-        Self::Calculation(NumericValue::Math(MathValue::Product(product))).channel()
+        }));
+        let product = NumericNode::Math(MathOperator::Product, vec![nodes.len(), nodes.len() - 1]);
+        let root = std::mem::replace(&mut nodes[0], product);
+        nodes.push(root);
+        ColorChannel::Math(nodes)
     }
 
-    fn percent(self, basis: f64) -> Option<ColorChannel> {
+    fn fraction(self) -> ColorChannel {
         match self {
-            Self::Literal(ColorChannel::Number(x)) => {
-                Some(ColorChannel::Percent(x * (100. / basis)))
-            },
-            Self::Calculation(v) if v.numeric_type().matches_number() => {
-                Self::scale(v, 100. / basis, "percent", false)
-            },
+            Self::Literal(ColorChannel::Number(x)) => ColorChannel::Percent(x * 100.),
+            Self::Calculation(ty, v) if ty.matches_number() => Self::scale(v, 100., "percent"),
             v => v.channel(),
         }
     }
 
-    fn number(self, basis: f64) -> Option<ColorChannel> {
+    fn hue(self) -> ColorChannel {
         match self {
-            Self::Literal(ColorChannel::Percent(x)) => {
-                Some(ColorChannel::Number(x * (basis / 100.)))
-            },
-            Self::Calculation(v) if v.numeric_type().matches_percentage() => {
-                Self::scale(v, 100. / basis, "percent", true)
-            },
-            v => v.channel(),
-        }
-    }
-
-    fn hue(self) -> Option<ColorChannel> {
-        match self {
-            Self::Literal(ColorChannel::Number(x)) => Some(ColorChannel::Angle(x, AngleUnit::Deg)),
-            Self::Calculation(v) if v.numeric_type().matches_number() => {
-                Self::scale(v, 1., "deg", false)
-            },
+            Self::Literal(ColorChannel::Number(x)) => ColorChannel::Angle(x, AngleUnit::Deg),
+            Self::Calculation(ty, v) if ty.matches_number() => Self::scale(v, 1., "deg"),
             v => v.channel(),
         }
     }
 }
 
 impl TypedColor {
-    fn from_absolute(color: &AbsoluteColor, relative_rgb: bool) -> Option<Self> {
+    fn from_absolute(color: &AbsoluteColor, relative_rgb: bool) -> Self {
         let legacy = color.is_legacy_syntax();
         let rgb = color.color_space == ColorSpace::Srgb && (legacy || relative_rgb);
         let mut values = [color.c0(), color.c1(), color.c2(), color.alpha()]
@@ -265,19 +291,49 @@ impl TypedColor {
 
     // CSS accepts alternative spellings for channels whose IDL has one
     // dimension. RGB alone accepts both numbers and percentages directly.
-    fn project(space: ColorSpace, rgb: bool, [x, y, z, a]: [Component; 4]) -> Option<Self> {
+    fn project(space: ColorSpace, rgb: bool, [x, y, z, a]: [Component; 4]) -> Self {
         use ColorSpace::*;
-        let a = a.percent(1.)?;
-        Some(match space {
-            Srgb if rgb => Self::Rgb([x.channel()?, y.channel()?, z.channel()?, a]),
-            Hsl => Self::Hsl([x.hue()?, y.percent(100.)?, z.percent(100.)?, a]),
-            Hwb => Self::Hwb([x.hue()?, y.percent(100.)?, z.percent(100.)?, a]),
-            Lab => Self::Lab([x.percent(100.)?, y.number(LAB_AB)?, z.number(LAB_AB)?, a]),
-            Lch => Self::Lch([x.percent(100.)?, y.percent(LCH_CHROMA)?, z.hue()?, a]),
-            Oklab => Self::OkLab([x.percent(1.)?, y.number(OKLAB_AB)?, z.number(OKLAB_AB)?, a]),
-            Oklch => Self::OkLch([x.percent(1.)?, y.percent(OKLCH_CHROMA)?, z.hue()?, a]),
-            space => Self::Color(space, [x.percent(1.)?, y.percent(1.)?, z.percent(1.)?, a]),
-        })
+        let a = a.fraction();
+        match space {
+            Srgb if rgb => Self::Rgb([x.channel(), y.channel(), z.channel(), a]),
+            Hsl => Self::Hsl([
+                x.hue(),
+                ChannelProjection::Hundred.project(y),
+                ChannelProjection::Hundred.project(z),
+                a,
+            ]),
+            Hwb => Self::Hwb([
+                x.hue(),
+                ChannelProjection::Hundred.project(y),
+                ChannelProjection::Hundred.project(z),
+                a,
+            ]),
+            Lab => Self::Lab([
+                ChannelProjection::Hundred.project(x),
+                ChannelProjection::Lab.project(y),
+                ChannelProjection::Lab.project(z),
+                a,
+            ]),
+            Lch => Self::Lch([
+                ChannelProjection::Hundred.project(x),
+                ChannelProjection::Lch.project(y),
+                z.hue(),
+                a,
+            ]),
+            Oklab => Self::OkLab([
+                x.fraction(),
+                ChannelProjection::OkLab.project(y),
+                ChannelProjection::OkLab.project(z),
+                a,
+            ]),
+            Oklch => Self::OkLch([
+                x.fraction(),
+                ChannelProjection::OkLch.project(y),
+                z.hue(),
+                a,
+            ]),
+            space => Self::Color(space, [x.fraction(), y.fraction(), z.fraction(), a]),
+        }
     }
 }
 
@@ -288,6 +344,10 @@ fn channel<T: ColorComponentType>(
     percentages: PercentageContext,
     unit: impl FnOnce(&ColorChannel) -> Option<T>,
 ) -> Option<ColorComponent<T>> {
+    let value = match value {
+        ColorChannel::Projected(_, source) => source.as_ref(),
+        other => other,
+    };
     match value {
         ColorChannel::None => Some(ColorComponent::None),
         ColorChannel::Math(nodes) => {
@@ -385,7 +445,7 @@ mod tests {
     #[test]
     fn native_channels_follow_the_destination_color_grammar() {
         with_detached_style_context(|ctx| {
-            let rgb = TypedInput::Color(Box::new(TypedColor::Rgb([
+            let rgb = TypedInput::Color(servo_arc::Arc::new(TypedColor::Rgb([
                 unit(127.49999, "number"),
                 unit(50., "percent"),
                 ColorChannel::None,
@@ -439,7 +499,7 @@ mod tests {
         use ColorChannel::{None as Missing, Number, Percent};
         let project = |space, relative| {
             let color = AbsoluteColor::new(space, Some(0.5), Some(0.25), None, Some(0.5));
-            TypedColor::from_absolute(&color, relative).unwrap()
+            TypedColor::from_absolute(&color, relative)
         };
         let TypedColor::Rgb(rgb) = project(ColorSpace::Srgb, true) else {
             panic!()
@@ -452,7 +512,15 @@ mod tests {
         let TypedColor::OkLch(oklch) = project(ColorSpace::Oklch, false) else {
             panic!()
         };
-        assert_eq!(oklch, [Percent(50.), Percent(62.5), Missing, Percent(50.)]);
+        let [l, ColorChannel::Projected(p, c), h, a] = oklch else {
+            panic!()
+        };
+        assert_eq!(*c, Number(0.25));
+        assert_eq!(ChannelProjection::Lab.scalar(0.7).1, Number(0.875));
+        assert_eq!(
+            [l, p.scalar(0.25).1, h, a],
+            [Percent(50.), Percent(62.5), Missing, Percent(50.)]
+        );
     }
 
     #[test]
@@ -484,8 +552,12 @@ mod tests {
             else {
                 panic!()
             };
+            let [h, ColorChannel::Projected(p, s), l, a] = hsl else {
+                panic!()
+            };
+            assert_eq!(*s, Number(55.));
             assert_eq!(
-                hsl,
+                [h, p.scalar(55.).1, l, a],
                 [
                     Angle(0.123456789, AngleUnit::Turn),
                     Percent(55.),
@@ -503,14 +575,14 @@ mod tests {
     }
 
     #[test]
-    fn parsed_calculations_have_the_idl_channel_dimension() {
+    fn parsed_calculations_keep_the_source_dimension_until_projection() {
         with_detached_style_context(|ctx| {
             for (source, unit) in [
                 ("hsl(calc(10 + 20) 50% 40% / calc(.1 + .2))", "deg"),
-                ("lab(50% calc(5% + 5%) 0)", "number"),
+                ("lab(50% calc(5% + 5%) 0)", "percent"),
                 ("color(display-p3 calc(.1 + .2) 0 0)", "percent"),
-                ("lch(15 calc(11 + 4) 90)", "percent"),
-                ("oklab(.5 calc(5% + 5%) 0)", "number"),
+                ("lch(15 calc(11 + 4) 90)", "number"),
+                ("oklab(.5 calc(5% + 5%) 0)", "percent"),
             ] {
                 let Some(ParsedColor::Components(color)) = ParsedColor::parse(source, ctx) else {
                     panic!("{source}");
@@ -521,6 +593,10 @@ mod tests {
                     TypedColor::Color(_, [r, _, _, _]) => r,
                     TypedColor::Lch([_, c, _, _]) => c,
                     _ => panic!("{source}"),
+                };
+                let channel = match channel {
+                    ColorChannel::Projected(_, source) => source.as_ref(),
+                    other => other,
                 };
                 let ColorChannel::Math(nodes) = channel else {
                     panic!("{source}")
@@ -539,6 +615,41 @@ mod tests {
     }
 
     #[test]
+    fn reified_color_math_matches_css_arithmetic() {
+        with_detached_style_context(|ctx| {
+            for text in [
+                "oklch(.5 calc(2e38) 90)",
+                "lch(50 calc(1e-42 / 180 * 255) 90)",
+                "lab(50 1e-42% 0)",
+                "rgb(calc(100% * 10 / 100) 0 0)",
+                "rgb(calc(90% / 3) 0 0)",
+                "rgb(calc(5 / 100 * 10) 0 0)",
+                "rgb(calc(1e-40 / 1e-40 * 100) 0 0)",
+                "rgb(calc(1e8 - 1 + 3 + 3 - 1e8) 0 0)",
+                "rgb(calc(1e-40 / 1e-40 + sin(0)) 0 0)",
+                "rgb(calc(8.82353% + 0%) 0 0)",
+                "rgb(calc(76.2745% + 0%) 0 0)",
+                "rgb(calc(1e39% / 1e38) 0 0)",
+                "hwb(60 calc(10) 0%)",
+                "hwb(60 min(10, 20) 0%)",
+                "hsl(90 calc(30 * 2) 50%)",
+                "lab(50 calc(90% - 0.25%) 40)",
+                "color(srgb 1e40% 0 0)",
+                "color(srgb calc(1e40% / 1e38 / 2) 0 0)",
+            ] {
+                let Some(ParsedColor::Components(parsed)) = ParsedColor::parse(text, ctx) else {
+                    panic!("{text}");
+                };
+                let typed = parsed.specified(ctx, &Cell::new(100)).unwrap();
+                let direct = Parser::new(text)
+                    .parse_entirely(|p| <Color as crate::parser::Parse>::parse(ctx, p))
+                    .unwrap();
+                assert_eq!(typed.to_css_string(), direct.to_css_string(), "{text}");
+            }
+        });
+    }
+
+    #[test]
     fn native_color_math_uses_channel_dimensions() {
         with_detached_style_context(|ctx| {
             let sum = ColorChannel::Math(vec![
@@ -552,7 +663,7 @@ mod tests {
                     unit: "percent".into(),
                 }),
             ]);
-            let hsl = TypedInput::Color(Box::new(TypedColor::Hsl([
+            let hsl = TypedInput::Color(servo_arc::Arc::new(TypedColor::Hsl([
                 unit(0.2, "turn"),
                 sum,
                 unit(40., "percent"),

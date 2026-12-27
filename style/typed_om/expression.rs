@@ -110,6 +110,128 @@ pub enum ConversionError {
 
 use ConversionError::{Incompatible, TooLarge};
 
+#[cfg(feature = "moli")]
+impl NumericUnit {
+    pub(crate) fn from_calc_leaf(leaf: &crate::values::specified::calc::Leaf) -> Option<Self> {
+        use super::ToTyped;
+        use crate::values::specified::calc::Leaf;
+        let (value, unit) = match leaf {
+            Leaf::Number(n) => (f64::from(n.value()), "number"),
+            Leaf::Angle(a) => (f64::from(a.unitless_value()), a.angle_unit().as_str()),
+            Leaf::Percentage(p) => {
+                // Prefer the usual short percentage, but only if it maps back
+                // to the same fraction. The product itself may overflow f32.
+                let fraction = p.get();
+                let short = f64::from(fraction * 100.);
+                let percent = if (short / 100.) as f32 == fraction {
+                    short
+                } else {
+                    f64::from(fraction) * 100.
+                };
+                (percent, "percent")
+            },
+            _ => {
+                let NumericValue::Unit(v) = leaf.to_numeric_value()? else {
+                    return None;
+                };
+                return Some(Self {
+                    value: v.value.into(),
+                    unit: v.css_unit_name().into(),
+                });
+            },
+        };
+        Some(Self {
+            value,
+            unit: unit.into(),
+        })
+    }
+}
+
+#[cfg(feature = "moli")]
+impl NumericNode {
+    /// Project a specified calculation into the script graph without an
+    /// intermediate tree of f32 CSSUnitValues. Preserve subtraction nodes
+    /// and the single-term sum exposed for a top-level calc().
+    pub(crate) fn from_calc(root: &crate::values::specified::calc::CalcNode) -> Option<Vec<Self>> {
+        use crate::values::generics::calc::{CalcNodeLeaf, MinMaxOp};
+        use crate::values::specified::calc::CalcNode as C;
+        use MathOperator as Op;
+        #[derive(Clone, Copy)]
+        enum Operand<'a> {
+            Value(&'a C),
+            Subtract(&'a Leaf),
+            Magnitude(&'a Leaf),
+        }
+        use crate::values::specified::calc::Leaf;
+        use Operand::*;
+        let mut pending = vec![Value(root)];
+        let mut nodes = Vec::new();
+        while let Some(&part) = pending.get(nodes.len()) {
+            let start = pending.len();
+            let op = match part {
+                Value(C::Leaf(_)) if nodes.is_empty() => {
+                    pending.push(part);
+                    Op::Sum
+                },
+                Subtract(leaf) => {
+                    pending.push(Magnitude(leaf));
+                    Op::Negate
+                },
+                Value(C::Leaf(leaf)) | Magnitude(leaf) => {
+                    let mut unit = NumericUnit::from_calc_leaf(leaf)?;
+                    if matches!(part, Magnitude(_)) {
+                        unit.value = -unit.value;
+                    }
+                    nodes.push(Self::Unit(unit));
+                    continue;
+                },
+                Value(C::Negate(child)) => {
+                    pending.push(Value(child));
+                    Op::Negate
+                },
+                Value(C::Invert(child)) => {
+                    pending.push(Value(child));
+                    Op::Invert
+                },
+                Value(C::Sum(children)) => {
+                    for (i, child) in children.iter().enumerate() {
+                        if i > 0
+                            && let C::Leaf(leaf) = child
+                            && leaf.is_negative().ok()?
+                        {
+                            pending.push(Subtract(leaf));
+                        } else {
+                            pending.push(Value(child));
+                        }
+                    }
+                    Op::Sum
+                },
+                Value(C::Product(children)) => {
+                    pending.extend(children.iter().map(Value));
+                    Op::Product
+                },
+                Value(C::MinMax(children, op)) => {
+                    pending.extend(children.iter().map(Value));
+                    match op {
+                        MinMaxOp::Min => Op::Min,
+                        MinMaxOp::Max => Op::Max,
+                    }
+                },
+                Value(C::Clamp { min, center, max }) => {
+                    pending.extend([Value(min), Value(center), Value(max)]);
+                    Op::Clamp
+                },
+                _ => return None,
+            };
+            if pending.len() > MAX_WORK {
+                return None;
+            }
+            nodes.push(Self::Math(op, (start..pending.len()).collect()));
+        }
+        Some(nodes)
+    }
+}
+
 impl NumericNode {
     /// Flatten style-engine numeric values for consumers of the same graph.
     pub fn from_value(value: &NumericValue) -> Result<Vec<Self>, ConversionError> {
