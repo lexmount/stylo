@@ -46,6 +46,21 @@ pub enum ChannelProjection {
 }
 
 impl ChannelProjection {
+    /// The reference range used when exposing or restoring this channel.
+    /// Hue, alpha and channels without a reversible projection have no range.
+    #[inline]
+    pub fn for_channel(space: ColorSpace, index: usize) -> Option<Self> {
+        use ColorSpace::*;
+        match (space, index) {
+            (Hsl | Hwb, 1 | 2) | (Lab | Lch, 0) => Some(Self::Hundred),
+            (Lab, 1 | 2) => Some(Self::Lab),
+            (Oklab, 1 | 2) => Some(Self::OkLab),
+            (Lch, 1) => Some(Self::Lch),
+            (Oklch, 1) => Some(Self::OkLch),
+            _ => None,
+        }
+    }
+
     /// A percentage operand multiplying the source, or dividing it for Lab.
     pub fn scale(self) -> (f64, bool) {
         match self {
@@ -294,45 +309,24 @@ impl TypedColor {
     fn project(space: ColorSpace, rgb: bool, [x, y, z, a]: [Component; 4]) -> Self {
         use ColorSpace::*;
         let a = a.fraction();
+        if space == Srgb && rgb {
+            return Self::Rgb([x.channel(), y.channel(), z.channel(), a]);
+        }
+        let project =
+            |index, component: Component| match ChannelProjection::for_channel(space, index) {
+                Some(range) => range.project(component),
+                None if space.hue_index() == Some(index) => component.hue(),
+                None => component.fraction(),
+            };
+        let channels = [project(0, x), project(1, y), project(2, z), a];
         match space {
-            Srgb if rgb => Self::Rgb([x.channel(), y.channel(), z.channel(), a]),
-            Hsl => Self::Hsl([
-                x.hue(),
-                ChannelProjection::Hundred.project(y),
-                ChannelProjection::Hundred.project(z),
-                a,
-            ]),
-            Hwb => Self::Hwb([
-                x.hue(),
-                ChannelProjection::Hundred.project(y),
-                ChannelProjection::Hundred.project(z),
-                a,
-            ]),
-            Lab => Self::Lab([
-                ChannelProjection::Hundred.project(x),
-                ChannelProjection::Lab.project(y),
-                ChannelProjection::Lab.project(z),
-                a,
-            ]),
-            Lch => Self::Lch([
-                ChannelProjection::Hundred.project(x),
-                ChannelProjection::Lch.project(y),
-                z.hue(),
-                a,
-            ]),
-            Oklab => Self::OkLab([
-                x.fraction(),
-                ChannelProjection::OkLab.project(y),
-                ChannelProjection::OkLab.project(z),
-                a,
-            ]),
-            Oklch => Self::OkLch([
-                x.fraction(),
-                ChannelProjection::OkLch.project(y),
-                z.hue(),
-                a,
-            ]),
-            space => Self::Color(space, [x.fraction(), y.fraction(), z.fraction(), a]),
+            Hsl => Self::Hsl(channels),
+            Hwb => Self::Hwb(channels),
+            Lab => Self::Lab(channels),
+            Lch => Self::Lch(channels),
+            Oklab => Self::OkLab(channels),
+            Oklch => Self::OkLch(channels),
+            _ => Self::Color(space, channels),
         }
     }
 }
@@ -572,6 +566,26 @@ mod tests {
                 Some(ParsedColor::Value(StyleMapValue::Opaque(_)))
             ));
         });
+    }
+
+    #[test]
+    fn projection_ranges_depend_on_the_destination_axis() {
+        use ChannelProjection::*;
+        let axes =
+            |space| std::array::from_fn::<_, 4, _>(|i| ChannelProjection::for_channel(space, i));
+        let percent = Some(Hundred);
+        for space in [ColorSpace::Hsl, ColorSpace::Hwb] {
+            assert_eq!(axes(space), [None, percent, percent, None]);
+        }
+        assert_eq!(axes(ColorSpace::Lab), [percent, Some(Lab), Some(Lab), None]);
+        assert_eq!(
+            axes(ColorSpace::Oklab),
+            [None, Some(OkLab), Some(OkLab), None]
+        );
+        assert_eq!(axes(ColorSpace::Lch), [percent, Some(Lch), None, None]);
+        assert_eq!(axes(ColorSpace::Oklch), [None, Some(OkLch), None, None]);
+        assert_eq!(axes(ColorSpace::Srgb), [None; 4]);
+        assert_eq!(axes(ColorSpace::DisplayP3), [None; 4]);
     }
 
     #[test]
