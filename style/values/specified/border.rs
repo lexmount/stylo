@@ -4,6 +4,7 @@
 
 //! Specified types for CSS values related to borders.
 
+use crate::Zero;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::typed_om::ToTyped;
@@ -17,7 +18,6 @@ use crate::values::generics::rect::Rect;
 use crate::values::generics::size::Size2D;
 use crate::values::specified::length::{Length, NonNegativeLength, NonNegativeLengthPercentage};
 use crate::values::specified::{AllowQuirks, NonNegativeNumber, NonNegativeNumberOrPercentage};
-use crate::Zero;
 use app_units::Au;
 use cssparser::Parser;
 use std::fmt::{self, Write};
@@ -174,11 +174,8 @@ impl LineWidth {
 
 impl Parse for LineWidth {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        NonNegativeLength::from_typed_unit(context, unit).map(Self::Length)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::Length)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
@@ -234,11 +231,8 @@ impl BorderSideWidth {
 
 impl Parse for BorderSideWidth {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        LineWidth::from_typed_unit(context, unit).map(Self)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {

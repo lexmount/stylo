@@ -6,9 +6,11 @@ use crate::properties::SpecifiedUnit;
 use crate::typed_om::expression::{ConversionError, NumericNode};
 use crate::typed_om::{PerspectiveValue, TransformComponent};
 use crate::values::generics::transform::{GenericPerspectiveFunction, Matrix, Matrix3D, Transform};
+use crate::values::specified::calc::{CalcNode, CalcParseFlags, PercentageContext};
 use crate::values::specified::{
     Angle, Length, LengthPercentage, NonNegativeLength, Number, transform::TransformOperation,
 };
+use style_traits::values::specified::AllowedNumericType;
 
 pub type Expression = Vec<NumericNode>;
 
@@ -63,6 +65,91 @@ impl<'a> TypedCalculation<'a> {
             Parser::new("calc()"),
         )
     }
+
+    pub(super) fn build(
+        &self,
+        context: &ParserContext,
+        percentages: PercentageContext,
+    ) -> Option<CalcNode> {
+        CalcNode::from_typed_math(context, CalcParseFlags::new(percentages), self).ok()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operand<'a> {
+    Unit(&'a SpecifiedUnit),
+    Calculation(&'a TypedCalculation<'a>),
+}
+
+/// A literal or math expression supplied by CSS Typed OM. Grammars can try
+/// different percentage hints without touching the CSS token stream.
+#[derive(Clone, Copy)]
+pub struct NumericInput<'a> {
+    pub(crate) context: &'a ParserContext<'a>,
+    source: Operand<'a>,
+    pub(crate) range: AllowedNumericType,
+}
+
+impl<'a> NumericInput<'a> {
+    pub(crate) fn unit(context: &'a ParserContext<'a>, unit: &'a SpecifiedUnit) -> Self {
+        Self {
+            context,
+            source: Operand::Unit(unit),
+            range: AllowedNumericType::All,
+        }
+    }
+
+    pub(super) fn calculation(context: &'a ParserContext<'a>, calc: &'a TypedCalculation) -> Self {
+        Self {
+            context,
+            source: Operand::Calculation(calc),
+            range: AllowedNumericType::All,
+        }
+    }
+
+    pub(crate) fn literal(self) -> Option<&'a SpecifiedUnit> {
+        match self.source {
+            Operand::Unit(unit) => Some(unit),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn calc(self, percentages: PercentageContext) -> Option<CalcNode> {
+        let Operand::Calculation(calc) = self.source else {
+            return None;
+        };
+        calc.build(self.context, percentages)
+    }
+
+    // Literal restrictions apply before narrowing to f32, including tiny
+    // negative values. Math defers clamping to computed-value time.
+    pub(crate) fn non_negative(mut self) -> Option<Self> {
+        if self.literal().is_some_and(|v| v.value < 0.) {
+            return None;
+        }
+        self.range = AllowedNumericType::NonNegative;
+        Some(self)
+    }
+
+    pub(crate) fn at_least_one(mut self) -> Option<Self> {
+        if self.literal().is_some_and(|v| v.value < 1.) {
+            return None;
+        }
+        self.range = AllowedNumericType::AtLeastOne;
+        Some(self)
+    }
+
+    pub(crate) fn get<T: Parse>(self) -> Option<T> {
+        T::from_typed_numeric(self)
+    }
+
+    pub(crate) fn number(self, percentages: PercentageContext) -> Option<Number> {
+        if let Some(unit) = self.literal() {
+            return (unit.unit == "number").then(|| Number::new(unit.value as f32));
+        }
+        let calc = self.calc(percentages)?.into_number(self.range).ok()?;
+        Some(Number::new_calc(Box::new(calc)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, ToShmem)]
@@ -84,13 +171,12 @@ fn operand<T: Parse>(
 ) -> Option<T> {
     if let [NumericNode::Unit(v)] = nodes
         && let Some(unit) = SpecifiedUnit::for_cascade(v.value, &v.unit)
-        && let Some(value) = T::from_typed_unit(context, &unit)
+        && let Some(value) = NumericInput::unit(context, &unit).get()
     {
         return Some(value);
     }
-    TypedCalculation::parse(nodes, context, remaining, |ctx, mut input| {
-        input.parse_entirely(|p| T::parse(ctx, p)).ok()
-    })
+    let calculation = TypedCalculation::new(nodes, remaining)?;
+    NumericInput::calculation(context, &calculation).get()
 }
 
 impl TransformInput {

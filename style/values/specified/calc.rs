@@ -1021,7 +1021,7 @@ impl CalcNode {
     }
 
     #[cfg(feature = "moli")]
-    fn from_typed_math(
+    pub(crate) fn from_typed_math(
         context: &ParserContext,
         flags: CalcParseFlags,
         expression: &crate::moli_declaration_block::TypedCalculation,
@@ -1681,7 +1681,10 @@ impl CalcNode {
     }
 
     /// Tries to simplify this expression into a `<time>` value.
-    fn into_time(mut self, clamping_mode: AllowedNumericType) -> Result<CalcNumeric, ()> {
+    pub(crate) fn into_time(
+        mut self,
+        clamping_mode: AllowedNumericType,
+    ) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
         if self.numeric_type_as_calc_type()? != CalcType::Time {
@@ -1709,7 +1712,10 @@ impl CalcNode {
     }
 
     /// Tries to simplify this expression into a `CalcNumeric` value.
-    fn into_angle(mut self, clamping_mode: AllowedNumericType) -> Result<CalcNumeric, ()> {
+    pub(crate) fn into_angle(
+        mut self,
+        clamping_mode: AllowedNumericType,
+    ) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
         if self.numeric_type_as_calc_type()? != CalcType::Angle {
@@ -1724,7 +1730,10 @@ impl CalcNode {
 
     /// Tries to convert this expression into a `CalcNumeric`, keeping the
     /// AST for later evaluation at computed-value time.
-    fn into_number(mut self, clamping_mode: AllowedNumericType) -> Result<CalcNumeric, ()> {
+    pub(crate) fn into_number(
+        mut self,
+        clamping_mode: AllowedNumericType,
+    ) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
         if self.numeric_type_as_calc_type()? != CalcType::Number {
@@ -1739,7 +1748,10 @@ impl CalcNode {
 
     /// Tries to convert this expression into a `CalcNumeric`, keeping the
     /// AST for later evaluation at computed-value time.
-    fn into_percentage(mut self, clamping_mode: AllowedNumericType) -> Result<CalcNumeric, ()> {
+    pub(crate) fn into_percentage(
+        mut self,
+        clamping_mode: AllowedNumericType,
+    ) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
         if self.numeric_type_as_calc_type()? != CalcType::Percentage {

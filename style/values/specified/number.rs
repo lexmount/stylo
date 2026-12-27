@@ -181,11 +181,8 @@ impl ToTyped for Number {
 
 impl Parse for Number {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        _context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        (unit.unit == "number").then(|| Self::new(unit.value as f32))
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.number(PercentageContext::not_allowed())
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
@@ -376,14 +373,8 @@ pub type NonNegativeNumber = NonNegative<Number>;
 
 impl Parse for NonNegativeNumber {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        if unit.value < 0. {
-            return None;
-        }
-        Number::from_typed_unit(context, unit).map(NonNegative)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.non_negative()?.get().map(NonNegative)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
@@ -551,12 +542,15 @@ impl Integer {
 
 impl Parse for Integer {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        _context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        let value = unit.value as CSSInteger;
-        (unit.unit == "number" && f64::from(value) == unit.value).then(|| Self::new(value))
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        let Some(unit) = input.literal() else {
+            let node = input.calc(PercentageContext::not_allowed())?;
+            let calc = node.into_number(input.range).ok()?;
+            return Some(Self(NumericUnion::boxed(Box::new(calc))));
+        };
+        // cssparser saturates integer tokens at the CSSInteger bounds.
+        (unit.unit == "number" && unit.value.fract() == 0.)
+            .then(|| Self::new(unit.value as CSSInteger))
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {

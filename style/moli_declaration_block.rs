@@ -28,7 +28,7 @@ mod expressions;
 #[cfg(feature = "moli")]
 pub(crate) use expressions::TypedCalculation;
 #[cfg(feature = "moli")]
-pub use expressions::{Expression, TransformInput};
+pub use expressions::{Expression, NumericInput, TransformInput};
 #[cfg(feature = "moli")]
 mod typed;
 #[cfg(feature = "moli")]

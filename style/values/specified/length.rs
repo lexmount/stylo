@@ -1255,11 +1255,13 @@ impl Length {
 
 impl Parse for Length {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        NoCalcLength::parse_dimension_with_context(context, unit.value as f32, &unit.unit)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        let Some(unit) = input.literal() else {
+            let node = input.calc(PercentageContext::not_allowed())?;
+            let calc = node.into_length(input.range).ok()?;
+            return Some(Self::new_calc(Box::new(calc)));
+        };
+        NoCalcLength::parse_dimension_with_context(input.context, unit.value as f32, &unit.unit)
             .ok()
             .map(Self::new)
     }
@@ -1328,14 +1330,8 @@ pub type NonNegativeLength = NonNegative<Length>;
 
 impl Parse for NonNegativeLength {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        if unit.value < 0. {
-            return None;
-        }
-        Length::from_typed_unit(context, unit).map(NonNegative)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.non_negative()?.get().map(NonNegative)
     }
 
     #[inline]
@@ -1419,16 +1415,21 @@ impl From<computed::Percentage> for LengthPercentage {
 
 impl Parse for LengthPercentage {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        if unit.unit == "percent" {
-            return Some(Self::Percentage(NoCalcPercentage::new(
-                (unit.value / 100.) as f32,
-            )));
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        if let Some(unit) = input.literal() {
+            if unit.unit == "percent" {
+                return Some(Self::Percentage(NoCalcPercentage::new(
+                    (unit.value / 100.) as f32,
+                )));
+            }
+            return input.get::<Length>().map(Into::into);
         }
-        Length::from_typed_unit(context, unit).map(Into::into)
+        let hint = PercentageContext::allowed_with_hint(crate::typed_om::NumericBaseType::Length);
+        let calc = input
+            .calc(hint)?
+            .into_length_or_percentage(input.range)
+            .ok()?;
+        Some(Self::Calc(Box::new(calc)))
     }
 
     #[inline]
@@ -1719,14 +1720,8 @@ impl From<NoCalcLength> for NonNegativeLengthPercentage {
 
 impl Parse for NonNegativeLengthPercentage {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        if unit.value < 0. {
-            return None;
-        }
-        LengthPercentage::from_typed_unit(context, unit).map(NonNegative)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.non_negative()?.get().map(NonNegative)
     }
 
     #[inline]
@@ -1799,11 +1794,8 @@ pub type Size = GenericSize<NonNegativeLengthPercentage>;
 
 impl Parse for Size {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        NonNegativeLengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::LengthPercentage)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
@@ -1993,11 +1985,8 @@ pub type MaxSize = GenericMaxSize<NonNegativeLengthPercentage>;
 
 impl Parse for MaxSize {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        NonNegativeLengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::LengthPercentage)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
@@ -2079,11 +2068,8 @@ impl Margin {
 
 impl Parse for Margin {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        LengthPercentage::from_typed_unit(context, unit).map(Self::LengthPercentage)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.get().map(Self::LengthPercentage)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {

@@ -2,7 +2,7 @@
 use super::{Expression, OpaqueValue, StyleMapValue, TypedCalculation};
 use crate::color::component::{ColorComponent, ColorComponentType};
 use crate::color::parsing::{
-    self, ChannelKeyword, ColorParser, NumberOrAngleComponent, NumberOrPercentageComponent,
+    self, ColorParser, NumberOrAngleComponent, NumberOrPercentageComponent,
 };
 use crate::color::{
     AbsoluteColor, ColorFunction, ColorSpace, LAB_AB, LCH_CHROMA, OKLAB_AB, OKLCH_CHROMA,
@@ -241,12 +241,9 @@ fn channel<T: ColorComponentType>(
 ) -> Option<ColorComponent<T>> {
     match value {
         ColorChannel::None => Some(ColorComponent::None),
-
         ColorChannel::Math(nodes) => {
-            TypedCalculation::parse(nodes, context, remaining, |ctx, mut input| {
-                ColorComponent::parse(ctx, &mut input, false, ChannelKeyword::empty(), percentages)
-                    .ok()
-            })
+            let calculation = TypedCalculation::new(nodes, remaining)?;
+            ColorComponent::from_calc(calculation.build(context, percentages)?).ok()
         },
         v => unit(v).map(ColorComponent::Value),
     }

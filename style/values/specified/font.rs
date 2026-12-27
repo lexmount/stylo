@@ -1211,11 +1211,10 @@ impl FontSize {
 
 impl Parse for FontSize {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        NonNegativeLengthPercentage::from_typed_unit(context, unit).map(|v| Self::Length(v.0))
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input
+            .get::<NonNegativeLengthPercentage>()
+            .map(|v| Self::Length(v.0))
     }
 
     /// <length> | <percentage> | <absolute-size> | <relative-size>
@@ -2141,14 +2140,13 @@ fn parse_line_height_number(
 
 impl Parse for LineHeight {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        if unit.unit == "number" {
-            return NonNegativeNumber::from_typed_unit(context, unit).map(Self::Number);
-        }
-        NonNegativeLengthPercentage::from_typed_unit(context, unit).map(Self::Length)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        let hint = PercentageContext::allowed_with_hint(NumericBaseType::Length);
+        input
+            .non_negative()?
+            .number(hint)
+            .map(|n| Self::Number(NonNegative(n)))
+            .or_else(|| input.get().map(Self::Length))
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {

@@ -4,16 +4,16 @@
 
 //! Specified time values.
 
+use crate::Zero;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use crate::typed_om::{NumericType, NumericValue, ToTyped, TypedValue, UnitValue};
+use crate::values::CSSFloat;
 use crate::values::computed::time::Time as ComputedTime;
 use crate::values::computed::{Context, ToComputedValue};
 use crate::values::specified::calc::{CalcNode, CalcNumeric, Leaf, PercentageContext};
 use crate::values::tagged_numeric::{NumericUnion, Unpacked};
-use crate::values::CSSFloat;
-use crate::Zero;
-use cssparser::{match_ignore_ascii_case, Parser, Token};
+use cssparser::{Parser, Token, match_ignore_ascii_case};
 use std::fmt::{self, Write};
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{
@@ -307,10 +307,12 @@ impl ToComputedValue for Time {
 
 impl Parse for Time {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        _context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        let Some(unit) = input.literal() else {
+            let node = input.calc(PercentageContext::not_allowed())?;
+            let calc = node.into_time(input.range).ok()?;
+            return Some(Self::new_calc(Box::new(calc)));
+        };
         NoCalcTime::parse_dimension(unit.value as f32, &unit.unit)
             .ok()
             .map(Self::new)

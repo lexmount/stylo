@@ -175,14 +175,8 @@ impl AnimationDuration {
 
 impl Parse for AnimationDuration {
     #[cfg(feature = "moli")]
-    fn from_typed_unit(
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<Self> {
-        if unit.value < 0. {
-            return None;
-        }
-        Time::from_typed_unit(context, unit).map(Self::Time)
+    fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
+        input.non_negative()?.get().map(Self::Time)
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
