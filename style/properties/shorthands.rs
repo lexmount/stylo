@@ -2372,8 +2372,10 @@ pub mod background {
                 background_position_x.push(position.horizontal);
                 background_position_y.push(position.vertical);
             } else {
-                background_position_x.push(PositionComponent::zero());
-                background_position_y.push(PositionComponent::zero());
+                background_position_x
+                    .push(background_position_x::single_value::get_initial_specified_value());
+                background_position_y
+                    .push(background_position_y::single_value::get_initial_specified_value());
             }
             if let Some(bg_image) = image {
                 background_image.push(bg_image);

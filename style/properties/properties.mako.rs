@@ -980,6 +980,32 @@ impl LonghandId {
         (PARSE_PROPERTY[self as usize])(context, input)
     }
 
+    /// Convert a color through the destination's specified type.
+    #[cfg(feature = "moli")]
+    fn from_typed_color(self, color: crate::values::specified::Color) -> Option<PropertyDeclaration> {
+        use crate::values::generics::{color::{CaretColor, ColorOrAuto}, svg::{SVGPaint, SVGPaintKind, TextDecorationPaint}};
+        use crate::values::specified::ColorPropertyValue;
+        let paint = |color| SVGPaint { kind: SVGPaintKind::Color(color), ..Default::default() };
+        <%
+            color_types = {
+                "Color": "color",
+                "ColorPropertyValue": "ColorPropertyValue(color)",
+                "ColorOrAuto": "ColorOrAuto::Color(color)",
+                "color::CaretColor": "CaretColor(ColorOrAuto::Color(color))",
+                "SVGPaint": "paint(color)",
+                "TextDecorationPaint": "TextDecorationPaint::Paint(paint(color))",
+            }
+        %>
+        Some(match self {
+            % for p in data.longhands:
+            % if p.predefined_type in color_types and not p.vector:
+            Self::${p.camel_case} => PropertyDeclaration::${p.camel_case}(${color_types[p.predefined_type]}.maybe_boxed()),
+            % endif
+            % endfor
+            _ => return None,
+        })
+    }
+
     /// Project one CSSImageValue through the destination image grammar.
     #[cfg(feature = "moli")]
     pub(crate) fn from_typed_image(
@@ -1106,6 +1132,44 @@ pub enum ShorthandId {
 }
 
 type ComputedLonghandsSerializer = fn(&[String], &mut CssStringWriter) -> fmt::Result;
+
+#[cfg(feature = "moli")]
+impl NonCustomPropertyId {
+    /// A lone color supplies every color component of a shorthand. Omitted
+    /// components use their specified defaults and the usual expansion rules.
+    pub(crate) fn from_typed_color(
+        self,
+        context: &ParserContext,
+        color: crate::values::specified::Color,
+    ) -> Option<SourcePropertyDeclaration> {
+        let mut declarations = SourcePropertyDeclaration::default();
+        match self.longhand_or_shorthand() {
+            Ok(id) => declarations.push(id.from_typed_color(color)?),
+            % for sh in data.shorthands:
+            % if sh.ident != "all" and any(p.predefined_type == "Color" for p in sh.sub_properties):
+            Err(ShorthandId::${sh.camel_case}) => shorthands::${sh.ident}::Longhands {
+                % for p in sh.sub_properties:
+                % if p.predefined_type == "Color":
+                ${p.ident}: color.clone().maybe_boxed(),
+                % elif p.vector:
+                ${p.ident}: longhands::${p.ident}::SpecifiedValue(
+                    vec![longhands::${p.ident}::single_value::get_initial_specified_value()].into()
+                ).maybe_boxed(),
+                % else:
+                ${p.ident}: longhands::${p.ident}::get_initial_specified_value().maybe_boxed(),
+                % endif
+                % endfor
+            }.expand(&mut declarations, context),
+            % endif
+            % endfor
+            Err(_) => return None,
+        }
+        if let Some(counters) = context.use_counters {
+            counters.non_custom_properties.record(self);
+        }
+        Some(declarations)
+    }
+}
 
 impl ShorthandId {
     /// Get the longhand ids that form this shorthand.

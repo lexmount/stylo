@@ -6,6 +6,7 @@ use crate::derives::ToShmem;
 use crate::properties::{CSSWideKeyword, SpecifiedUnit};
 use crate::typed_om::expression::{MathOperator, NumericNode, NumericUnit};
 use crate::typed_om::{ImageValue, NumericValue, TypedValue};
+use crate::values::specified::color::{Color, SystemColor};
 use servo_arc::Arc;
 use std::ops::ControlFlow;
 
@@ -47,11 +48,17 @@ pub enum TypedInput {
     Text(String),
     Opaque(Arc<OpaqueValue>),
     Unparsed(String),
+    /// The only segment is a variable reference with no fallback.
+    VariableReference(String),
     Keyword(String),
-    Unit { value: f64, unit: String },
+    Unit {
+        value: f64,
+        unit: String,
+    },
     Math(Expression),
     Transform(Vec<TransformInput>),
     Image(Arc<ImageValue>),
+    Color(Box<TypedColor<ColorChannel>>),
 }
 
 impl ParsedCssomProperty {
@@ -146,15 +153,43 @@ impl ParsedCssomProperty {
                 Self::parse_input(property.clone(), Some(input), false, ctx)
             })
         };
-        let single = |decl| Self {
+        let prepared = |declarations| Self {
             property: property.clone(),
             importance: Importance::Normal,
-            declarations: SourcePropertyDeclaration::with_one(decl),
+            declarations,
             specified_items: Vec::new(),
+        };
+        let single = |decl| prepared(SourcePropertyDeclaration::with_one(decl));
+        let color = |value| {
+            property
+                .non_custom_id()?
+                .from_typed_color(context, value)
+                .map(prepared)
         };
         match input {
             TypedInput::Opaque(value) => value.prepare(property, context),
             TypedInput::Text(text) => Self::parse_typed_text(property.clone(), text, context),
+            TypedInput::VariableReference(name) => {
+                use crate::custom_properties::VariableValue;
+                use crate::properties::{CustomDeclaration, CustomDeclarationValue};
+                let value = VariableValue::variable_reference(name, context.url_data)?;
+                let mut declarations = SourcePropertyDeclaration::default();
+                match property {
+                    PropertyId::Custom(name) => {
+                        declarations.push(PropertyDeclaration::Custom(CustomDeclaration {
+                            name: name.clone(),
+                            value: CustomDeclarationValue::Unparsed(Arc::new(value)),
+                        }))
+                    },
+                    PropertyId::NonCustom(id) => {
+                        declarations.push_with_variables(id.longhand_or_shorthand(), value);
+                        if let Some(counters) = context.use_counters {
+                            counters.non_custom_properties.record(*id);
+                        }
+                    },
+                }
+                Some(prepared(declarations))
+            },
             TypedInput::Unparsed(text) => {
                 let parsed = parse(text)?;
                 (matches!(property, PropertyId::Custom(_)) || parsed.has_unresolved_value())
@@ -217,6 +252,16 @@ impl ParsedCssomProperty {
                         None => parse(wide.to_str()),
                     };
                 }
+                // CSSColorValue.parse returns keywords for these colors. A property
+                // read may still reify a system color as an opaque CSSStyleValue.
+                let named = if keyword.eq_ignore_ascii_case("currentcolor") {
+                    Some(Color::CurrentColor)
+                } else {
+                    SystemColor::from_ident(keyword).ok().map(Color::System)
+                };
+                if let Some(parsed) = named.and_then(color) {
+                    return Some(parsed);
+                }
                 // Custom identifiers are supplied unescaped by CSSKeywordValue.
                 let mut text = String::new();
                 cssparser::serialize_identifier(keyword, &mut text).ok()?;
@@ -268,6 +313,7 @@ impl ParsedCssomProperty {
                 }
                 Some(parsed)
             },
+            TypedInput::Color(input) => color(input.specified(context, remaining)?),
             TypedInput::Image(image) => property
                 .longhand_id()?
                 .from_typed_image(context, image)
@@ -471,6 +517,27 @@ mod tests {
         }
         let none = ImageValue::Specified(crate::values::specified::Image::None);
         assert!(write("background-image", &[TypedInput::Image(Arc::new(none))]).is_none());
+    }
+
+    #[test]
+    fn standalone_variables_match_pending_declarations() {
+        with_detached_style_context(|context| {
+            for property in ["--x", "width", "-webkit-transform", "margin", "all"] {
+                let write = |input| {
+                    ParsedCssomProperty::from_typed(property, &[input], false, None, context)
+                };
+                let direct = write(TypedInput::VariableReference("--a b".into())).unwrap();
+                let parsed = write(TypedInput::Unparsed(r"var(--a\ b)".into())).unwrap();
+                assert_eq!(direct.value(), parsed.value(), "{property}");
+                assert_eq!(direct.affected_names(), parsed.affected_names());
+                assert_eq!(direct.has_unresolved_value(), parsed.has_unresolved_value());
+                assert_eq!(
+                    direct.declarations.declarations, parsed.declarations.declarations,
+                    "{property}"
+                );
+                assert!(write(TypedInput::VariableReference("--".into())).is_none());
+            }
+        });
     }
 
     #[test]
