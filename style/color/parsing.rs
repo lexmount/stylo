@@ -9,9 +9,9 @@
 use std::fmt::Write;
 
 use super::{
+    AbsoluteColor,
     color_function::ColorFunction,
     component::{ColorComponent, ColorComponentType},
-    AbsoluteColor,
 };
 use crate::derives::*;
 use crate::typed_om::{NumericBaseType, NumericType};
@@ -19,7 +19,7 @@ use crate::{
     parser::{Parse, ParserContext},
     values::{
         computed::Color as ComputedColor,
-        generics::{calc::CalcType, Optional},
+        generics::{Optional, calc::CalcType},
         specified::{
             angle::NoCalcAngle,
             calc::{Leaf, PercentageContext},
@@ -28,8 +28,9 @@ use crate::{
     },
 };
 use cssparser::{
-    color::{parse_hash_color, PredefinedColorSpace, OPAQUE},
-    match_ignore_ascii_case, CowRcStr, Parser, Token,
+    CowRcStr, Parser, Token,
+    color::{OPAQUE, PredefinedColorSpace, parse_hash_color},
+    match_ignore_ascii_case,
 };
 use style_traits::{CssWriter, ParseError, StyleParseErrorKind, ToCss};
 
@@ -198,21 +199,28 @@ pub fn parse_color_with(
         Token::Function(ref name) => {
             let name = name.clone();
             return input.parse_nested_block(|arguments| {
-                let color_function = parse_color_function(context, name, arguments)?;
-                if !color_function.has_origin_color() {
-                    if let Ok(ComputedColor::Absolute(resolved)) =
-                        color_function.to_computed_color(None)
-                    {
-                        return Ok(SpecifiedColor::from_absolute_color(resolved));
-                    }
+                #[cfg(feature = "moli")]
+                if let Some(crate::parser::TypedOperand::Color(color)) = context.typed_operand {
+                    debug_assert!(name == "rgb" && arguments.is_exhausted());
+                    return Ok(color.clone());
                 }
-                // Preserve the color as it was parsed.
-                Ok(SpecifiedColor::ColorFunction(Box::new(color_function)))
+                Ok(parse_color_function(context, name, arguments)?.into_specified_color())
             });
         },
         _ => Err(()),
     }
     .map_err(|()| ParseError::unexpected_token())
+}
+
+impl ColorFunction<SpecifiedColor> {
+    pub(crate) fn into_specified_color(self) -> SpecifiedColor {
+        if !self.has_origin_color()
+            && let Ok(ComputedColor::Absolute(resolved)) = self.to_computed_color(None)
+        {
+            return SpecifiedColor::from_absolute_color(resolved);
+        }
+        SpecifiedColor::ColorFunction(Box::new(self))
+    }
 }
 
 /// Parse one of the color functions: rgba(), lab(), color(), etc.

@@ -1230,7 +1230,7 @@ impl CalcNode {
     ) -> Result<Self, ParseError> {
         input.parse_nested_block(|input| {
             #[cfg(feature = "moli")]
-            if let Some(nodes) = context.typed_math {
+            if let Some(crate::parser::TypedOperand::Math(nodes)) = context.typed_operand {
                 return Self::from_typed_math(context, flags, nodes);
             }
             macro_rules! require_consistent_type {

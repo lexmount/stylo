@@ -20,6 +20,10 @@ use crate::{
 };
 
 #[cfg(feature = "moli")]
+mod colors;
+#[cfg(feature = "moli")]
+pub use colors::{ColorChannel, ColorInput};
+#[cfg(feature = "moli")]
 mod expressions;
 #[cfg(feature = "moli")]
 pub(crate) use expressions::TypedCalculation;

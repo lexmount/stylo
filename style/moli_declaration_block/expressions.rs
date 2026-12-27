@@ -59,7 +59,7 @@ impl<'a> TypedCalculation<'a> {
     ) -> Option<T> {
         let calculation = Self::new(nodes, remaining)?;
         parse(
-            &context.with_typed_math(&calculation),
+            &context.with_typed_operand(&crate::parser::TypedOperand::Math(calculation)),
             Parser::new("calc()"),
         )
     }

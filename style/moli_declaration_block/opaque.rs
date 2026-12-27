@@ -24,6 +24,15 @@ impl OpaqueValue {
         Self(Contents::Longhand(declaration.typed_item_at(index)))
     }
 
+    /// Keep an unresolved CSSColorValue.parse() result bound to the color
+    /// property without serializing its context-dependent functions.
+    pub fn color(color: crate::values::specified::Color) -> Self {
+        use crate::values::specified::ColorPropertyValue;
+        Self(Contents::Longhand(PropertyDeclaration::Color(
+            ColorPropertyValue(color),
+        )))
+    }
+
     /// Registered custom properties and compatibility values without a
     /// declaration still need the destination grammar on write.
     pub fn text(text: String) -> Self {

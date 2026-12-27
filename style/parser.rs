@@ -68,13 +68,20 @@ impl NestingContext {
     }
 }
 
+/// Payload of the single function token in a Typed OM write. Keep this
+/// borrowed so backtracking can retry productions without consuming it.
+#[cfg(feature = "moli")]
+pub(crate) enum TypedOperand<'a> {
+    Math(crate::moli_declaration_block::TypedCalculation<'a>),
+    Color(crate::values::specified::Color),
+}
+
 /// The data that the parser needs from outside in order to parse a stylesheet.
 #[cfg_attr(feature = "moli", derive(Clone))]
 pub struct ParserContext<'a> {
-    /// Native operands of the single math function being assigned via Typed OM.
-    /// Scoped to a fresh context so parser backtracking sees the same operands.
+    /// Native value available only while parsing a typed assignment.
     #[cfg(feature = "moli")]
-    pub(crate) typed_math: Option<&'a crate::moli_declaration_block::TypedCalculation<'a>>,
+    pub(crate) typed_operand: Option<&'a TypedOperand<'a>>,
     /// Source property and next random() occurrence, before shorthand expansion.
     pub(crate) random_index: std::cell::Cell<(u16, u32)>,
     /// The `Origin` of the stylesheet, whether it's a user, author or
@@ -114,7 +121,7 @@ impl<'a> ParserContext<'a> {
     ) -> Self {
         Self {
             #[cfg(feature = "moli")]
-            typed_math: None,
+            typed_operand: None,
             random_index: Default::default(),
             stylesheet_origin,
             url_data,
@@ -129,12 +136,12 @@ impl<'a> ParserContext<'a> {
     }
 
     #[cfg(feature = "moli")]
-    pub(crate) fn with_typed_math<'b>(
+    pub(crate) fn with_typed_operand<'b>(
         &'b self,
-        nodes: &'b crate::moli_declaration_block::TypedCalculation<'b>,
+        operand: &'b TypedOperand<'b>,
     ) -> ParserContext<'b> {
         ParserContext {
-            typed_math: Some(nodes),
+            typed_operand: Some(operand),
             attr_tainted_regions: Default::default(),
             ..self.clone()
         }

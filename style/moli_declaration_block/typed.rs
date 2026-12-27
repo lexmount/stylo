@@ -57,6 +57,7 @@ pub enum TypedInput {
     Math(Expression),
     Transform(Vec<TransformInput>),
     Image(Arc<ImageValue>),
+    Color(Box<ColorInput>),
 }
 
 impl ParsedCssomProperty {
@@ -298,6 +299,18 @@ impl ParsedCssomProperty {
                     });
                 }
                 Some(parsed)
+            },
+            TypedInput::Color(input) => {
+                // Only a <color> production can consume this otherwise invalid
+                // token. Shorthands and longhands keep their normal rule checks.
+                let color =
+                    crate::parser::TypedOperand::Color(input.specified(context, remaining)?);
+                Self::parse_input(
+                    property.clone(),
+                    Some(Parser::new("rgb()")),
+                    false,
+                    &context.with_typed_operand(&color),
+                )
             },
             TypedInput::Image(image) => property
                 .longhand_id()?
