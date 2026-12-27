@@ -224,6 +224,59 @@ mod tests {
     }
 
     #[test]
+    fn repeat_keyword_objects_do_not_change_css_text_or_opaque_pairs() {
+        use crate::moli_declaration_block::{StyleMapValue, property_value_by_id};
+        use crate::typed_om::TypedValue;
+        use std::ops::ControlFlow;
+
+        let name = "border-image-repeat";
+        let id = PropertyId::parse_enabled_for_all_content(name).unwrap();
+        let read = |block: &PropertyDeclarationBlock| {
+            let mut values = Vec::new();
+            let _ = block
+                .cssom_declaration(&id)
+                .unwrap()
+                .visit_style_values(block, &mut |value| {
+                    values.push(value);
+                    ControlFlow::Continue(())
+                });
+            assert_eq!(values.len(), 1);
+            values.pop().unwrap()
+        };
+        let mut block = PropertyDeclarationBlock::new();
+        for keyword in ["stretch", "repeat", "round", "space"] {
+            let input = TypedInput::Keyword(keyword.into());
+            assert!(set(&mut block, name, &[input]));
+            assert_eq!(property_value_by_id(&block, &id), keyword);
+            assert!(
+                matches!(read(&block), StyleMapValue::Typed(TypedValue::Keyword(k)) if k.0 == keyword)
+            );
+
+            // Even an identical CSSOM assignment drops the object origin.
+            assert!(set_css(&mut block, name, keyword));
+            assert!(matches!(read(&block), StyleMapValue::Opaque(_)));
+        }
+        for text in ["space round", "round round"] {
+            assert!(set(&mut block, name, &[TypedInput::Text(text.into())]));
+            assert!(matches!(read(&block), StyleMapValue::Opaque(_)));
+        }
+        with_detached_style_context(|context| {
+            for text in ["space round", "auto", "repeat()"] {
+                assert!(
+                    ParsedCssomProperty::from_typed(
+                        name,
+                        &[TypedInput::Keyword(text.into())],
+                        false,
+                        None,
+                        context
+                    )
+                    .is_none()
+                );
+            }
+        });
+    }
+
+    #[test]
     fn range_restricted_units_keep_their_root_calculation() {
         let mut block = PropertyDeclarationBlock::new();
         for n in [-1., -1.1234567891234567] {

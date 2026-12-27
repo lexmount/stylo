@@ -371,6 +371,7 @@ impl Parse for BorderSpacing {
     ToResolvedValue,
     ToShmem,
 )]
+#[cfg_attr(feature = "moli", derive(ToTyped))]
 #[repr(u8)]
 pub enum BorderImageRepeatKeyword {
     Stretch,
