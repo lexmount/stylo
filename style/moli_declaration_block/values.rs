@@ -11,6 +11,7 @@ use std::ops::ControlFlow;
 
 /// An independently bindable item, before allocating an object in a JS realm.
 pub enum StyleMapValue {
+    Color(TypedColor),
     Typed(TypedValue),
     SpecifiedCalculation(NumericValue),
     Specified(SpecifiedInput),
