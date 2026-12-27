@@ -382,6 +382,27 @@ mod tests {
     }
 
     #[test]
+    fn typed_literals_respect_endpoints_before_narrowing() {
+        static_prefs::set_pref!("layout.grid.enabled", true);
+        with_detached_style_context(|ctx| {
+            let accepts = |name, value, unit: &str| {
+                PropertyId::parse(name, ctx)
+                    .unwrap()
+                    .longhand_id()
+                    .unwrap()
+                    .from_typed_unit(ctx, &SpecifiedUnit::new(value, unit.into()))
+                    .is_some()
+            };
+            assert!(accepts("font-weight", 1., "number"));
+            assert!(accepts("font-weight", 1000., "number"));
+            assert!(!accepts("font-weight", 0.99999999, "number"));
+            assert!(!accepts("font-weight", 1000.00001, "number"));
+            assert!(accepts("grid-template-columns", 0., "fr"));
+            assert!(!accepts("grid-template-columns", -0., "fr"));
+        });
+    }
+
+    #[test]
     fn native_math_and_css_agree_for_each_numeric_longhand() {
         use crate::properties::NonCustomPropertyId;
 
