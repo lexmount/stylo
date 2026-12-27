@@ -266,37 +266,72 @@ fn literal(
 
 /// Recover the double from a validated cssparser token, including escaped units.
 pub(super) fn literal_value(token: &Token, raw: &str, unit: &str) -> Option<(f64, usize)> {
-    let (number, divisor) = match token {
-        Token::Number { value, .. } if unit == "number" || *value == 0. => (raw, 1.),
-        Token::Percentage { .. } if matches!(unit, "percent" | "number") => (
+    let (number, divisor, integer) = match token {
+        Token::Number {
+            value, int_value, ..
+        } if unit == "number" || *value == 0. => (raw, 1., int_value),
+        Token::Percentage { int_value, .. } if matches!(unit, "percent" | "number") => (
             raw.strip_suffix('%')?,
             if unit == "number" { 100. } else { 1. },
+            int_value,
         ),
-        Token::Dimension { unit: suffix, .. } if suffix.eq_ignore_ascii_case(unit) => {
+        Token::Dimension {
+            unit: suffix,
+            int_value,
+            ..
+        } if suffix.eq_ignore_ascii_case(unit) => {
             // CSS escapes in the dimension can start in the middle of its
             // alphabetic unit. Exponents are part of the numeric token.
-            let number = raw.strip_suffix(suffix.as_ref()).or_else(|| {
-                Some(
-                    raw.split_once('\\')?
-                        .0
-                        .trim_end_matches(|c: char| c.is_ascii_alphabetic()),
-                )
-            })?;
-            (number, 1.)
+            let number = match raw.split_once('\\') {
+                Some((prefix, _)) => prefix.trim_end_matches(|c: char| c.is_ascii_alphabetic()),
+                None => raw.strip_suffix(suffix.as_ref())?,
+            };
+            (number, 1., int_value)
         },
         _ => return None,
     };
-    let value = number
-        .parse::<f64>()
-        .ok()?
-        .clamp(f32::MIN as f64, f32::MAX as f64)
-        / divisor;
+    // cssparser saturates int_value and loses the sign of zero. All other
+    // integers are already exact, even when the token's f32 was rounded.
+    let value = match *integer {
+        Some(0) if number.starts_with('-') => -0.,
+        Some(n) if !matches!(n, i32::MIN | i32::MAX) => f64::from(n),
+        _ => number
+            .parse::<f64>()
+            .ok()?
+            .clamp(f32::MIN as f64, f32::MAX as f64),
+    } / divisor;
     Some((value, number.len()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_tokens_retain_precision_and_sign() {
+        for (raw, unit, expected, len) in [
+            ("16777217", "number", 16777217_f64, 8),
+            ("-0", "number", -0., 2),
+            ("-0%", "percent", -0., 2),
+            ("+25%", "number", 0.25, 3),
+            ("16777217%", "percent", 16777217., 8),
+            (r"16777217p\78", "px", 16777217., 8),
+            (r"16777217\px", "px", 16777217., 8),
+            (r"2147483648\px", "px", 2147483648., 10),
+            (r"1.2345678901\px", "px", 1.2345678901, 12),
+            ("-2147483649deg", "deg", -2147483649., 11),
+            ("2147483648", "number", 2147483648., 10),
+            ("1.2345678901e1", "number", 12.345678901, 14),
+        ] {
+            let mut input = Parser::new(raw);
+            let (value, digits) = literal_value(input.next().unwrap(), raw, unit).unwrap();
+            assert_eq!(
+                (value.to_bits(), digits),
+                (expected.to_bits(), len),
+                "{raw}"
+            );
+        }
+    }
 
     #[test]
     fn exact_tokens_belong_only_to_reified_scalar_items() {
