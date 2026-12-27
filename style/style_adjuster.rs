@@ -155,6 +155,28 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
     }
 
+    /// Outside MathML the math inner display type computes to flow, including
+    /// on pseudo-elements of a MathML element.
+    /// <https://w3c.github.io/mathml-core/#new-display-math-value>
+    #[cfg(feature = "moli")]
+    fn adjust_for_math_display<E: TElement>(&mut self, element: Option<E>) {
+        use crate::values::specified::box_::{DisplayInside, DisplayOutside};
+
+        let display = self.style.get_box().clone_display();
+        if display.inside() != DisplayInside::Math
+            || (self.style.pseudo.is_none() && element.is_some_and(|e| e.is_mathml_element()))
+        {
+            return;
+        }
+        self.style
+            .mutate_box()
+            .set_display(if display.outside() == DisplayOutside::Inline {
+                Display::Inline
+            } else {
+                Display::Block
+            });
+    }
+
     /// -webkit-box with line-clamp and vertical orientation gets turned into
     /// flow-root at computed-value time.
     ///
@@ -1080,6 +1102,8 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             self.adjust_for_fieldset_content();
             self.adjust_for_text_control_editing_root();
         }
+        #[cfg(feature = "moli")]
+        self.adjust_for_math_display(element);
         self.adjust_for_top_layer();
         self.blockify_if_necessary(layout_parent_style, element);
         self.adjust_for_webkit_line_clamp();

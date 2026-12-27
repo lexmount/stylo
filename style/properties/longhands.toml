@@ -33,6 +33,7 @@
 #   keyword                     - A dictionary with:
 #     values                 - Space separated list of valid values
 #     extra_gecko_values
+#     extra_moli_values      - Additional Servo keywords for the moli feature
 #     gecko_enum_prefix
 #     gecko_constant_prefix
 #     custom_consts - map with name -> enum mapping
@@ -3823,6 +3824,7 @@ servo_restyle_damage = "rebuild_box"
 [font-variant-caps.keyword]
 values = ["normal", "small-caps"]
 extra_gecko_values = ["all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"]
+extra_moli_values = ["all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"]
 gecko_constant_prefix = "NS_FONT_VARIANT_CAPS"
 
 [font-kerning]
@@ -4044,7 +4046,7 @@ struct = "inherited_text"
 spec = "https://drafts.csswg.org/css-text-4/#text-wrap-style"
 animation_type = "discrete"
 affects = "layout"
-keyword = { values = ["auto", "stable", "balance"] }
+keyword = { values = ["auto", "stable", "balance"], extra_moli_values = ["pretty"] }
 
 [list-style-position]
 struct = "list"

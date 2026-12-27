@@ -286,6 +286,8 @@ pub enum PointerEvents {
     Fill,
     Stroke,
     All,
+    #[cfg(feature = "moli")]
+    BoundingBox,
 }
 
 /// Internal property to represent the inert attribute state:
