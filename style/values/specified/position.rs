@@ -333,13 +333,6 @@ impl<S: Side> ToComputedValue for PositionComponent<S> {
     }
 }
 
-impl<S: Side> PositionComponent<S> {
-    /// The initial specified value of a position component, i.e. the start side.
-    pub fn initial_specified_value() -> Self {
-        PositionComponent::Side(S::start(), None)
-    }
-}
-
 /// https://drafts.csswg.org/css-anchor-position-1/#propdef-anchor-name
 #[derive(
     Animate,

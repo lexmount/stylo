@@ -664,27 +664,35 @@ pub mod ${property.ident} {
             % if shorthand.name == "-webkit-mask-box-image":
             crate::properties::shorthands::${shorthand.ident}::parse_parts(declarations, context, input)
             % else:
-            #[allow(unused_imports)]
-            use crate::properties::{NonCustomPropertyId, LonghandId};
             % if not shorthand.kind and "IS_LEGACY_SHORTHAND" not in shorthand.flags:
             use crate::properties::shorthands::${shorthand.ident}::parse_value;
             % endif
-            input.parse_entirely(|input| parse_value(context, input)).map(|longhands| {
+            let longhands = input.parse_entirely(|input| parse_value(context, input))?;
+            longhands.expand(declarations, context);
+            Ok(())
+            % endif
+        }
+
+        % if shorthand.name != "-webkit-mask-box-image":
+        impl Longhands {
+            pub(crate) fn expand(self, declarations: &mut SourcePropertyDeclaration, _context: &ParserContext) {
+                #[allow(unused_imports)]
+                use crate::properties::{NonCustomPropertyId, LonghandId};
                 % for sub_property in shorthand.sub_properties:
                 % if sub_property.may_be_disabled_in(shorthand, engine):
                 if NonCustomPropertyId::from(LonghandId::${sub_property.camel_case})
-                    .allowed_in_ignoring_rule_type(context) {
+                    .allowed_in_ignoring_rule_type(_context) {
                 % endif
                     declarations.push(PropertyDeclaration::${sub_property.camel_case}(
-                        longhands.${sub_property.ident}
+                        self.${sub_property.ident}
                     ));
                 % if sub_property.may_be_disabled_in(shorthand, engine):
                 }
                 % endif
                 % endfor
-            })
-            % endif
+            }
         }
+        % endif
 
         /// Try to serialize a given shorthand to a string.
         pub fn to_css(declarations: &[&PropertyDeclaration], dest: &mut style_traits::CssStringWriter) -> fmt::Result {
