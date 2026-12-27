@@ -6,6 +6,7 @@ use crate::derives::ToShmem;
 use crate::properties::{CSSWideKeyword, SpecifiedUnit};
 use crate::typed_om::expression::{MathOperator, NumericNode, NumericUnit};
 use crate::typed_om::{ImageValue, NumericValue, TypedValue};
+use crate::values::specified::color::{Color, SystemColor};
 use servo_arc::Arc;
 use std::ops::ControlFlow;
 
@@ -159,6 +160,12 @@ impl ParsedCssomProperty {
             specified_items: Vec::new(),
         };
         let single = |decl| prepared(SourcePropertyDeclaration::with_one(decl));
+        let color = |value| {
+            property
+                .non_custom_id()?
+                .from_typed_color(context, value)
+                .map(prepared)
+        };
         match input {
             TypedInput::Opaque(value) => value.prepare(property, context),
             TypedInput::Text(text) => Self::parse_typed_text(property.clone(), text, context),
@@ -245,6 +252,16 @@ impl ParsedCssomProperty {
                         None => parse(wide.to_str()),
                     };
                 }
+                // CSSColorValue.parse returns keywords for these colors. A property
+                // read may still reify a system color as an opaque CSSStyleValue.
+                let named = if keyword.eq_ignore_ascii_case("currentcolor") {
+                    Some(Color::CurrentColor)
+                } else {
+                    SystemColor::from_ident(keyword).ok().map(Color::System)
+                };
+                if let Some(parsed) = named.and_then(color) {
+                    return Some(parsed);
+                }
                 // Custom identifiers are supplied unescaped by CSSKeywordValue.
                 let mut text = String::new();
                 cssparser::serialize_identifier(keyword, &mut text).ok()?;
@@ -296,10 +313,7 @@ impl ParsedCssomProperty {
                 }
                 Some(parsed)
             },
-            TypedInput::Color(input) => property
-                .non_custom_id()?
-                .from_typed_color(context, input.specified(context, remaining)?)
-                .map(prepared),
+            TypedInput::Color(input) => color(input.specified(context, remaining)?),
             TypedInput::Image(image) => property
                 .longhand_id()?
                 .from_typed_image(context, image)

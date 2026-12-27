@@ -174,6 +174,14 @@ mod tests {
                 assert_eq!(typed.is_some(), text.is_some(), "{name}");
                 if let Some(typed) = typed {
                     accepted.push(name);
+                    for keyword in ["GrayText", "canvas", "currentColor"] {
+                        let value = write(name, &TypedInput::Keyword(keyword.into())).unwrap();
+                        let css = write(name, &TypedInput::Text(keyword.into())).unwrap();
+                        assert_eq!(
+                            value.declarations.declarations, css.declarations.declarations,
+                            "{name}: {keyword}"
+                        );
+                    }
                     assert_eq!(
                         typed.declarations.declarations,
                         text.unwrap().declarations.declarations,
