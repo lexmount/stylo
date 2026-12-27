@@ -6,7 +6,10 @@
 
 use std::fmt::Write;
 
-use super::{parsing::ChannelKeyword, AbsoluteColor};
+use super::{
+    AbsoluteColor,
+    parsing::{ChannelKeyword, ColorParser},
+};
 use crate::derives::*;
 use crate::typed_om::NumericType;
 use crate::{
@@ -14,10 +17,12 @@ use crate::{
     values::{
         animated::ToAnimatedValue,
         computed,
-        specified::calc::{CalcNode, CalcParseFlags, Leaf, PercentageContext},
+        specified::calc::{
+            CalcNode, CalcNodeParseInPlaceOperations, CalcParseFlags, Leaf, PercentageContext,
+        },
     },
 };
-use cssparser::{color::OPAQUE, Parser, Token};
+use cssparser::{Parser, Token, color::OPAQUE};
 use style_traits::{ParseError, StyleParseErrorKind, ToCss};
 
 /// A single color component.
@@ -67,40 +72,77 @@ pub trait ColorComponentType: Sized + Clone {
 impl<ValueType: ColorComponentType> ColorComponent<ValueType> {
     /// Parse a single [ColorComponent].
     pub fn parse(
-        context: &ParserContext,
+        mut context: &ParserContext,
         input: &mut Parser,
         allow_none: bool,
         allowed_channel_keywords: ChannelKeyword,
         percentage_context: PercentageContext,
     ) -> Result<Self, ParseError> {
-        match *input.next()? {
+        Self::parse_with(
+            &mut context,
+            input,
+            allow_none,
+            allowed_channel_keywords,
+            percentage_context,
+        )
+    }
+
+    pub(crate) fn parse_with<P: ColorParser>(
+        parser: &mut P,
+        input: &mut Parser,
+        allow_none: bool,
+        allowed_channel_keywords: ChannelKeyword,
+        percentage_context: PercentageContext,
+    ) -> Result<Self, ParseError> {
+        let capture = P::PRESERVE_COMPONENTS && allowed_channel_keywords.is_empty();
+        if capture {
+            input.skip_whitespace();
+        }
+        let start = input.position();
+        let token = input.next()?;
+        let component = match *token {
             Token::Ident(ref value) if allow_none && value.eq_ignore_ascii_case("none") => {
-                Ok(ColorComponent::None)
+                Self::None
             },
-            Token::Ident(ref ident) => Ok(match ChannelKeyword::from_ident(ident) {
-                Ok(channel_keyword) if allowed_channel_keywords.contains(channel_keyword) => {
-                    ColorComponent::ChannelKeyword(channel_keyword)
+            Token::Ident(ref ident) => match ChannelKeyword::from_ident(ident) {
+                Ok(keyword) if allowed_channel_keywords.contains(keyword) => {
+                    Self::ChannelKeyword(keyword)
                 },
                 _ => return Err(ParseError::unexpected_token()),
-            }),
+            },
             Token::Function(ref name) => {
-                let function = CalcNode::math_function(context, name)?;
+                let function = CalcNode::math_function(parser.context(), name)?;
                 let mut flags = CalcParseFlags::new(percentage_context);
                 flags.color_components = allowed_channel_keywords;
-                let mut node = CalcNode::parse(context, input, function, flags)?;
-                node.simplify_and_sort();
-                if !node
-                    .numeric_type()
-                    .is_ok_and(|ty| ValueType::is_valid_type(&ty))
-                {
-                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                if capture {
+                    flags.in_place_operations = CalcNodeParseInPlaceOperations::No;
                 }
-                Ok(Self::Calc(Box::new(node)))
+                let node = CalcNode::parse(parser.context(), input, function, flags)?;
+                if capture {
+                    parser.calculation(&node);
+                }
+                return Self::from_calc(node);
             },
-            ref t => ValueType::try_from_token(t)
-                .map(Self::Value)
-                .map_err(|_| ParseError::unexpected_token()),
+            ref t => Self::Value(
+                ValueType::try_from_token(t).map_err(|_| ParseError::unexpected_token())?,
+            ),
+        };
+        if capture {
+            let token = token.clone();
+            parser.literal(&token, input.slice_from(start));
         }
+        Ok(component)
+    }
+
+    pub(crate) fn from_calc(mut node: CalcNode) -> Result<Self, ParseError> {
+        node.simplify_and_sort();
+        if !node
+            .numeric_type()
+            .is_ok_and(|ty| ValueType::is_valid_type(&ty))
+        {
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
+        Ok(Self::Calc(Box::new(node)))
     }
 
     /// Compute the component's value against `context`, substituting color

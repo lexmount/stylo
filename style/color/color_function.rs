@@ -19,7 +19,9 @@ use crate::values::{
 };
 use cssparser::color::{OPAQUE, clamp_floor_256_f32};
 
-// The 100% chroma basis is also used for the inverse Typed OM projection.
+// The 100% channel basis is also used for the inverse Typed OM projection.
+pub(crate) const LAB_AB: f64 = 125.;
+pub(crate) const OKLAB_AB: f64 = 0.4;
 pub(crate) const LCH_CHROMA: f64 = 150.0;
 pub(crate) const OKLCH_CHROMA: f64 = 0.4;
 
@@ -407,7 +409,7 @@ impl ColorFunction<ComputedColor> {
                 // for L: 0% = 0.0, 100% = 100.0
                 // for a and b: -100% = -125, 100% = 125
                 const LIGHTNESS_RANGE: f32 = 100.0;
-                const A_B_RANGE: f32 = 125.0;
+                const A_B_RANGE: f32 = LAB_AB as f32;
 
                 AbsoluteColor::new(
                     ColorSpace::Lab,
@@ -434,7 +436,7 @@ impl ColorFunction<ComputedColor> {
                 // for L: 0% = 0.0, 100% = 1.0
                 // for a and b: -100% = -0.4, 100% = 0.4
                 const LIGHTNESS_RANGE: f32 = 1.0;
-                const A_B_RANGE: f32 = 0.4;
+                const A_B_RANGE: f32 = OKLAB_AB as f32;
 
                 AbsoluteColor::new(
                     ColorSpace::Oklab,
