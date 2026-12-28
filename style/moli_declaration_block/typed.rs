@@ -312,9 +312,18 @@ impl ParsedCssomProperty {
                     return Some(parsed);
                 }
                 // Custom identifiers are supplied unescaped by CSSKeywordValue.
-                let mut text = String::new();
-                cssparser::serialize_identifier(keyword, &mut text).ok()?;
-                let parsed = parse(&text)?;
+                // Short keywords can use stack storage. Escaping may also
+                // push a short identifier past the inline capacity.
+                let mut inline = arrayvec::ArrayString::<32>::new();
+                let parsed = if keyword.len() <= inline.capacity()
+                    && cssparser::serialize_identifier(keyword, &mut inline).is_ok()
+                {
+                    parse(&inline)?
+                } else {
+                    let mut text = String::with_capacity(keyword.len().max(2 * inline.capacity()));
+                    cssparser::serialize_identifier(keyword, &mut text).ok()?;
+                    parse(&text)?
+                };
                 matches!(parsed.single_typed_item()?, TypedValue::Keyword(_)).then_some(parsed)
             },
             TypedInput::Math(nodes) => {
@@ -974,8 +983,21 @@ mod tests {
                     .unwrap()
                     .is_removal()
             );
-            let escaped = convert("grid-row-start", TypedInput::Keyword("a b".into())).unwrap();
-            assert_eq!(escaped.value().as_deref(), Some(r"a\ b"));
+            for (ident, css) in [
+                ("a b", r"a\ b"),
+                ("苹果-橘子", "苹果-橘子"),
+                (
+                    "123456789-0123456789-0123456789",
+                    r"\31 23456789-0123456789-0123456789",
+                ),
+                (
+                    "a long custom identifier with spaces",
+                    r"a\ long\ custom\ identifier\ with\ spaces",
+                ),
+            ] {
+                let escaped = convert("grid-row-start", TypedInput::Keyword(ident.into())).unwrap();
+                assert_eq!(escaped.value().as_deref(), Some(css));
+            }
             let width = convert("width", scalar(-1.1234567891234567, "cm")).unwrap();
             assert!(width.specified_items[0].as_unit().is_calculation());
             assert_eq!(width.specified_items[0].as_unit().unit, "px");
