@@ -900,20 +900,17 @@ fn parse_non_custom_property_declaration_value_into(
         &mut SourcePropertyDeclaration,
         &mut Parser,
     ) -> Result<(), ParseError>,
-    parsed_wide_keyword: impl FnOnce(&mut SourcePropertyDeclaration, CSSWideKeyword),
     id: Result<LonghandId, ShorthandId>,
 ) -> Result<(), ParseError> {
     let mut starts_with_curly_block = false;
     if let Ok(token) = input.next() {
         match token {
             cssparser::Token::Ident(ident) => {
-                if let Ok(wk) = CSSWideKeyword::from_ident(ident) {
-                    if input.expect_exhausted().is_ok() {
-                        return {
-                            parsed_wide_keyword(declarations, wk);
-                            Ok(())
-                        };
-                    }
+                if let Ok(keyword) = CSSWideKeyword::from_ident(ident)
+                    && input.expect_exhausted().is_ok()
+                {
+                    declarations.push_css_wide_keyword(id, keyword);
+                    return Ok(());
                 }
             },
             cssparser::Token::CurlyBracketBlock => {
@@ -1117,59 +1114,35 @@ impl PropertyDeclaration {
             PropertyId::NonCustom(id) => id,
         };
         context.random_index.set((non_custom_id.0, 0));
-        match non_custom_id.longhand_or_shorthand() {
-            Ok(longhand_id) => {
-                parse_non_custom_property_declaration_value_into(
-                    declarations,
-                    context,
-                    input,
-                    &start,
-                    |declarations, input| {
-                        #[cfg(feature = "servo")]
-                        if longhand_id == LonghandId::MaskComposite {
-                            let legacy = non_custom_id.name() == "-webkit-mask-composite";
-                            let list = input.parse_comma_separated(|input| {
-                                parse_mask_composite_keyword(context, input, legacy)
-                            })?;
-                            declarations.push(PropertyDeclaration::MaskComposite(
-                                longhands::mask_composite::SpecifiedValue(list.into()),
-                            ));
-                            return Ok(());
-                        }
-                        let decl = input
-                            .parse_entirely(|input| longhand_id.parse_value(context, input))?;
-                        declarations.push(decl);
-                        Ok(())
-                    },
-                    |declarations, wk| {
-                        declarations.push(PropertyDeclaration::css_wide_keyword(longhand_id, wk));
-                    },
-                    Ok(longhand_id),
-                )?;
+        let id = non_custom_id.longhand_or_shorthand();
+        parse_non_custom_property_declaration_value_into(
+            declarations,
+            context,
+            input,
+            &start,
+            |declarations, input| match id {
+                Ok(longhand_id) => {
+                    #[cfg(feature = "servo")]
+                    if longhand_id == LonghandId::MaskComposite {
+                        let legacy = non_custom_id.name() == "-webkit-mask-composite";
+                        let list = input.parse_comma_separated(|input| {
+                            parse_mask_composite_keyword(context, input, legacy)
+                        })?;
+                        declarations.push(PropertyDeclaration::MaskComposite(
+                            longhands::mask_composite::SpecifiedValue(list.into()),
+                        ));
+                        return Ok(());
+                    }
+                    let decl =
+                        input.parse_entirely(|input| longhand_id.parse_value(context, input))?;
+                    declarations.push(decl);
+                    Ok(())
+                },
+                // Shorthands check for exhaustion before pushing any longhands.
+                Err(shorthand) => shorthand.parse_into(declarations, context, input),
             },
-            Err(shorthand_id) => {
-                parse_non_custom_property_declaration_value_into(
-                    declarations,
-                    context,
-                    input,
-                    &start,
-                    // Not using parse_entirely here: each ShorthandId::parse_into function needs
-                    // to do so *before* pushing to `declarations`.
-                    |declarations, input| shorthand_id.parse_into(declarations, context, input),
-                    |declarations, wk| {
-                        if shorthand_id == ShorthandId::All {
-                            declarations.all_shorthand = AllShorthand::CSSWideKeyword(wk)
-                        } else {
-                            for longhand in shorthand_id.longhands() {
-                                declarations
-                                    .push(PropertyDeclaration::css_wide_keyword(longhand, wk));
-                            }
-                        }
-                    },
-                    Err(shorthand_id),
-                )?;
-            },
-        }
+            id,
+        )?;
         if let Some(use_counters) = context.use_counters {
             use_counters.non_custom_properties.record(non_custom_id);
         }
@@ -1664,6 +1637,22 @@ impl SourcePropertyDeclaration {
         let mut result = Self::default();
         result.declarations.push(decl);
         result
+    }
+
+    pub(crate) fn push_css_wide_keyword(
+        &mut self,
+        id: Result<LonghandId, ShorthandId>,
+        keyword: CSSWideKeyword,
+    ) {
+        match id {
+            Ok(id) => self.push(PropertyDeclaration::css_wide_keyword(id, keyword)),
+            Err(ShorthandId::All) => self.all_shorthand = AllShorthand::CSSWideKeyword(keyword),
+            Err(shorthand) => {
+                for id in shorthand.longhands() {
+                    self.push(PropertyDeclaration::css_wide_keyword(id, keyword));
+                }
+            },
+        }
     }
 
     /// Store a pending substitution using the same expansion for parsed and
