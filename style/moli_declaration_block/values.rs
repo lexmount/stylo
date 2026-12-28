@@ -7,6 +7,7 @@ use crate::parser::Parse;
 use crate::properties::SpecifiedUnit;
 use crate::typed_om::numeric_declaration::NumericDeclaration;
 use crate::typed_om::{NumericValue, StyleItem, StyleItemVisitor, ToTyped, TypedValue, UnitValue};
+use crate::values::specified::number::literal_value;
 use cssparser::{Delimiter, Token};
 use std::ops::ControlFlow;
 
@@ -273,42 +274,6 @@ fn literal(
     let start = start.byte_index();
     SpecifiedUnit::needs_precision(value, parsed.value)
         .then(|| (SpecifiedUnit::new(value, unit.into()), start..start + len))
-}
-
-/// Recover the double from a validated cssparser token, including escaped units.
-pub(super) fn literal_value(token: &Token, raw: &str, unit: &str) -> Option<(f64, usize)> {
-    let (number, divisor, integer) = match token {
-        Token::Number {
-            value, int_value, ..
-        } if unit == "number" || *value == 0. => (raw, 1., int_value),
-        Token::Percentage { int_value, .. } if matches!(unit, "percent" | "number") => (
-            raw.strip_suffix('%')?,
-            if unit == "number" { 100. } else { 1. },
-            int_value,
-        ),
-        Token::Dimension {
-            unit: suffix,
-            int_value,
-            ..
-        } if suffix.eq_ignore_ascii_case(unit) => {
-            // CSS escapes in the dimension can start in the middle of its
-            // alphabetic unit. Exponents are part of the numeric token.
-            let number = match raw.split_once('\\') {
-                Some((prefix, _)) => prefix.trim_end_matches(|c: char| c.is_ascii_alphabetic()),
-                None => raw.strip_suffix(suffix.as_ref())?,
-            };
-            (number, 1., int_value)
-        },
-        _ => return None,
-    };
-    // cssparser saturates int_value and loses the sign of zero. All other
-    // integers are already exact, even when the token's f32 was rounded.
-    let value = match *integer {
-        Some(0) if number.starts_with('-') => -0.,
-        Some(n) if !matches!(n, i32::MIN | i32::MAX) => f64::from(n),
-        _ => number.parse::<f64>().ok()?,
-    } / divisor;
-    Some((value, number.len()))
 }
 
 #[cfg(test)]
