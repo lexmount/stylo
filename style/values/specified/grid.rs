@@ -24,12 +24,26 @@ impl Flex {
 
     /// Parse a single flexible length.
     fn parse(input: &mut Parser) -> Result<Self, ParseError> {
-        match *input.next()? {
-            Token::Dimension {
-                value, ref unit, ..
-            } => Self::from_dimension(value, unit).ok_or_else(ParseError::unexpected_token),
-            _ => Err(ParseError::unexpected_token()),
+        input.skip_whitespace();
+        let start = input.position();
+        let token = input.next_including_whitespace_and_comments()?;
+        let Token::Dimension { value, unit, .. } = token else {
+            return Err(ParseError::unexpected_token());
+        };
+        let flex = Self::from_dimension(*value, unit).ok_or_else(ParseError::unexpected_token)?;
+        // An authored -0fr is valid, but a negative fraction may also have
+        // rounded to -0 in the token. Only recover the double in this case.
+        if value.to_bits() == (-0f32).to_bits() {
+            let token = token.clone();
+            let raw = input.slice_from(start);
+            if !matches!(
+                super::number::literal_value(&token, raw, FlexUnit::name()),
+                Some((0., _))
+            ) {
+                return Err(ParseError::unexpected_token());
+            }
         }
+        Ok(flex)
     }
 }
 
@@ -439,5 +453,24 @@ impl Parse for LineNameList<Integer> {
             expanded_line_names_length,
             line_names: line_names.into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod flex_tests {
+    use super::*;
+
+    #[test]
+    fn a_negative_fraction_is_not_a_zero_track() {
+        for (text, valid) in [
+            ("-0fr", true),
+            (r"/**/ -0.00f\72", true),
+            ("-1e-46fr", false),
+            (r" -1e-300f\72", false),
+            ("1e-46fr", true),
+        ] {
+            let mut input = Parser::new(text);
+            assert_eq!(input.parse_entirely(Flex::parse).is_ok(), valid, "{text}");
+        }
     }
 }

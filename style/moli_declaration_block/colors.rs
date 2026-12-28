@@ -148,7 +148,8 @@ impl ColorParser for &mut Components<'_, '_> {
     }
 
     fn literal(&mut self, token: &Token, raw: &str) {
-        let value = |unit| super::values::literal_value(token, raw, unit).map(|v| v.0);
+        let value =
+            |unit| crate::values::specified::number::literal_value(token, raw, unit).map(|v| v.0);
         self.values.push(
             match token {
                 Token::Number { .. } => value("number").map(ColorChannel::Number),
