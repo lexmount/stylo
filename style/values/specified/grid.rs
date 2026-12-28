@@ -19,7 +19,7 @@ use style_traits::{ParseError, StyleParseErrorKind};
 
 impl Flex {
     fn from_dimension(value: f32, unit: &str) -> Option<Self> {
-        (FlexUnit::matches(unit) && value.is_sign_positive()).then_some(Self(value))
+        (FlexUnit::matches(unit) && value >= 0.).then_some(Self(value))
     }
 
     /// Parse a single flexible length.
@@ -52,16 +52,16 @@ impl<L> TrackBreadth<L> {
 
 impl Parse for TrackBreadth<LengthPercentage> {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        if let Ok(f) = input.try_parse(Flex::parse) {
+            return Ok(TrackBreadth::Flex(f));
+        }
+
         // FIXME: This and other callers in this file should use
         // NonNegativeLengthPercentage instead.
         //
         // Though it seems these cannot be animated so it's ~ok.
         if let Ok(lp) = input.try_parse(|i| LengthPercentage::parse_non_negative(context, i)) {
             return Ok(TrackBreadth::Breadth(lp));
-        }
-
-        if let Ok(f) = input.try_parse(Flex::parse) {
-            return Ok(TrackBreadth::Flex(f));
         }
 
         Self::parse_keyword(input)
