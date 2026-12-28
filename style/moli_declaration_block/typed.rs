@@ -612,7 +612,7 @@ mod tests {
                     ));
                 }
             }
-            for value in [0., -0.] {
+            for value in [0., -0., -1., -1e-40] {
                 let grid = ParsedCssomProperty::from_typed(
                     "grid-template-columns",
                     &[scalar(value, "fr")],
@@ -620,7 +620,7 @@ mod tests {
                     None,
                     ctx,
                 );
-                assert_eq!(grid.is_some(), value.is_sign_positive());
+                assert_eq!(grid.is_some(), value >= 0.);
             }
         });
     }
