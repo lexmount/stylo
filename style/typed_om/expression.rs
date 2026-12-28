@@ -270,9 +270,9 @@ impl NumericNode {
         if nodes.len() > MAX_WORK {
             return Err(TooLarge);
         }
-        let mut state = vec![0u8; nodes.len()];
+        let mut state = smallvec::SmallVec::<[u8; 16]>::from_elem(0, nodes.len());
         let mut order = Vec::with_capacity(nodes.len());
-        let mut work = vec![(0, false)];
+        let mut work: smallvec::SmallVec<[_; 4]> = smallvec::smallvec![(0, false)];
         let mut remaining = MAX_WORK;
         while let Some((index, ready)) = work.pop() {
             let mark = state.get_mut(index).ok_or(Incompatible)?;
