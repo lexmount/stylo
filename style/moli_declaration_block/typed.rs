@@ -269,10 +269,13 @@ impl ParsedCssomProperty {
             },
             TypedInput::Keyword(keyword) => {
                 if let Ok(wide) = CSSWideKeyword::from_ident(keyword) {
-                    return match property.longhand_id() {
-                        Some(id) => Some(single(PropertyDeclaration::css_wide_keyword(id, wide))),
-                        None => parse(wide.to_str()),
-                    };
+                    let id = property.non_custom_id()?;
+                    let mut declarations = SourcePropertyDeclaration::default();
+                    declarations.push_css_wide_keyword(id.longhand_or_shorthand(), wide);
+                    if let Some(counters) = context.use_counters {
+                        counters.non_custom_properties.record(id);
+                    }
+                    return Some(prepared(declarations));
                 }
                 // A keyword object is one specified item. CSS text and computed
                 // values represent the same repeat pair as an opaque value.
@@ -946,7 +949,11 @@ mod tests {
             assert_eq!(large.specified_items[0].as_unit().value, f64::MAX);
             assert!(convert("width", TypedInput::Text(large.value().unwrap())).is_some());
             assert!(convert("--x", scalar(2., "px")).is_none());
-            assert!(convert("margin", TypedInput::Keyword("initial".into())).is_some());
+            for name in ["width", "margin", "all"] {
+                let wide = convert(name, TypedInput::Keyword("InItIaL".into())).unwrap();
+                assert_eq!(wide.value().as_deref(), Some("initial"), "{name}");
+                assert!(!wide.is_removal());
+            }
             assert!(convert("width", TypedInput::Text("".into())).is_none());
             for blank in ["", "  ", "/**/", " /* empty */ "] {
                 assert!(convert("--x", TypedInput::Text(blank.into())).is_none());
