@@ -269,6 +269,9 @@ impl ParsedCssomProperty {
             },
             TypedInput::Keyword(keyword) => {
                 if let Ok(wide) = CSSWideKeyword::from_ident(keyword) {
+                    if let Some(id) = property.longhand_id() {
+                        return Some(single(PropertyDeclaration::css_wide_keyword(id, wide)));
+                    }
                     let id = property.non_custom_id()?;
                     let mut declarations = SourcePropertyDeclaration::default();
                     declarations.push_css_wide_keyword(id.longhand_or_shorthand(), wide);
