@@ -193,7 +193,7 @@ impl ParsedCssomProperty {
         }
         Some(StyleMapValue::shorthand(
             id,
-            items.into_iter().cloned(),
+            items.iter().copied().cloned(),
             &self.specified_items,
         ))
     }
