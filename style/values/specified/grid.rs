@@ -65,6 +65,7 @@ impl<L> TrackBreadth<L> {
 }
 
 impl Parse for TrackBreadth<LengthPercentage> {
+    #[inline]
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         if let Ok(f) = input.try_parse(Flex::parse) {
             return Ok(TrackBreadth::Flex(f));
