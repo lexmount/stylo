@@ -193,6 +193,7 @@ impl ToComputedValue for specified::Resize {
     ToTyped,
 )]
 #[repr(C)]
+#[typed(skip_derive_fields)]
 pub struct Zoom(f32);
 
 impl ToComputedValue for specified::Zoom {

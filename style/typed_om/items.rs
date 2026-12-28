@@ -216,9 +216,11 @@ mod tests {
     fn single_stored_components_keep_their_property_grammar() {
         use crate::moli_declaration_block::{ParsedCssomProperty, with_detached_style_context};
         static_prefs::set_pref!("layout.columns.enabled", true);
+        static_prefs::set_pref!("layout.css.zoom.enabled", true);
         let style = initial_style();
         with_detached_style_context(|context| {
             for (name, css, specified, computed) in [
+                ("zoom", "50%", false, false),
                 ("column-rule-width", "2px", true, false),
                 ("column-rule-style", "solid", true, false),
                 ("transition-property", "all", false, true),
