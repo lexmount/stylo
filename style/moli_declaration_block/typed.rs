@@ -16,7 +16,7 @@ use std::ops::ControlFlow;
 #[derive(Clone, Debug, PartialEq, ToShmem)]
 pub enum SpecifiedInput {
     Unit(SpecifiedUnit),
-    Math(Expression),
+    Math(Arc<Expression>),
     Transform(Vec<TransformInput>),
 }
 
@@ -62,10 +62,17 @@ pub enum TypedInput {
         value: f64,
         unit: String,
     },
-    Math(Expression),
+    Math(Arc<Expression>),
     Transform(Vec<TransformInput>),
     Image(Arc<ImageValue>),
     Color(Arc<TypedColor>),
+}
+
+impl TypedInput {
+    /// Keep one immutable graph through validation, declaration storage and reads.
+    pub fn math(nodes: Expression) -> Self {
+        Self::Math(Arc::new(nodes))
+    }
 }
 
 impl ParsedCssomProperty {
@@ -570,7 +577,7 @@ mod tests {
                 unit: unit.into(),
             })
         }));
-        TypedInput::Math(nodes)
+        TypedInput::math(nodes)
     }
 
     #[test]
@@ -634,7 +641,7 @@ mod tests {
                 .is_none()
             );
             assert!(write(TypedInput::Text("50%".into())).is_some());
-            let ratio = TypedInput::Math(vec![
+            let ratio = TypedInput::math(vec![
                 NumericNode::Math(MathOperator::Product, vec![1, 2]),
                 NumericNode::Unit(NumericUnit {
                     value: 50.,

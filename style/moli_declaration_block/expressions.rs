@@ -335,14 +335,14 @@ mod tests {
                 let write = |input| {
                     ParsedCssomProperty::from_typed(name, &[input], false, None, context).unwrap()
                 };
-                let object = write(TypedInput::Math(nodes.clone()));
+                let object = write(TypedInput::math(nodes.clone()));
                 let authored = write(TypedInput::Text(text.into()));
                 assert_eq!(object.value(), authored.value());
                 assert_eq!(
                     object.specified_items,
                     [SpecifiedItem {
                         index: 0,
-                        input: RetainedInput::Specified(SpecifiedInput::Math(nodes))
+                        input: RetainedInput::Specified(SpecifiedInput::Math(nodes.into()))
                     }]
                 );
                 assert!(authored.specified_items.is_empty());
@@ -392,7 +392,7 @@ mod tests {
                     "calc(1em + 3px)",
                 ),
             ] {
-                let input = TypedInput::Math(sum(a, b));
+                let input = TypedInput::math(sum(a, b));
                 let typed = ParsedCssomProperty::from_typed(name, &[input], false, None, context)
                     .unwrap_or_else(|| panic!("{name}"));
                 let plain = ParsedCssomProperty::parse(name, text, false, context).unwrap();
@@ -411,7 +411,7 @@ mod tests {
                 assert!(
                     ParsedCssomProperty::from_typed(
                         property,
-                        &[TypedInput::Math(values)],
+                        &[TypedInput::math(values)],
                         false,
                         None,
                         context
@@ -438,7 +438,7 @@ mod tests {
             ];
             let parsed = ParsedCssomProperty::from_typed(
                 "width",
-                &[TypedInput::Math(neg)],
+                &[TypedInput::math(neg)],
                 false,
                 None,
                 context,
@@ -455,7 +455,7 @@ mod tests {
             assert!(
                 ParsedCssomProperty::from_typed(
                     "width",
-                    &[TypedInput::Math(squared)],
+                    &[TypedInput::math(squared)],
                     false,
                     None,
                     context
