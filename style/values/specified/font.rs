@@ -263,7 +263,7 @@ impl AbsoluteFontWeight {
 impl Parse for AbsoluteFontWeight {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        Self::from_number(input.get()?, input.literal().map(|unit| unit.value))
+        Self::from_number(input.get()?, input.literal().map(|(value, _)| value))
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {

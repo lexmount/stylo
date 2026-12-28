@@ -88,7 +88,7 @@ impl Parse for TrackSize<LengthPercentage> {
         let input = input.non_negative()?;
         let breadth = if let Some(flex) = input
             .literal()
-            .and_then(|unit| Flex::from_dimension(unit.value as f32, &unit.unit))
+            .and_then(|(value, unit)| Flex::from_dimension(value as f32, unit))
         {
             TrackBreadth::Flex(flex)
         } else {

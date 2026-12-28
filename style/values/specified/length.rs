@@ -1256,12 +1256,12 @@ impl Length {
 impl Parse for Length {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        let Some(unit) = input.literal() else {
+        let Some((value, unit)) = input.literal() else {
             let node = input.calc(PercentageContext::not_allowed())?;
             let calc = node.into_length(input.range).ok()?;
             return Some(Self::new_calc(Box::new(calc)));
         };
-        NoCalcLength::parse_dimension_with_context(input.context, unit.value as f32, &unit.unit)
+        NoCalcLength::parse_dimension_with_context(input.context, value as f32, unit)
             .ok()
             .map(Self::new)
     }
@@ -1406,10 +1406,10 @@ impl From<computed::Percentage> for LengthPercentage {
 impl Parse for LengthPercentage {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        if let Some(unit) = input.literal() {
-            if unit.unit == "percent" {
+        if let Some((value, unit)) = input.literal() {
+            if unit == "percent" {
                 return Some(Self::Percentage(NoCalcPercentage::new(
-                    (unit.value / 100.) as f32,
+                    (value / 100.) as f32,
                 )));
             }
             return input.get::<Length>().map(Into::into);
