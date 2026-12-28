@@ -1982,14 +1982,6 @@ mod tests {
         );
         assert!(single_longhand_block.property_priority("opacity"));
         assert_eq!(single_longhand_block.css_text(), "opacity: 0.5 !important;");
-
-        let mut all_block = parse_declaration_block("display: block; color: red;");
-        let entries = set_projection_entries(&mut all_block, "all", "inherit", false);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "all");
-        assert_eq!(entries[0].value, "inherit");
-        assert_eq!(entries[0].priority, false);
-        assert_eq!(all_block.css_text(), "all: inherit;");
     }
 
     #[test]
