@@ -243,25 +243,17 @@ impl ParsedCssomProperty {
             _ if matches!(property, PropertyId::Custom(_)) => None,
             TypedInput::Unit { value, unit } => {
                 let id = property.longhand_id()?;
-                // The source remains a double. Bound the representation used by
-                // the cascade so an overflowing literal is still valid CSS.
-                let original = *value;
-                let mut source = SpecifiedUnit::for_cascade(original, unit)?;
-                let value = source.value;
-                let direct = id.from_typed_unit(context, &source);
-                source.value = original;
+                let input = NumericInput::unit(context, *value, unit)?;
+                let direct = id.from_typed_numeric(input);
+                let defer_clamping = direct.is_none();
                 let parsed = if let Some(decl) = direct {
                     single(decl)
                 } else {
-                    // A range-restricted value defers clamping to computed
-                    // value time. Reuse the native math path for its operand.
-                    let parsed = calculation(&[NumericNode::Unit(NumericUnit {
-                        value,
+                    let (bounded, _) = input.literal()?;
+                    calculation(&[NumericNode::Unit(NumericUnit {
+                        value: bounded,
                         unit: unit.clone(),
-                    })])?;
-                    let (canonical, ratio) = canonical_unit(unit);
-                    source = SpecifiedUnit::calculation(original * ratio, canonical.into());
-                    parsed
+                    })])?
                 };
                 let TypedValue::Numeric(numeric) = parsed.single_typed_item()? else {
                     return None;
@@ -272,7 +264,7 @@ impl ParsedCssomProperty {
                         return None;
                     }
                 }
-                Some(parsed.with_unit(source, &numeric))
+                Some(parsed.with_unit(*value, unit, &numeric, defer_clamping))
             },
             TypedInput::Keyword(keyword) => {
                 if let Ok(wide) = CSSWideKeyword::from_ident(keyword) {
@@ -339,11 +331,10 @@ impl ParsedCssomProperty {
                     NumericNode::Unit(v),
                 ] = nodes.as_slice()
                     && children == &[1]
-                    && let Some(mut unit) = SpecifiedUnit::for_cascade(v.value, &v.unit)
-                    && id.from_typed_unit(context, &unit).is_some()
+                    && let Some(input) = NumericInput::unit(context, v.value, &v.unit)
+                    && id.from_typed_numeric(input).is_some()
                 {
-                    unit.value = v.value;
-                    return Some(parsed.with_unit(unit, &value));
+                    return Some(parsed.with_unit(v.value, &v.unit, &value, false));
                 }
                 parsed.specified_items.push(SpecifiedItem {
                     index: 0,
@@ -379,8 +370,14 @@ impl ParsedCssomProperty {
         }
     }
 
-    fn with_unit(mut self, unit: SpecifiedUnit, value: &NumericValue) -> Self {
-        if let Some(unit) = unit.retained_for(value) {
+    fn with_unit(
+        mut self,
+        original: f64,
+        unit: &str,
+        value: &NumericValue,
+        defer_clamping: bool,
+    ) -> Self {
+        if let Some(unit) = SpecifiedUnit::retained_for(original, unit, value, defer_clamping) {
             self.specified_items.push(SpecifiedItem::unit(0, unit));
         }
         self
@@ -559,9 +556,9 @@ mod tests {
             ] {
                 let property = PropertyId::parse(name, context).unwrap();
                 let id = property.longhand_id().unwrap();
-                let input = SpecifiedUnit::new(value, unit.into());
+                let input = NumericInput::unit(context, value, unit).unwrap();
                 let native = id
-                    .from_typed_unit(context, &input)
+                    .from_typed_numeric(input)
                     .unwrap_or_else(|| panic!("{name}"));
                 let parsed = ParsedCssomProperty::parse(name, text, false, context).unwrap();
                 assert_eq!(parsed.declarations.declarations[0], native, "{name}");

@@ -287,8 +287,8 @@ impl Percentage {
 impl Parse for Percentage {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        if let Some(unit) = input.literal() {
-            return (unit.unit == "percent").then(|| Self::new((unit.value / 100.) as f32));
+        if let Some((value, unit)) = input.literal() {
+            return (unit == "percent").then(|| Self::new((value / 100.) as f32));
         }
         let calc = input
             .calc(crate::values::specified::calc::PercentageContext::allowed())?

@@ -2,7 +2,6 @@
 use super::*;
 use crate::derives::ToShmem;
 use crate::parser::Parse;
-use crate::properties::SpecifiedUnit;
 use crate::typed_om::expression::{ConversionError, NumericNode};
 use crate::typed_om::{PerspectiveValue, TransformComponent};
 use crate::values::generics::transform::{GenericPerspectiveFunction, Matrix, Matrix3D, Transform};
@@ -61,7 +60,7 @@ impl<'a> TypedCalculation<'a> {
 
 #[derive(Clone, Copy)]
 enum Operand<'a> {
-    Unit(&'a SpecifiedUnit),
+    Unit(f64, &'a str),
     Calculation(&'a TypedCalculation<'a>),
 }
 
@@ -75,12 +74,14 @@ pub struct NumericInput<'a> {
 }
 
 impl<'a> NumericInput<'a> {
-    pub(crate) fn unit(context: &'a ParserContext<'a>, unit: &'a SpecifiedUnit) -> Self {
-        Self {
+    pub(crate) fn unit(context: &'a ParserContext<'a>, value: f64, unit: &'a str) -> Option<Self> {
+        // Clamp only the copy used by the cascade. Retained inputs keep the
+        // original double, including its sign and subnormal values.
+        value.is_finite().then(|| Self {
             context,
-            source: Operand::Unit(unit),
+            source: Operand::Unit(value.clamp(f32::MIN as f64, f32::MAX as f64), unit),
             range: AllowedNumericType::All,
-        }
+        })
     }
 
     pub(super) fn calculation(context: &'a ParserContext<'a>, calc: &'a TypedCalculation) -> Self {
@@ -91,9 +92,9 @@ impl<'a> NumericInput<'a> {
         }
     }
 
-    pub(crate) fn literal(self) -> Option<&'a SpecifiedUnit> {
+    pub(crate) fn literal(self) -> Option<(f64, &'a str)> {
         match self.source {
-            Operand::Unit(unit) => Some(unit),
+            Operand::Unit(value, unit) => Some((value, unit)),
             _ => None,
         }
     }
@@ -108,7 +109,7 @@ impl<'a> NumericInput<'a> {
     // Literal restrictions apply before narrowing to f32, including tiny
     // negative values. Math defers clamping to computed-value time.
     pub(crate) fn non_negative(mut self) -> Option<Self> {
-        if self.literal().is_some_and(|v| v.value < 0.) {
+        if self.literal().is_some_and(|(value, _)| value < 0.) {
             return None;
         }
         self.range = AllowedNumericType::NonNegative;
@@ -116,7 +117,7 @@ impl<'a> NumericInput<'a> {
     }
 
     pub(crate) fn at_least_one(mut self) -> Option<Self> {
-        if self.literal().is_some_and(|v| v.value < 1.) {
+        if self.literal().is_some_and(|(value, _)| value < 1.) {
             return None;
         }
         self.range = AllowedNumericType::AtLeastOne;
@@ -128,8 +129,8 @@ impl<'a> NumericInput<'a> {
     }
 
     pub(crate) fn number(self, percentages: PercentageContext) -> Option<Number> {
-        if let Some(unit) = self.literal() {
-            return (unit.unit == "number").then(|| Number::new(unit.value as f32));
+        if let Some((value, unit)) = self.literal() {
+            return (unit == "number").then(|| Number::new(value as f32));
         }
         let calc = self.calc(percentages)?.into_number(self.range).ok()?;
         Some(Number::new_calc(Box::new(calc)))
@@ -154,8 +155,8 @@ fn operand<T: Parse>(
     nodes: &[NumericNode],
 ) -> Option<T> {
     if let [NumericNode::Unit(v)] = nodes
-        && let Some(unit) = SpecifiedUnit::for_cascade(v.value, &v.unit)
-        && let Some(value) = NumericInput::unit(context, &unit).get()
+        && let Some(value) =
+            NumericInput::unit(context, v.value, &v.unit).and_then(NumericInput::get)
     {
         return Some(value);
     }

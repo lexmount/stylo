@@ -252,12 +252,12 @@ pub enum AllowUnitlessZeroAngle {
 impl Parse for Angle {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        let Some(unit) = input.literal() else {
+        let Some((value, unit)) = input.literal() else {
             let node = input.calc(PercentageContext::not_allowed())?;
             let calc = node.into_angle(input.range).ok()?;
             return Some(Self::new_calc(Box::new(calc)));
         };
-        NoCalcAngle::parse_dimension(unit.value as f32, &unit.unit)
+        NoCalcAngle::parse_dimension(value as f32, unit)
             .ok()
             .map(Self::new)
     }

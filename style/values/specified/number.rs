@@ -564,14 +564,13 @@ impl Integer {
 impl Parse for Integer {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        let Some(unit) = input.literal() else {
+        let Some((value, unit)) = input.literal() else {
             let node = input.calc(PercentageContext::not_allowed())?;
             let calc = node.into_number(input.range).ok()?;
             return Some(Self(NumericUnion::boxed(Box::new(calc))));
         };
         // cssparser saturates integer tokens at the CSSInteger bounds.
-        (unit.unit == "number" && unit.value.fract() == 0.)
-            .then(|| Self::new(unit.value as CSSInteger))
+        (unit == "number" && value.fract() == 0.).then(|| Self::new(value as CSSInteger))
     }
 
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {

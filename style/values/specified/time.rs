@@ -308,12 +308,12 @@ impl ToComputedValue for Time {
 impl Parse for Time {
     #[cfg(feature = "moli")]
     fn from_typed_numeric(input: crate::moli_declaration_block::NumericInput) -> Option<Self> {
-        let Some(unit) = input.literal() else {
+        let Some((value, unit)) = input.literal() else {
             let node = input.calc(PercentageContext::not_allowed())?;
             let calc = node.into_time(input.range).ok()?;
             return Some(Self::new_calc(Box::new(calc)));
         };
-        NoCalcTime::parse_dimension(unit.value as f32, &unit.unit)
+        NoCalcTime::parse_dimension(value as f32, unit)
             .ok()
             .map(Self::new)
     }

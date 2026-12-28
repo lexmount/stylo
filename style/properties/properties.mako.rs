@@ -1041,17 +1041,6 @@ impl LonghandId {
         }
     }
 
-    /// Use the specified type's scalar conversion for the same grammar the
-    /// longhand parser uses. Nonstandard parse methods retain their checks.
-    #[cfg(feature = "moli")]
-    pub(crate) fn from_typed_unit(
-        self,
-        context: &ParserContext,
-        unit: &crate::properties::SpecifiedUnit,
-    ) -> Option<PropertyDeclaration> {
-        self.from_typed_numeric(crate::moli_declaration_block::NumericInput::unit(context, unit))
-    }
-
     #[cfg(feature = "moli")]
     pub(crate) fn from_typed_numeric(
         self,

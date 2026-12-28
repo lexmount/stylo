@@ -42,23 +42,6 @@ impl SpecifiedUnit {
         self.calculation
     }
 
-    pub(crate) fn for_cascade(value: f64, unit: &str) -> Option<Self> {
-        value.is_finite().then(|| {
-            Self::new(
-                value.clamp(f32::MIN as f64, f32::MAX as f64),
-                unit.to_owned(),
-            )
-        })
-    }
-
-    pub(crate) fn calculation(value: f64, unit: String) -> Self {
-        Self {
-            value,
-            unit,
-            calculation: true,
-        }
-    }
-
     pub(crate) fn suffix(&self) -> Option<&str> {
         match self.unit.as_str() {
             "number" => Some(""),
@@ -83,7 +66,12 @@ impl SpecifiedUnit {
         value.to_bits() == (-0.0f64).to_bits() || value.to_bits() != f64::from(parsed).to_bits()
     }
 
-    pub(crate) fn retained_for(self, value: &crate::typed_om::NumericValue) -> Option<Self> {
+    pub(crate) fn retained_for(
+        original: f64,
+        unit: &str,
+        value: &crate::typed_om::NumericValue,
+        defer_clamping: bool,
+    ) -> Option<Self> {
         use crate::typed_om::{MathValue, NumericValue};
         let parsed = match value {
             NumericValue::Unit(unit) => unit,
@@ -95,12 +83,17 @@ impl SpecifiedUnit {
             },
             _ => return None,
         };
-        // A text calculation with a single leaf reifies as a CSSUnitValue.
-        // A range-deferred CSSUnitValue needs a root sum even for exact f32s.
-        (self.calculation
-            || self.unit != parsed.css_unit_name()
-            || Self::needs_precision(self.value, parsed.value))
-        .then_some(self)
+        // Keep the calc wrapper used to defer range checks, even on exact f32s.
+        if defer_clamping {
+            let (canonical, ratio) = crate::typed_om::sum_value::canonical_unit(unit);
+            return Some(Self {
+                value: original * ratio,
+                unit: canonical.into(),
+                calculation: true,
+            });
+        }
+        (unit != parsed.css_unit_name() || Self::needs_precision(original, parsed.value))
+            .then(|| Self::new(original, unit.into()))
     }
 }
 
