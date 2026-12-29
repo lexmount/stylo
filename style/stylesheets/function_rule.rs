@@ -557,13 +557,13 @@ impl<'i> AtRuleParser<'i> for FunctionBodyParser<'_, '_> {
                 source_location,
             })),
             FunctionCondition::Supports(condition) => {
-                let result = self
+                let enabled = self
                     .context
-                    .nest_for_rule(CssRuleType::Style, |context| condition.resolve(context));
+                    .nest_for_rule(CssRuleType::Style, |context| condition.eval(context));
                 CssRule::Supports(Arc::new(SupportsRule {
                     condition,
                     rules,
-                    result,
+                    enabled,
                     source_location,
                 }))
             },
