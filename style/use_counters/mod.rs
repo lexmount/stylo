@@ -4,7 +4,7 @@
 
 //! Various stuff for CSS property use counters.
 
-use crate::properties::{property_counts, CountedUnknownProperty, NonCustomPropertyId};
+use crate::properties::{CountedUnknownProperty, NonCustomPropertyId, property_counts};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(target_pointer_width = "64")]
@@ -35,6 +35,8 @@ pub enum CustomUseCounter {
     MaybeHasPathBaseUriDependency,
     /// Whether we are likely to be using relative URIs that depend on our full URI.
     MaybeHasFullBaseUriDependency,
+    /// A named supports definition or an import that could provide one.
+    MayDefineSupportsConditions,
     /// Dummy value, used for indexing purposes.
     Last,
 }

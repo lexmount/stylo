@@ -245,7 +245,7 @@ where
         }
 
         let mut key = CascadeDataCacheKey::default();
-        let mut custom_media_map = CustomMediaMap::default();
+        let mut custom_media_map = collection.named_supports_conditions(device, guard);
         for sheet in collection.sheets() {
             CascadeData::collect_applicable_media_query_results_into(
                 device,
@@ -374,6 +374,7 @@ impl CascadeDataCacheEntry for UserAgentCascadeData {
             precomputed_pseudo_element_decls: PrecomputedPseudoElementDeclarations::default(),
         });
 
+        new_data.cascade_data.custom_media = collection.named_supports_conditions(device, guard);
         for (index, sheet) in collection.sheets().enumerate() {
             let new_data = &mut *new_data;
             new_data.cascade_data.add_stylesheet(
@@ -3548,6 +3549,10 @@ impl CascadeData {
             return Ok(());
         }
 
+        let conditions = collection.named_supports_conditions(device, guard);
+        if conditions.supports != self.custom_media.supports {
+            collection.invalidate_all();
+        }
         let validity = collection.data_validity();
 
         let mut old_position_try_data = LayerOrderedMap::default();
@@ -3559,6 +3564,7 @@ impl CascadeData {
             }
         }
 
+        self.custom_media.supports = conditions.supports;
         let mut result = Ok(());
 
         collection.each_pending(|index, stylesheet, rebuild_kind| {
@@ -3938,11 +3944,6 @@ impl CascadeData {
                     iter.custom_media()
                         .media
                         .insert(custom_media.name.0.clone(), custom_media.condition.clone());
-                },
-                CssRule::SupportsCondition(ref definition) => {
-                    iter.custom_media()
-                        .supports
-                        .insert(definition.name.0.clone(), definition.supported);
                 },
                 CssRule::Import(ref lock) => {
                     let import_rule = lock.read_with(guard);
@@ -4508,11 +4509,7 @@ impl CascadeData {
                         .media
                         .insert(custom_media.name.0.clone(), custom_media.condition.clone());
                 },
-                CssRule::SupportsCondition(ref definition) => {
-                    self.custom_media
-                        .supports
-                        .insert(definition.name.0.clone(), definition.supported);
-                },
+                CssRule::SupportsCondition(_) => {},
                 CssRule::LayerStatement(ref rule) => {
                     for name in &*rule.names {
                         maybe_register_layers(self, Some(name), containing_rule_state);
@@ -4790,10 +4787,11 @@ impl CascadeData {
             return true;
         }
 
-        // We don't need a custom media map for PotentiallyEffectiveMediaRules.
-        let custom_media = CustomMediaMap::default();
-        let mut iter =
-            contents.iter_rules::<PotentiallyEffectiveMediaRules, _>(device, &custom_media, guard);
+        let mut iter = contents.iter_rules::<PotentiallyEffectiveMediaRules, _>(
+            device,
+            &self.custom_media,
+            guard,
+        );
         while let Some(rule) = iter.next() {
             match *rule {
                 CssRule::Style(..)

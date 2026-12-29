@@ -36,6 +36,7 @@ use crate::stylesheets::{
     StartingStyleRule, StyleRule, StylesheetLoader, SupportsRule, ViewTransitionRule,
 };
 use crate::stylesheets::{MixinPrelude, MixinRule};
+use crate::use_counters::CustomUseCounter;
 use crate::values::computed::font::FamilyName;
 use crate::values::{CssUrl, CustomIdent, DashedIdent, KeyframesName};
 use crate::{Atom, Namespace, Prefix};
@@ -438,6 +439,11 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
 
         match rule_type {
             AtRuleType::Import => {
+                if let Some(counters) = self.context.use_counters {
+                    counters
+                        .custom
+                        .record(CustomUseCounter::MayDefineSupportsConditions);
+                }
                 if !self.check_state(State::Imports) {
                     return Err(ParseError::custom(
                         StyleParseErrorKind::UnexpectedImportRule,
@@ -647,6 +653,11 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
                 AtRulePrelude::Media(arc)
             },
             AtRuleType::SupportsCondition => {
+                if let Some(counters) = self.context.use_counters {
+                    counters
+                        .custom
+                        .record(CustomUseCounter::MayDefineSupportsConditions);
+                }
                 let name = DashedIdent::parse(&self.context, input)?;
                 AtRulePrelude::SupportsCondition(name)
             },

@@ -797,7 +797,7 @@ impl CssRule {
             parent_stylesheet_contents.quirks_mode,
             Cow::Borrowed(namespaces),
             None,
-            None,
+            Some(&parent_stylesheet_contents.use_counters),
             /* attr_taint */ Default::default(),
         );
         // Override the nesting context with existing data.
