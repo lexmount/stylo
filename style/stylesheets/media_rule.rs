@@ -6,14 +6,14 @@
 //!
 //! [media]: https://drafts.csswg.org/css-conditional/#at-ruledef-media
 
+use crate::Atom;
 use crate::derives::*;
 use crate::media_queries::MediaList;
 use crate::selector_map::{PrecomputedHashMap, PrecomputedHashSet};
 use crate::shared_lock::{DeepCloneWithLock, Locked};
 use crate::shared_lock::{SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard};
 use crate::stylesheets::CssRules;
-use crate::values::{computed, DashedIdent};
-use crate::Atom;
+use crate::values::{DashedIdent, computed};
 use cssparser::Parser;
 use cssparser::SourceLocation;
 #[cfg(feature = "gecko")]
@@ -170,6 +170,8 @@ impl CustomMediaMap {
 /// A struct that can evaluate custom media conditions.
 pub struct CustomMediaEvaluator<'a> {
     map: Option<(&'a CustomMediaMap, &'a SharedRwLockReadGuard<'a>)>,
+    // A missing definition can be pending while resolving named supports.
+    missing: Option<&'a mut Vec<Atom>>,
     /// Set of media queries we're currently evaluating, needed for cycle detection.
     currently_evaluating: PrecomputedHashSet<Atom>,
 }
@@ -179,6 +181,7 @@ impl<'a> CustomMediaEvaluator<'a> {
     pub fn new(map: &'a CustomMediaMap, guard: &'a SharedRwLockReadGuard<'a>) -> Self {
         Self {
             map: Some((map, guard)),
+            missing: None,
             currently_evaluating: Default::default(),
         }
     }
@@ -187,8 +190,13 @@ impl<'a> CustomMediaEvaluator<'a> {
     pub fn none() -> Self {
         Self {
             map: None,
+            missing: None,
             currently_evaluating: Default::default(),
         }
+    }
+
+    pub(crate) fn track_missing(&mut self, missing: &'a mut Vec<Atom>) {
+        self.missing = Some(missing);
     }
 
     /// Evaluates a custom media query.
@@ -197,6 +205,9 @@ impl<'a> CustomMediaEvaluator<'a> {
             return KleeneValue::Unknown;
         };
         let Some(condition) = map.media.get(&ident.0) else {
+            if let Some(missing) = &mut self.missing {
+                missing.push(ident.0.clone());
+            }
             return KleeneValue::Unknown;
         };
         let media = match condition {

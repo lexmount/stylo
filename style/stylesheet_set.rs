@@ -4,14 +4,76 @@
 
 //! A centralized set of stylesheets for a document.
 
+use crate::Atom;
+use crate::context::QuirksMode;
 use crate::derives::*;
 use crate::device::Device;
 use crate::invalidation::stylesheets::{RuleChangeKind, StylesheetInvalidationSet};
+use crate::media_queries::MediaList;
+use crate::selector_map::PrecomputedHashMap;
 use crate::shared_lock::SharedRwLockReadGuard;
+use crate::stylesheets::supports_rule::SupportsResult;
 use crate::stylesheets::{
-    CssRule, CssRuleRef, CustomMediaMap, Origin, OriginSet, PerOrigin, StylesheetInDocument,
+    AllRules, CssRule, CssRuleRef, CustomMediaEvaluator, CustomMediaMap, CustomMediaRule, Origin,
+    OriginSet, PerOrigin, StylesheetInDocument,
 };
+use crate::values::computed::Context;
+use rustc_hash::FxHashSet;
+use selectors::kleene_value::KleeneValue;
 use std::mem;
+
+// The last candidate whose enclosing conditions are still undecided.
+type Pending = PrecomputedHashMap<Atom, (usize, Vec<Atom>)>;
+
+// Unknown and absent are different. Only unresolved operands that can change
+// the result should keep a definition pending.
+fn match_supports(
+    condition: &SupportsResult,
+    map: &CustomMediaMap,
+    pending: Option<&Pending>,
+    missing: &mut Vec<Atom>,
+) -> KleeneValue {
+    use SupportsResult::*;
+    let before = missing.len();
+    let answer = match condition {
+        Static(value) => (*value).into(),
+        Named(name) if pending.is_none_or(|p| p.contains_key(&name.0)) => {
+            missing.push(name.0.clone());
+            KleeneValue::Unknown
+        },
+        Named(name) => map.supports(name).into(),
+        Not(inner) => !match_supports(inner, map, pending, missing),
+        And(items) => {
+            KleeneValue::any_false(items.iter(), |i| match_supports(i, map, pending, missing))
+        },
+        Or(items) => KleeneValue::any(items.iter(), |i| match_supports(i, map, pending, missing)),
+    };
+    if answer != KleeneValue::Unknown {
+        missing.truncate(before);
+    }
+    answer
+}
+
+// Narrow the set to names reachable from each remaining member. They
+// depend on one another and nothing outside the set. Skip only this group
+// of overrides, allowing earlier definitions and downstream queries to win.
+fn ignore_cycle(pending: &Pending, ignored: &mut FxHashSet<usize>) {
+    let mut group: FxHashSet<_> = pending.keys().collect();
+    let mut todo = Vec::new();
+    for name in pending.keys() {
+        if !group.contains(name) {
+            continue;
+        }
+        group.clear();
+        todo.push(name);
+        while let Some(key) = todo.pop() {
+            if group.insert(key) {
+                todo.extend(&pending[key].1);
+            }
+        }
+    }
+    ignored.extend(group.into_iter().map(|name| pending[name].0));
+}
 
 /// Entry for a StylesheetSet.
 #[derive(MallocSizeOf)]
@@ -145,50 +207,149 @@ where
             return map;
         }
 
-        // A definition inside @supports can itself depend on a later
-        // definition. Test every parent against the same completed map,
-        // never the partial set being collected in this pass.
-        let mut next = crate::selector_map::PrecomputedHashMap::default();
-        const MAX_PASSES: usize = 32;
-        for pass in 1..=MAX_PASSES {
-            for sheet in self.sheets() {
-                if !sheet.enabled() || !sheet.is_effective_for_device(device, &map, guard) {
+        // Only the ancestors of a definition can affect it. Keep their
+        // source order so that custom media see exactly the preceding rules.
+        enum Entry<'a> {
+            Supports(&'a SupportsResult),
+            Media(&'a MediaList, QuirksMode),
+            Group,
+            Define(&'a Atom, bool),
+            Custom(&'a CustomMediaRule),
+        }
+        use Entry::*;
+        let mut entries = Vec::new();
+        for sheet in self.sheets().filter(|s| s.enabled()) {
+            let contents = sheet.contents(guard);
+            let media = |list: Option<_>| match list {
+                Some(list) => Media(list, contents.quirks_mode),
+                None => Group,
+            };
+            let mut path = vec![Some(media(sheet.media(guard)))];
+            let mut iter = contents.iter_rules::<AllRules, _>(device, &map, guard);
+            while let Some(rule) = iter.next() {
+                path.truncate(iter.depth() + 1);
+                let entry = match rule {
+                    CssRule::Style(_) => {
+                        iter.skip_children();
+                        continue;
+                    },
+                    CssRule::Document(doc) if !doc.condition.evaluate(device) => {
+                        iter.skip_children();
+                        continue;
+                    },
+                    CssRule::Supports(test) => Supports(&test.result),
+                    CssRule::Media(rule) => media(Some(rule.media_queries.read_with(guard))),
+                    CssRule::Import(rule) => media(rule.read_with(guard).stylesheet.media(guard)),
+                    CssRule::SupportsCondition(def) => Define(&def.name.0, def.supported),
+                    CssRule::CustomMedia(def) => Custom(def),
+                    _ => Group,
+                };
+                if matches!(entry, Define(..) | Custom(_)) {
+                    for (depth, parent) in path.iter_mut().enumerate() {
+                        if let Some(group) = parent.take() {
+                            entries.push((depth, group));
+                        }
+                    }
+                    entries.push((path.len(), entry));
+                } else {
+                    path.push(Some(entry));
+                }
+            }
+        }
+
+        // Initially every reference may be a forward reference. From
+        // the second scan on, only names with undecided winners can change.
+        let mut pending: Option<Pending> = None;
+        let mut ignored = FxHashSet::default();
+        let mut missing = Vec::new();
+        let mut parents = vec![0];
+        loop {
+            let previous_count = pending.as_ref().map(|p| p.len());
+            let mut next = Pending::default();
+            let mut media: PrecomputedHashMap<Atom, Vec<Atom>> = PrecomputedHashMap::default();
+            for (i, &(depth, ref entry)) in entries.iter().enumerate() {
+                // A false condition leaves its children without a parent.
+                if depth >= parents.len() {
                     continue;
                 }
-                let mut rules = sheet
-                    .contents(guard)
-                    .effective_rules(device, &mut map, guard);
-                while let Some(rule) = rules.next() {
-                    match rule {
-                        CssRule::Style(_) => rules.skip_children(),
-                        CssRule::CustomMedia(media) => {
-                            rules
-                                .custom_media()
-                                .media
-                                .insert(media.name.0.clone(), media.condition.clone());
-                        },
-                        CssRule::SupportsCondition(definition) => {
-                            next.insert(definition.name.0.clone(), definition.supported);
-                        },
-                        _ => {},
-                    }
+                parents.truncate(depth + 1);
+                missing.truncate(parents[depth]);
+                match *entry {
+                    Supports(test)
+                        if match_supports(test, &map, pending.as_ref(), &mut missing)
+                            == KleeneValue::False =>
+                    {
+                        continue;
+                    },
+                    Media(list, mode) if !list.is_empty() => {
+                        let mut names = Vec::new();
+                        let mut evaluator = CustomMediaEvaluator::new(&map, guard);
+                        if !media.is_empty() {
+                            evaluator.track_missing(&mut names);
+                        }
+                        let result = Context::for_media_query_evaluation(device, mode, |cx| {
+                            list.matches(cx, &mut evaluator)
+                        });
+                        if result == KleeneValue::False {
+                            continue;
+                        }
+                        if result == KleeneValue::Unknown {
+                            for deps in names.iter().filter_map(|name| media.get(name)) {
+                                missing.extend_from_slice(deps);
+                            }
+                            if missing.len() == parents[depth] {
+                                continue;
+                            }
+                        }
+                    },
+                    Custom(rule) => {
+                        let name = &rule.name.0;
+                        if missing.is_empty() {
+                            media.remove(name);
+                            map.media.insert(name.clone(), rule.condition.clone());
+                        } else {
+                            map.media.remove(name);
+                            media.insert(name.clone(), missing.clone());
+                        }
+                        continue;
+                    },
+                    Define(name, supported) => {
+                        if ignored.contains(&i)
+                            || pending.as_ref().is_some_and(|p| !p.contains_key(name))
+                        {
+                            continue;
+                        }
+                        if missing.is_empty() {
+                            next.remove(name);
+                            map.supports.insert(name.clone(), supported);
+                            // Once the last possible override matches, later
+                            // queries in this scan can use its answer.
+                            if let Some(open) = &mut pending
+                                && open[name].0 == i
+                            {
+                                open.remove(name);
+                            }
+                        } else {
+                            map.supports.remove(name);
+                            next.insert(name.clone(), (i, missing.clone()));
+                        }
+                        continue;
+                    },
+                    _ => {},
                 }
+                parents.push(missing.len());
             }
-            // @custom-media still observes source order in each sheet walk.
             map.media.clear();
-            if next == map.supports {
-                break;
+            if next.is_empty() {
+                return map;
             }
-            if pass == MAX_PASSES {
-                // Cyclic conditions can oscillate. Keep unrelated stable names.
-                map.supports
-                    .retain(|name, value| next.get(name) == Some(value));
-                break;
+            // Names only leave the pending set. If none settled, drop just
+            // the closed cycle's overrides and retry their earlier candidates.
+            if previous_count == Some(next.len()) {
+                ignore_cycle(&next, &mut ignored);
             }
-            mem::swap(&mut map.supports, &mut next);
-            next.clear();
+            pending = Some(next);
         }
-        map
     }
 
     /// Definitions appended to the collection may change already indexed rules.

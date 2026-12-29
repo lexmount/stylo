@@ -18,6 +18,8 @@ use servo_arc::Arc;
 use std::sync::Once;
 use style_traits::{CssStringWriter, ToCss};
 
+mod named_supports;
+
 fn url_data() -> UrlExtraData {
     UrlExtraData::from(url::Url::parse("about:blank").unwrap())
 }

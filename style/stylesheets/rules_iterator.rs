@@ -63,6 +63,11 @@ where
         }
     }
 
+    /// Number of ancestors of the rule just returned by next().
+    pub(crate) fn depth(&self) -> usize {
+        self.stack.len() - 1 - usize::from(self.last_rule_had_children)
+    }
+
     /// Skips all the remaining children of the last nested rule processed.
     pub fn skip_children(&mut self) {
         if self.last_rule_had_children {
