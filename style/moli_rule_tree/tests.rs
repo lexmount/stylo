@@ -854,6 +854,82 @@ fn named_supports_condition_preserves_declarations_and_tests_invalid_content() {
     ));
 }
 
+#[test]
+fn named_supports_long_chain_in_either_source_order() {
+    use crate::device::{Device, servo::FontMetricsProvider};
+    use crate::font_metrics::FontMetrics;
+    use crate::media_queries::MediaType;
+    use crate::properties::{ComputedValues, style_structs::Font};
+    use crate::queries::values::PrefersColorScheme;
+    use crate::stylesheet_set::AuthorStylesheetSet;
+    use crate::values::DashedIdent;
+    use crate::values::computed::{CSSPixelLength, Length, font::GenericFontFamily};
+    use crate::values::specified::font::QueryFontMetricsFlags;
+
+    #[derive(Debug)]
+    struct Metrics;
+
+    impl FontMetricsProvider for Metrics {
+        fn query_font_metrics(
+            &self,
+            _: bool,
+            _: &Font,
+            _: CSSPixelLength,
+            _: QueryFontMetricsFlags,
+        ) -> FontMetrics {
+            FontMetrics::default()
+        }
+
+        fn base_size_for_generic(&self, _: GenericFontFamily) -> Length {
+            Length::new(16.0)
+        }
+    }
+
+    let device = Device::new(
+        MediaType::screen(),
+        QuirksMode::NoQuirks,
+        euclid::Size2D::zero(),
+        euclid::Size2D::zero(),
+        euclid::Scale::new(1.0),
+        Box::new(Metrics),
+        ComputedValues::initial_values_with_font_override(Font::initial_values()),
+        PrefersColorScheme::Light,
+        Default::default(),
+        Default::default(),
+    );
+    for reverse in [false, true] {
+        let mut rules = vec!["@supports-condition --n0 {}".to_owned()];
+        for n in 1..128 {
+            rules.push(format!(
+                "@supports (--n{}) {{ @supports-condition --n{n} {{}} }}",
+                n - 1
+            ));
+        }
+        if reverse {
+            rules.reverse();
+        }
+
+        let sheet = parse_sheet(&rules.concat());
+        let guard = sheet.shared_lock.read();
+        let mut sheets = AuthorStylesheetSet::new();
+        sheets.append_stylesheet(
+            None,
+            &Default::default(),
+            DocumentStyleSheet::new(sheet.clone()),
+            &guard,
+        );
+        let conditions = sheets
+            .flush()
+            .0
+            .sheets
+            .named_supports_conditions(&device, &guard);
+        assert!(
+            conditions.supports(&DashedIdent("--n127".into())),
+            "reverse = {reverse}"
+        );
+    }
+}
+
 #[cfg(feature = "moli")]
 #[test]
 fn named_supports_conditions_gate_imports_in_source_order() {

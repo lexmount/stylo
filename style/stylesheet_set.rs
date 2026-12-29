@@ -131,6 +131,7 @@ where
         device: &Device,
         guard: &SharedRwLockReadGuard,
     ) -> CustomMediaMap {
+        use crate::stylesheets::AllRules;
         use crate::use_counters::CustomUseCounter;
 
         let mut map = CustomMediaMap::default();
@@ -149,8 +150,9 @@ where
         // definition. Test every parent against the same completed map,
         // never the partial set being collected in this pass.
         let mut next = crate::selector_map::PrecomputedHashMap::default();
-        const MAX_PASSES: usize = 32;
-        for pass in 1..=MAX_PASSES {
+        const INITIAL_PASSES: usize = 32;
+        let mut max_passes = INITIAL_PASSES;
+        for pass in 1.. {
             for sheet in self.sheets() {
                 if !sheet.enabled() || !sheet.is_effective_for_device(device, &map, guard) {
                     continue;
@@ -179,7 +181,22 @@ where
             if next == map.supports {
                 break;
             }
-            if pass == MAX_PASSES {
+            if pass == INITIAL_PASSES {
+                // An acyclic chain needs at most one pass per definition, plus
+                // one to confirm convergence. Count only on the slow path and
+                // include definitions whose enclosing conditions are still false.
+                let definitions = self
+                    .sheets()
+                    .filter(|s| s.enabled())
+                    .flat_map(|s| {
+                        s.contents(guard)
+                            .iter_rules::<AllRules, _>(device, &map, guard)
+                    })
+                    .filter(|rule| matches!(rule, CssRule::SupportsCondition(_)))
+                    .count();
+                max_passes = definitions + 1;
+            }
+            if pass >= max_passes {
                 // Cyclic conditions can oscillate. Keep unrelated stable names.
                 map.supports
                     .retain(|name, value| next.get(name) == Some(value));
