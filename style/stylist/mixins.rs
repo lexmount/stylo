@@ -174,9 +174,7 @@ impl CascadeData {
             return Ok(());
         }
         let definitions = std::mem::take(&mut self.extra_data.mixin_rules);
-        let supports = std::mem::take(&mut self.custom_media.supports);
         self.clear_cascade_data();
-        self.custom_media.supports = supports;
         self.clear_invalidation_data();
         if let Some(decls) = precomputed.as_deref_mut() {
             *decls = Default::default();
@@ -247,9 +245,6 @@ impl<S: StylesheetInDocument + PartialEq + 'static> crate::author_styles::Author
             return Ok(None);
         }
         let mut data = CascadeData::new();
-        data.custom_media
-            .supports
-            .clone_from(&self.data.custom_media.supports);
         let used_outer = data.replay_mixins(
             self.stylesheets.iter(),
             &scopes,

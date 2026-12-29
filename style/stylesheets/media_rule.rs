@@ -6,14 +6,14 @@
 //!
 //! [media]: https://drafts.csswg.org/css-conditional/#at-ruledef-media
 
+use crate::Atom;
 use crate::derives::*;
 use crate::media_queries::MediaList;
 use crate::selector_map::{PrecomputedHashMap, PrecomputedHashSet};
 use crate::shared_lock::{DeepCloneWithLock, Locked};
 use crate::shared_lock::{SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard};
 use crate::stylesheets::CssRules;
-use crate::values::{computed, DashedIdent};
-use crate::Atom;
+use crate::values::{DashedIdent, computed};
 use cssparser::Parser;
 use cssparser::SourceLocation;
 #[cfg(feature = "gecko")]
@@ -147,25 +147,8 @@ impl ToCssWithGuard for CustomMediaRule {
     }
 }
 
-/// Named queries available to conditional rules in one cascade. Queries
-/// from the two at-rules may have the same name without shadowing each other.
-#[derive(Clone, Debug, Default, MallocSizeOf)]
-pub struct CustomMediaMap {
-    pub(crate) media: PrecomputedHashMap<Atom, CustomMediaCondition>,
-    pub(crate) supports: PrecomputedHashMap<Atom, bool>,
-}
-
-impl CustomMediaMap {
-    /// Whether a named supports condition is present and supported.
-    pub fn supports(&self, name: &DashedIdent) -> bool {
-        self.supports.get(&name.0).copied().unwrap_or(false)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.media.clear();
-        self.supports.clear();
-    }
-}
+/// The currently effective @custom-media conditions.
+pub type CustomMediaMap = PrecomputedHashMap<Atom, CustomMediaCondition>;
 
 /// A struct that can evaluate custom media conditions.
 pub struct CustomMediaEvaluator<'a> {
@@ -196,7 +179,7 @@ impl<'a> CustomMediaEvaluator<'a> {
         let Some((map, guard)) = self.map else {
             return KleeneValue::Unknown;
         };
-        let Some(condition) = map.media.get(&ident.0) else {
+        let Some(condition) = map.get(&ident.0) else {
             return KleeneValue::Unknown;
         };
         let media = match condition {

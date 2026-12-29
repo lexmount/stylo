@@ -91,7 +91,7 @@ pub use self::style_rule::StyleRule;
 pub use self::stylesheet::{AllowImportRules, SanitizationData, SanitizationKind};
 pub use self::stylesheet::{DocumentStyleSheet, Namespaces, Stylesheet};
 pub use self::stylesheet::{StylesheetContents, StylesheetInDocument};
-pub use self::supports_rule::{SupportsConditionRule, SupportsRule};
+pub use self::supports_rule::SupportsRule;
 pub use self::view_transition_rule::{NavigationType, ViewTransitionRule};
 
 /// The CORS mode used for a CSS load.
@@ -356,7 +356,6 @@ pub enum CssRule {
     Keyframes(Arc<Locked<KeyframesRule>>),
     Margin(Arc<MarginRule>),
     Supports(Arc<SupportsRule>),
-    SupportsCondition(Arc<SupportsConditionRule>),
     Page(Arc<Locked<PageRule>>),
     Property(Arc<PropertyRule>),
     Document(Arc<DocumentRule>),
@@ -409,11 +408,6 @@ impl CssRule {
             },
             CssRule::Supports(ref arc) => {
                 arc.unconditional_shallow_size_of(ops) + arc.size_of(guard, ops)
-            },
-            CssRule::SupportsCondition(ref arc) => {
-                arc.unconditional_shallow_size_of(ops)
-                    + arc.rules.unconditional_shallow_size_of(ops)
-                    + arc.rules.read_with(guard).size_of(guard, ops)
             },
             CssRule::Page(ref lock) => {
                 lock.unconditional_shallow_size_of(ops) + lock.read_with(guard).size_of(guard, ops)
@@ -505,7 +499,6 @@ impl CssRule {
                 container_rule.rules.read_with(guard).0.as_slice()
             },
             CssRule::Media(ref media_rule) => media_rule.rules.read_with(guard).0.as_slice(),
-            CssRule::SupportsCondition(ref rule) => rule.rules.read_with(guard).0.as_slice(),
             CssRule::Supports(ref supports_rule) => {
                 supports_rule.rules.read_with(guard).0.as_slice()
             },
@@ -553,7 +546,6 @@ pub enum CssRuleRef<'a> {
     Keyframes(&'a LockedKeyframesRule),
     Margin(&'a MarginRule),
     Supports(&'a SupportsRule),
-    SupportsCondition(&'a SupportsConditionRule),
     Page(&'a LockedPageRule),
     Property(&'a PropertyRule),
     Document(&'a DocumentRule),
@@ -587,7 +579,6 @@ impl<'a> From<&'a CssRule> for CssRuleRef<'a> {
             CssRule::Keyframes(r) => CssRuleRef::Keyframes(r.as_ref()),
             CssRule::Margin(r) => CssRuleRef::Margin(r.as_ref()),
             CssRule::Supports(r) => CssRuleRef::Supports(r.as_ref()),
-            CssRule::SupportsCondition(r) => CssRuleRef::SupportsCondition(r.as_ref()),
             CssRule::Page(r) => CssRuleRef::Page(r.as_ref()),
             CssRule::Property(r) => CssRuleRef::Property(r.as_ref()),
             CssRule::Document(r) => CssRuleRef::Document(r.as_ref()),
@@ -654,7 +645,6 @@ pub enum CssRuleType {
     ViewTransition = 27,
     Function = 28,
     FunctionDeclarations = 29,
-    SupportsCondition = 30,
     Mixin = 31,
     ApplyStatement = 32,
     ApplyBlock = 33,
@@ -757,7 +747,6 @@ impl CssRule {
             CssRule::Margin(_) => CssRuleType::Margin,
             CssRule::Namespace(_) => CssRuleType::Namespace,
             CssRule::Supports(_) => CssRuleType::Supports,
-            CssRule::SupportsCondition(_) => CssRuleType::SupportsCondition,
             CssRule::Page(_) => CssRuleType::Page,
             CssRule::Property(_) => CssRuleType::Property,
             CssRule::Document(_) => CssRuleType::Document,
@@ -797,7 +786,7 @@ impl CssRule {
             parent_stylesheet_contents.quirks_mode,
             Cow::Borrowed(namespaces),
             None,
-            Some(&parent_stylesheet_contents.use_counters),
+            None,
             /* attr_taint */ Default::default(),
         );
         // Override the nesting context with existing data.
@@ -812,12 +801,7 @@ impl CssRule {
             State::Start
         } else {
             let index = insert_rule_context.index;
-            let previous = insert_rule_context.rule_list[..index]
-                .iter()
-                .rposition(|rule| !matches!(rule, CssRule::SupportsCondition(..)));
-            previous.map_or(State::Start, |i| {
-                insert_rule_context.max_rule_state_at_index(i)
-            })
+            insert_rule_context.max_rule_state_at_index(index - 1)
         };
 
         let mut input = rule_parser::stylesheet_parser(css);
@@ -835,7 +819,6 @@ impl CssRule {
             first_declaration_block: Default::default(),
             wants_first_declaration_block: false,
             error_reporting_state: Default::default(),
-            invalid_rule_count: 0,
             rules: Default::default(),
         };
 
@@ -905,9 +888,6 @@ impl DeepCloneWithLock for CssRule {
             },
             CssRule::Margin(ref arc) => {
                 CssRule::Margin(Arc::new(arc.deep_clone_with_lock(lock, guard)))
-            },
-            CssRule::SupportsCondition(ref arc) => {
-                CssRule::SupportsCondition(Arc::new(arc.deep_clone_with_lock(lock, guard)))
             },
             CssRule::Supports(ref arc) => {
                 CssRule::Supports(Arc::new(arc.deep_clone_with_lock(lock, guard)))
@@ -982,7 +962,6 @@ impl ToCssWithGuard for CssRule {
             CssRule::Media(ref rule) => rule.to_css(guard, dest),
             CssRule::CustomMedia(ref rule) => rule.to_css(guard, dest),
             CssRule::Supports(ref rule) => rule.to_css(guard, dest),
-            CssRule::SupportsCondition(ref rule) => rule.to_css(guard, dest),
             CssRule::Page(ref lock) => lock.read_with(guard).to_css(guard, dest),
             CssRule::Property(ref rule) => rule.to_css(guard, dest),
             CssRule::Document(ref rule) => rule.to_css(guard, dest),

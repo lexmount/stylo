@@ -392,7 +392,6 @@ impl SanitizationKind {
             CssRule::Media(..) |
             CssRule::CustomMedia(..) |
             CssRule::Supports(..) |
-            CssRule::SupportsCondition(..) |
             CssRule::Import(..) |
             CssRule::Container(..) |
             // TODO(emilio): Perhaps Layer should not be always sanitized? But
@@ -493,7 +492,6 @@ impl Stylesheet {
             first_declaration_block: Default::default(),
             wants_first_declaration_block: false,
             error_reporting_state: Default::default(),
-            invalid_rule_count: 0,
             rules: Vec::new(),
         };
 

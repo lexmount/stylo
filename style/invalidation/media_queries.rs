@@ -136,10 +136,9 @@ impl NestedRuleIterationCondition for PotentiallyEffectiveMediaRules {
         guard: &SharedRwLockReadGuard,
         device: &Device,
         quirks_mode: QuirksMode,
-        custom_media_map: &CustomMediaMap,
         rule: &SupportsRule,
     ) -> bool {
         use crate::stylesheets::EffectiveRules;
-        EffectiveRules::process_supports(guard, device, quirks_mode, custom_media_map, rule)
+        EffectiveRules::process_supports(guard, device, quirks_mode, rule)
     }
 }
