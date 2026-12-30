@@ -2552,7 +2552,7 @@ pub struct SubstitutionResult<'a> {
     pub attr_taint: AttrTaint,
 }
 
-pub(crate) fn compute_value(
+fn compute_value(
     css: &str,
     url_data: &UrlExtraData,
     registration: &PropertyDescriptors,
@@ -3211,6 +3211,40 @@ pub(crate) fn compute_function_argument(
     substitution
         .into_value(&value.url_data, registration, context)
         .ok()
+}
+
+/// Compute the return value in the function's scope. Keep serialization outside
+/// the generic element cascade so its callers share one set of CSS serializers.
+pub(crate) fn compute_function_result(
+    result: &VariableValue,
+    return_type: &SyntaxDescriptor,
+    stylist: &Stylist,
+    context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+) -> Result<(String, bool), ()> {
+    let (css, attr_taint) = if result.has_references() {
+        let substituted = substitute(
+            result,
+            &context.builder.substitution_functions,
+            stylist,
+            context,
+            attribute_tracker,
+        )?;
+        (substituted.css, substituted.attr_taint)
+    } else {
+        (Cow::Borrowed(result.css_text()), Default::default())
+    };
+    let tainted = !attr_taint.is_empty() || result.explicitly_attr_tainted;
+    if return_type.is_universal() {
+        return Ok((css.into_owned(), tainted));
+    }
+    let registration = PropertyDescriptors {
+        syntax: Some(return_type.clone()),
+        inherits: None,
+        initial_value: None,
+    };
+    compute_value(&css, &result.url_data, &registration, context, attr_taint)
+        .map(|value| (value.to_css_string(), tainted || value.attr_tainted))
 }
 
 #[cfg(test)]

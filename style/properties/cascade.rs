@@ -10,11 +10,11 @@ use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::TreeCountingCaches;
 use crate::custom_properties::{
     self, ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
-    PropertyDependencyLookup, ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
-    compute_function_argument, compute_value, get_attr_value_for_cycle_resolution,
-    handle_invalid_at_computed_value_time, inherited_custom_property_value,
-    parse_custom_function_argument, parse_name, remove_and_insert_initial_value, substitute,
-    substitute_references_if_needed_and_apply,
+    PropertyDependencyLookup, ReferenceFlags, References, SingleNonCustomReference,
+    SubstitutionFunctionKind, VariableValue, compute_function_argument, compute_function_result,
+    get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time,
+    inherited_custom_property_value, parse_custom_function_argument, parse_name,
+    remove_and_insert_initial_value, substitute_references_if_needed_and_apply,
 };
 use crate::dom::{AttributeTracker, DummyElementContext, ElementContext, TElement, TShadowRoot};
 #[cfg(feature = "gecko")]
@@ -57,7 +57,6 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::cmp;
 use std::collections::hash_map::Entry;
-use style_traits::ToCss;
 
 /// Apply a computed animation sample for subsequent property resolution.
 /// Returns whether the final style needs a cascade from the original rules.
@@ -1554,29 +1553,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             cascade.note_attributes(&mut context, result, &mut attributes);
             cascade.build(&mut context, &mut attributes);
 
-            let (css, attr_taint) = if result.has_references() {
-                let substituted = substitute(
-                    result,
-                    &context.builder.substitution_functions,
-                    stylist,
-                    &context,
-                    &mut attributes,
-                )?;
-                (substituted.css, substituted.attr_taint)
-            } else {
-                (Cow::Borrowed(result.css_text()), Default::default())
-            };
-            let tainted = !attr_taint.is_empty() || result.explicitly_attr_tainted;
-            if return_type.is_universal() {
-                return Ok((css.into_owned(), tainted));
-            }
-            let registration = PropertyDescriptors {
-                syntax: Some(return_type.clone()),
-                inherits: None,
-                initial_value: None,
-            };
-            compute_value(&css, &result.url_data, &registration, &context, attr_taint)
-                .map(|value| (value.to_css_string(), tainted || value.attr_tainted))
+            compute_function_result(result, return_type, stylist, &context, &mut attributes)
         })();
         self.flags.set(self.flags.get() | context.builder.flags());
         self.attributes.borrow_mut().extend(attributes.finalize());
