@@ -1524,7 +1524,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             name: name.clone(),
             cyclic: false,
         });
-        let computed = (|| {
+        let computed = {
             if !defaults.is_empty() {
                 let mut cascade =
                     KeyframeCustomPropertiesBuilder::new(stylist, &mut context, bindings);
@@ -1554,7 +1554,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             cascade.build(&mut context, &mut attributes);
 
             compute_function_result(result, return_type, stylist, &context, &mut attributes)
-        })();
+        };
         self.flags.set(self.flags.get() | context.builder.flags());
         self.attributes.borrow_mut().extend(attributes.finalize());
         let active = self.active.borrow_mut().pop().unwrap();
