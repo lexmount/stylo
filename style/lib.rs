@@ -222,6 +222,9 @@ use stylo_atoms::Atom as WeakAtom;
 pub trait CaseSensitivityExt {
     /// Return whether two atoms compare equal according to this case sensitivity.
     fn eq_atom(self, a: &WeakAtom, b: &WeakAtom) -> bool;
+
+    /// Test a single class token against a dash-terminated prefix.
+    fn matches_class_prefix_atom(self, class: &WeakAtom, prefix: &WeakAtom) -> bool;
 }
 
 impl CaseSensitivityExt for selectors::attr::CaseSensitivity {
@@ -231,6 +234,16 @@ impl CaseSensitivityExt for selectors::attr::CaseSensitivity {
             selectors::attr::CaseSensitivity::CaseSensitive => a == b,
             selectors::attr::CaseSensitivity::AsciiCaseInsensitive => a.eq_ignore_ascii_case(b),
         }
+    }
+
+    fn matches_class_prefix_atom(self, class: &WeakAtom, prefix: &WeakAtom) -> bool {
+        #[cfg(feature = "servo")]
+        return self.matches_class_prefix(class.as_bytes(), prefix.as_bytes());
+
+        #[cfg(feature = "gecko")]
+        return prefix.with_str(|prefix| {
+            class.with_str(|class| self.matches_class_prefix(class.as_bytes(), prefix.as_bytes()))
+        });
     }
 }
 

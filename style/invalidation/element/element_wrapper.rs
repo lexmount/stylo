@@ -392,6 +392,19 @@ where
         }
     }
 
+    fn has_class_prefix(&self, prefix: &AtomIdent, case_sensitivity: CaseSensitivity) -> bool {
+        match self.snapshot() {
+            Some(snapshot) if snapshot.has_attrs() => {
+                let mut matched = false;
+                snapshot.each_class(|class| {
+                    matched = matched || case_sensitivity.matches_class_prefix_atom(class, prefix);
+                });
+                matched
+            },
+            _ => self.element.has_class_prefix(prefix, case_sensitivity),
+        }
+    }
+
     fn has_custom_state(&self, state: &AtomIdent) -> bool {
         match self.snapshot() {
             Some(snapshot) if snapshot.has_custom_states() => snapshot.has_custom_state(state),

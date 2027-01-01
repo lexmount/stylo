@@ -792,6 +792,17 @@ fn specific_bucket_for<'a>(
             }
             Bucket::Class(class)
         },
+        Component::ClassPrefix(..) => {
+            // Class tokens are indexed by exact name. Restrict prefix checks
+            // to elements with a class attribute and verify the full selector.
+            static CLASS: std::sync::LazyLock<LocalName> =
+                std::sync::LazyLock::new(|| local_name!("class"));
+            *bucket_matches = BucketMatches::Unknown;
+            Bucket::Attribute {
+                name: &CLASS,
+                lower_name: &CLASS,
+            }
+        },
         Component::AttributeInNoNamespace { ref local_name, .. } => {
             // Depends on the attribute value, or might have namespaced attributes (ugh!).
             *bucket_matches = BucketMatches::Unknown;

@@ -154,6 +154,13 @@ pub trait Element: Sized + Clone + Debug {
         case_sensitivity: CaseSensitivity,
     ) -> bool;
 
+    /// Whether a class token starts with the given dash-terminated prefix.
+    fn has_class_prefix(
+        &self,
+        prefix: &<Self::Impl as SelectorImpl>::Identifier,
+        case_sensitivity: CaseSensitivity,
+    ) -> bool;
+
     fn has_custom_state(&self, name: &<Self::Impl as SelectorImpl>::Identifier) -> bool;
 
     /// Returns the mapping from the `exportparts` attribute in the reverse

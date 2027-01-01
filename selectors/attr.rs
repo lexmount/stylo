@@ -170,6 +170,15 @@ impl CaseSensitivity {
         }
     }
 
+    /// The separator must be the full run of hyphens, followed by a nonempty suffix.
+    /// https://drafts.csswg.org/selectors-5/#class-prefix
+    #[inline]
+    pub fn matches_class_prefix(self, class: &[u8], prefix: &[u8]) -> bool {
+        class.len() > prefix.len()
+            && class[prefix.len()] != b'-'
+            && self.eq(&class[..prefix.len()], prefix)
+    }
+
     pub fn contains(self, haystack: &str, needle: &str) -> bool {
         match self {
             CaseSensitivity::CaseSensitive => haystack.contains(needle),
@@ -193,4 +202,17 @@ impl CaseSensitivity {
             },
         }
     }
+}
+
+#[test]
+fn class_prefix_requires_a_complete_separator_and_a_suffix() {
+    let case = CaseSensitivity::CaseSensitive;
+    assert!(case.matches_class_prefix(b"foo-bar-baz", b"foo-"));
+    assert!(case.matches_class_prefix(b"foo-bar-baz", b"foo-bar-"));
+    assert!(case.matches_class_prefix(b"foo--x", b"foo--"));
+    assert!(!case.matches_class_prefix(b"foo--x", b"foo-"));
+    assert!(!case.matches_class_prefix(b"foo-", b"foo-"));
+    assert!(!case.matches_class_prefix(b"foo", b"foo-"));
+    assert!(!case.matches_class_prefix(b"Foo-x", b"foo-"));
+    assert!(case.matches_class_prefix("foo-文".as_bytes(), b"foo-"));
 }

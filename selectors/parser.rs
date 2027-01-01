@@ -1261,6 +1261,7 @@ impl<Impl: SelectorImpl> Selector<Impl> {
                 LocalName(..)
                 | ID(..)
                 | Class(..)
+                | ClassPrefix(..)
                 | AttributeInNoNamespaceExists { .. }
                 | AttributeInNoNamespace { .. }
                 | AttributeOther(..)
@@ -2088,6 +2089,8 @@ pub enum Component<Impl: SelectorImpl> {
 
     ID(#[cfg_attr(feature = "to_shmem", shmem(field_bound))] Impl::Identifier),
     Class(#[cfg_attr(feature = "to_shmem", shmem(field_bound))] Impl::Identifier),
+    /// A class prefix including its trailing hyphens, without the final '*'.
+    ClassPrefix(#[cfg_attr(feature = "to_shmem", shmem(field_bound))] Impl::Identifier),
 
     AttributeInNoNamespaceExists {
         #[cfg_attr(feature = "to_shmem", shmem(field_bound))]
@@ -2258,6 +2261,18 @@ impl<Impl: SelectorImpl> Component<Impl> {
             },
             HostContext(ref selector) => {
                 if !selector.visit(visitor) {
+                    return false;
+                }
+            },
+            ClassPrefix(..) => {
+                // A prefix cannot be looked up by an exact class token. Track
+                // changes to the class attribute, including in :has() and :nth-child(of S).
+                let class = Impl::LocalName::from("class");
+                if !visitor.visit_attribute_selector(
+                    &NamespaceConstraint::Specific(&namespace_empty_string::<Impl>()),
+                    &class,
+                    &class,
+                ) {
                     return false;
                 }
             },
@@ -2636,6 +2651,11 @@ impl<Impl: SelectorImpl> ToCss for Component<Impl> {
             Class(ref s) => {
                 dest.write_char('.')?;
                 s.to_css(dest)
+            },
+            ClassPrefix(ref prefix) => {
+                dest.write_char('.')?;
+                prefix.to_css(dest)?;
+                dest.write_char('*')
             },
             LocalName(ref s) => s.to_css(dest),
             ExplicitUniversalType => dest.write_char('*'),
@@ -3668,7 +3688,21 @@ where
                         return Err(ParseError::custom(e));
                     },
                 };
-                Component::Class(class.as_ref().into())
+                let ends_in_hyphen = class.ends_with('-');
+                let name = class.as_ref().into();
+                // Whitespace before '*' starts a descendant combinator.
+                if ends_in_hyphen
+                    && input
+                        .try_parse(|input| match input.next_including_whitespace() {
+                            Ok(Token::Delim('*')) => Ok(()),
+                            _ => Err(()),
+                        })
+                        .is_ok()
+                {
+                    Component::ClassPrefix(name)
+                } else {
+                    Component::Class(name)
+                }
             })
         },
         Token::SquareBracketBlock => {
@@ -4270,6 +4304,22 @@ pub mod tests {
             Ok(SelectorList::from_vec(vec![selector.clone()]))
         );
         assert!(selector.matches_featureless_host(true).may_match());
+    }
+
+    #[test]
+    fn test_class_prefix_selectors() {
+        let list = parse(".item-*").unwrap();
+        assert_eq!(list.slice()[0].specificity(), specificity(0, 1, 0));
+        assert_eq!(
+            parse("p.item-*.alt--*").unwrap().slice()[0].specificity(),
+            specificity(0, 2, 1)
+        );
+        parse(":has(> .foo--*)").unwrap();
+        parse(".item- *").unwrap();
+        parse_expected(r".item\2d *", Some(".item-*")).unwrap();
+        for invalid in [".item*", ".item-**", ".*", ".-*", ":has(.a-*, .b*)"] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

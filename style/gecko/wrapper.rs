@@ -2222,6 +2222,14 @@ impl<'le> ::selectors::Element for GeckoElement<'le> {
         snapshot_helpers::has_class_or_part(name, case_sensitivity, attr)
     }
 
+    fn has_class_prefix(&self, prefix: &AtomIdent, case_sensitivity: CaseSensitivity) -> bool {
+        let mut matched = false;
+        self.each_class(|class| {
+            matched = matched || case_sensitivity.matches_class_prefix_atom(class, prefix);
+        });
+        matched
+    }
+
     #[inline]
     fn has_custom_state(&self, state: &AtomIdent) -> bool {
         if !self.is_html_element() {
