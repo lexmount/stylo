@@ -1325,6 +1325,7 @@ impl<'a, 'b> RelativeSelectorDependencyCollector<'a, 'b> {
         loop {
             // Reset the compound state.
             self.compound_state = PerCompoundState::new(index);
+            self.compound_state_attributes = RelativeSelectorCompoundStateAttributes::new();
 
             let (keep_traversing, index_offset) = visit_all_in_iter_compound(self, &mut iter);
 
@@ -1634,6 +1635,34 @@ impl<'a, 'b> SelectorVisitor for RelativeSelectorDependencyCollector<'a, 'b> {
         }
         true
     }
+}
+
+#[test]
+fn relative_compounds_collect_independent_invalidation_keys() {
+    let url =
+        crate::stylesheets::UrlExtraData::from(url::Url::parse("https://example.test/").unwrap());
+    let selectors = crate::selector_parser::SelectorParser::parse_author_origin_no_namespace(
+        ":has(div + .a, :not(.x) ~ .b, .c + :empty)",
+        &url,
+    )
+    .unwrap();
+    let mut extra = AdditionalRelativeSelectorInvalidationMap::new();
+    note_selector_for_invalidation(
+        &selectors.slice()[0],
+        QuirksMode::NoQuirks,
+        &mut InvalidationMap::new(),
+        &mut InvalidationMap::new(),
+        &mut extra,
+        None,
+        None,
+    )
+    .unwrap();
+
+    // The left compounds need their own type and universal entries, and
+    // only the right compound of the last selector depends on :empty.
+    assert!(extra.type_to_selector.contains_key(&local_name!("div")));
+    assert_eq!(extra.any_to_selector.len(), 1);
+    assert_eq!(extra.ts_state_to_selector.len(), 1);
 }
 
 #[test]

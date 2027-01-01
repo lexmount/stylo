@@ -109,7 +109,8 @@ impl<'a, E: TElement> OptimizationContext<'a, E> {
         );
         // This optimization predecates on the fact that there may be a sibling that can readily
         // "take over" this element.
-        let sibling = match self.sibling_traversal_map.prev_sibling_for(&element) {
+        let previous = self.sibling_traversal_map.prev_sibling_for(&element);
+        let sibling = match previous {
             None => {
                 if matches!(self.operation, DomMutationOperation::Append) {
                     return false;
@@ -177,13 +178,16 @@ impl<'a, E: TElement> OptimizationContext<'a, E> {
             MatchingForInvalidation::Yes,
         );
         matching_context.current_host = host;
-        let sibling_matches = matches_selector(
-            &dependency.selector,
-            dependency.selector_offset,
-            None,
-            &sibling,
-            &mut matching_context,
-        );
+        // In :has(A + B) or :has(A ~ B), the following sibling may be B
+        // itself. Even when it also matches A, it cannot precede itself.
+        let sibling_matches = (dependency_is_rightmost || previous.is_some())
+            && matches_selector(
+                &dependency.selector,
+                dependency.selector_offset,
+                None,
+                &sibling,
+                &mut matching_context,
+            );
         if sibling_matches {
             // Remember that at this point, we know that the combinator to the right of this
             // compound is a sibling combinator. Effectively, we've found a standin for the
