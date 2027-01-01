@@ -1710,13 +1710,14 @@ impl AnPlusB {
     #[inline]
     pub fn matches_index(&self, i: i32) -> bool {
         // Is there a non-negative integer n such that An+B=i?
-        match i.checked_sub(self.1) {
-            None => false,
-            Some(an) => match an.checked_div(self.0) {
-                Some(n) => n >= 0 && self.0 * n == an,
-                None /* a == 0 */ => an == 0,
-            },
+        if self.0 == 0 {
+            return i == self.1;
         }
+
+        // The difference of two i32 values and its quotient can exceed i32.
+        let an = i64::from(i) - i64::from(self.1);
+        let a = i64::from(self.0);
+        an / a >= 0 && an % a == 0
     }
 }
 
@@ -4269,6 +4270,23 @@ pub mod tests {
             Ok(SelectorList::from_vec(vec![selector.clone()]))
         );
         assert!(selector.matches_featureless_host(true).may_match());
+    }
+
+    #[test]
+    fn test_nth_index_with_large_offsets() {
+        // Both offsets fit in i32, but subtracting them from a one-based
+        // child index can exceed i32::MAX.
+        let odd_offset = AnPlusB(3, -i32::MAX);
+        assert!(!odd_offset.matches_index(1));
+        assert!(odd_offset.matches_index(2));
+        assert!(!odd_offset.matches_index(3));
+
+        assert!(AnPlusB(3, i32::MIN).matches_index(1));
+        assert!(!AnPlusB(-3, i32::MIN).matches_index(1));
+        assert!(AnPlusB(i32::MIN, 2).matches_index(2));
+        assert!(!AnPlusB(i32::MIN, 2).matches_index(1));
+        assert!(AnPlusB(0, 2).matches_index(2));
+        assert!(!AnPlusB(0, i32::MIN).matches_index(2));
     }
 
     #[test]
