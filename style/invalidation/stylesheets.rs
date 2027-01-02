@@ -644,13 +644,16 @@ impl StylesheetInvalidationSet {
                 // It's not clear what handling changes for this correctly would
                 // look like.
             },
-            LayerStatement(..) => {
-                // Layer statement insertions might alter styling order, so we need to always
-                // invalidate fully.
+            LayerBlock(ref block) if block.name.is_none() => {
+                // Anonymous layers cannot reorder rules outside the block.
+            },
+            LayerStatement(..) | LayerBlock(..) => {
+                // Even an empty named block can change the first declaration of a
+                // layer, reordering rules in other blocks or stylesheets.
                 self.invalidate_fully()
             },
             Document(..) | Import(..) | Media(..) | Supports(..) | Container(..)
-            | LayerBlock(..) | StartingStyle(..) | AppearanceBase(..) => {
+            | StartingStyle(..) | AppearanceBase(..) => {
                 // Do nothing, relevant nested rules are visited as part of rule iteration.
             },
             FontFace(..) => {
