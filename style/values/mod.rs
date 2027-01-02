@@ -16,7 +16,7 @@ use crate::values::distance::{ComputeSquaredDistance, SquaredDistance};
 use crate::values::generics::position::IsTreeScoped;
 pub use cssparser::{CowRcStr, Parser, serialize_identifier, serialize_name};
 pub use cssparser::{SourceLocation, Token};
-use num_traits::Zero;
+use num_traits::Float;
 use precomputed_hash::PrecomputedHash;
 use selectors::parser::SelectorParseErrorKind;
 use std::fmt::{self, Debug, Write};
@@ -39,15 +39,15 @@ pub type CSSFloat = f32;
 /// Normalizes a float value to zero after a set of operations that might turn
 /// it into NaN.
 #[inline]
-pub fn normalize(v: CSSFloat) -> CSSFloat {
-    if v.is_nan() { 0.0 } else { v }
+pub fn normalize<T: Float>(v: T) -> T {
+    if v.is_nan() { T::zero() } else { v }
 }
 
 /// Computes the minimum value of the two floats. The CSS Values and Units definition
 /// for min() considers -0 to be less than +0 (whereas Rust considers them equal).
 /// https://drafts.csswg.org/css-values-4/#css-signed-zero
 #[inline]
-pub fn calc_min(a: CSSFloat, b: CSSFloat) -> CSSFloat {
+pub fn calc_min<T: Float>(a: T, b: T) -> T {
     match (a.is_sign_negative(), b.is_sign_negative()) {
         (true, false) => a,
         (false, true) => b,
@@ -59,7 +59,7 @@ pub fn calc_min(a: CSSFloat, b: CSSFloat) -> CSSFloat {
 /// for max() considers +0 to be greater than -0 (whereas Rust considers them equal).
 /// https://drafts.csswg.org/css-values-4/#css-signed-zero
 #[inline]
-pub fn calc_max(a: CSSFloat, b: CSSFloat) -> CSSFloat {
+pub fn calc_max<T: Float>(a: T, b: T) -> T {
     match (a.is_sign_negative(), b.is_sign_negative()) {
         (true, false) => b,
         (false, true) => a,
@@ -72,15 +72,11 @@ pub fn calc_max(a: CSSFloat, b: CSSFloat) -> CSSFloat {
 /// Rust f32::signum() function returns +1 or -1, respectively).
 /// https://drafts.csswg.org/css-values-4/#funcdef-sign
 #[inline]
-pub fn calc_sign(value: CSSFloat) -> CSSFloat {
-    if value.is_nan() {
-        f32::NAN
-    } else if value.is_zero() {
+pub fn calc_sign<T: Float>(value: T) -> T {
+    if value.is_zero() {
         value
-    } else if value.is_sign_negative() {
-        -1.0
     } else {
-        1.0
+        value.signum()
     }
 }
 

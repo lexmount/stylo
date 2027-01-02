@@ -641,70 +641,6 @@ impl generic::CalcNodeLeaf for Leaf {
         SimplificationResult::Unchanged
     }
 
-    /// Tries to merge one sum to another, that is, perform `x` + `y`.
-    ///
-    /// Only handles leaf nodes, it's the caller's responsibility to simplify
-    /// them before calling this if needed.
-    fn try_sum_in_place(&mut self, other: &Self) -> Result<(), ()> {
-        use self::Leaf::*;
-
-        if std::mem::discriminant(self) != std::mem::discriminant(other) {
-            return Err(());
-        }
-
-        match (self, other) {
-            (&mut Number(ref mut one), Number(other)) => {
-                *one = NoCalcNumber::new(one.value() + other.value());
-            },
-            (&mut Percentage(ref mut one), Percentage(other)) => {
-                *one = CalcPercentageLeaf::new(one.get() + other.get(), one.combined_hint(other));
-            },
-            (&mut Angle(ref mut one), Angle(other)) => {
-                *one = NoCalcAngle::from_degrees(one.degrees() + other.degrees());
-            },
-            (&mut Time(ref mut one), Time(other)) => {
-                *one = NoCalcTime::from_seconds(one.seconds() + other.seconds());
-            },
-            (&mut Frequency(ref mut one), Frequency(other)) => one.0 += other.0,
-            (&mut Flex(ref mut one), Flex(other)) => one.0 += other.0,
-            (&mut Resolution(ref mut one), Resolution(other)) => {
-                *one = NoCalcResolution::from_dppx(one.dppx() + other.dppx());
-            },
-            (&mut Length(ref mut one), Length(other)) => {
-                *one = one.try_op(other, std::ops::Add::add)?;
-            },
-            (&mut ColorComponent(_), &ColorComponent(_)) => {
-                // Can not get the sum of color components, because they haven't been resolved yet.
-                return Err(());
-            },
-            (RandomBase(_), RandomBase(_)) => return Err(()),
-            (&mut TreeCountingFunction(_), &TreeCountingFunction(_)) => {
-                // Can not get the sum of tree counting functions, because they haven't been resolved yet.
-                return Err(());
-            },
-            _ => {
-                match *other {
-                    Number(..)
-                    | Percentage(..)
-                    | Angle(..)
-                    | Time(..)
-                    | Resolution(..)
-                    | Frequency(..)
-                    | Flex(..)
-                    | Length(..)
-                    | ColorComponent(..)
-                    | RandomBase(..)
-                    | TreeCountingFunction(..) => {},
-                }
-                unsafe {
-                    debug_unreachable!();
-                }
-            },
-        }
-
-        Ok(())
-    }
-
     fn try_product_in_place(&mut self, other: &mut Self) -> bool {
         if let Self::Number(ref mut left) = *self {
             if let Self::Number(ref right) = *other {
@@ -735,7 +671,7 @@ impl generic::CalcNodeLeaf for Leaf {
 
     fn try_op<O>(&self, other: &Self, op: O) -> Result<Self, ()>
     where
-        O: Fn(f32, f32) -> f32,
+        O: FnOnce(f32, f32) -> Result<f32, ()>,
     {
         use self::Leaf::*;
 
@@ -747,26 +683,26 @@ impl generic::CalcNodeLeaf for Leaf {
             (&Number(one), &Number(other)) => Ok(Leaf::Number(NoCalcNumber::new(op(
                 one.value(),
                 other.value(),
-            )))),
+            )?))),
             (Percentage(one), Percentage(other)) => Ok(Leaf::Percentage(CalcPercentageLeaf::new(
-                op(one.get(), other.get()),
+                op(one.get(), other.get())?,
                 one.combined_hint(other),
             ))),
             (Angle(one), Angle(other)) => Ok(Leaf::Angle(NoCalcAngle::from_degrees(op(
                 one.degrees(),
                 other.degrees(),
-            )))),
-            (Frequency(a), Frequency(b)) => Ok(Leaf::Frequency(Hertz(op(a.0, b.0)))),
+            )?))),
+            (Frequency(a), Frequency(b)) => Ok(Leaf::Frequency(Hertz(op(a.0, b.0)?))),
             (Flex(a), Flex(b)) => Ok(Leaf::Flex(crate::values::generics::grid::Flex(op(
                 a.0, b.0,
-            )))),
+            )?))),
             (Resolution(one), Resolution(other)) => Ok(Leaf::Resolution(
-                NoCalcResolution::from_dppx(op(one.dppx(), other.dppx())),
+                NoCalcResolution::from_dppx(op(one.dppx(), other.dppx())?),
             )),
             (Time(one), Time(other)) => Ok(Leaf::Time(NoCalcTime::from_seconds(op(
                 one.seconds(),
                 other.seconds(),
-            )))),
+            )?))),
             (Length(one), Length(other)) => Ok(Leaf::Length(one.try_op(other, op)?)),
             (&ColorComponent(..), &ColorComponent(..)) => Err(()),
             (RandomBase(_), RandomBase(_))
@@ -1540,10 +1476,10 @@ impl CalcNode {
     // Apply a division directly when possible. Multiplying by a rounded
     // reciprocal changes half-way results and can overflow even for x / x.
     fn try_divide_in_place(&mut self, rhs: &Self) -> Result<bool, ParseError> {
-        if let Ok(resolved) = rhs.resolve()
+        if let Ok(resolved) = rhs.resolve_for_folding()
             && let Some(number) = resolved.as_number()
             && number != 1.
-            && self.is_product_distributive()
+            && self.can_distribute(|v| v / f64::from(number))
         {
             self.map(|v| v / number)
                 .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))?;

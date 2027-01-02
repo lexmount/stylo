@@ -583,16 +583,16 @@ impl NoCalcLength {
 
     pub(crate) fn try_op<O>(&self, other: &Self, op: O) -> Result<Self, ()>
     where
-        O: Fn(f32, f32) -> f32,
+        O: FnOnce(f32, f32) -> Result<f32, ()>,
     {
         // For absolute lengths, normalize both to px and produce a px result.
         if let (Some(a), Some(b)) = (self.to_px_if_absolute(), other.to_px_if_absolute()) {
-            return Ok(Self::new(LengthUnit::Px, op(a, b)));
+            return Ok(Self::new(LengthUnit::Px, op(a, b)?));
         }
         if self.unit != other.unit {
             return Err(());
         }
-        Ok(Self::new(self.unit, op(self.value, other.value)))
+        Ok(Self::new(self.unit, op(self.value, other.value)?))
     }
 
     pub(crate) fn map(&self, mut op: impl FnMut(f32) -> f32) -> Self {

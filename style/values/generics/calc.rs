@@ -67,7 +67,7 @@ pub enum ModRemOp {
 }
 
 impl ModRemOp {
-    fn apply(self, dividend: f32, divisor: f32) -> f32 {
+    fn apply(self, dividend: f64, divisor: f64) -> f64 {
         // In mod(A, B) only, if B is infinite and A has opposite sign to B
         // (including an oppositely-signed zero), the result is NaN.
         // https://drafts.csswg.org/css-values/#round-infinities
@@ -75,7 +75,7 @@ impl ModRemOp {
             && divisor.is_infinite()
             && dividend.is_sign_negative() != divisor.is_sign_negative()
         {
-            return f32::NAN;
+            return f64::NAN;
         }
 
         let (r, same_sign_as) = match self {
@@ -121,13 +121,13 @@ pub enum RoundingStrategy {
 
 impl RoundingStrategy {
     // https://drafts.csswg.org/css-values-4/#round-func
-    fn apply(self, value: f32, step: f32) -> f32 {
+    fn apply(self, value: f64, step: f64) -> f64 {
         if value.is_nan()
             || step.is_nan()
             || step == 0.0
             || (value.is_infinite() && step.is_infinite())
         {
-            return f32::NAN;
+            return f64::NAN;
         }
         if value.is_infinite() {
             return value;
@@ -187,7 +187,7 @@ pub enum ProgressClampingMode {
 }
 
 impl ProgressClampingMode {
-    fn evaluate(self, value: f32, start: f32, end: f32) -> f32 {
+    fn evaluate(self, value: f64, start: f64, end: f64) -> f64 {
         if start == end && self == Self::Clamp {
             return 0.;
         }
@@ -349,66 +349,80 @@ pub struct GenericRandomRange<L> {
     pub step: Option<GenericCalcNode<L>>,
 }
 
+// A finite intermediate can exceed the range of a leaf even if the final
+// result fits, e.g. hypot(x, x) / x. Keep such nodes for later evaluation.
+// Real zeros, infinities and NaNs are valid CSS values and can still fold.
+fn fold_value(value: f64) -> Result<f32, ()> {
+    let leaf = value as f32;
+    // Inexact subnormal reciprocals lose significant bits before multiplication.
+    if f64::from(leaf) != value && (leaf.is_infinite() || leaf.abs() < f32::MIN_POSITIVE) {
+        return Err(());
+    }
+    Ok(leaf)
+}
+
+/// Add two compatible leaf values without overflowing their storage.
+pub(crate) fn fold_sum(a: f32, b: f32) -> Result<f32, ()> {
+    fold_value(f64::from(a) + f64::from(b))
+}
+
 // https://drafts.csswg.org/css-values-4/#exponent-infinities
-fn css_pow(base: f32, exponent: f32) -> f32 {
+fn css_pow(base: f64, exponent: f64) -> f64 {
     // CSS propagates NaN even for pow(NaN, 0) and pow(1, NaN).
     if base.is_nan() || exponent.is_nan() || (base.abs() == 1.0 && exponent.is_infinite()) {
-        return f32::NAN;
+        return f64::NAN;
     }
     base.powf(exponent)
 }
 
 // CSS propagates NaN even when another argument is infinite.
-fn css_hypot(a: f32, b: f32) -> f32 {
+fn css_hypot(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
-        return f32::NAN;
+        return f64::NAN;
     }
     a.hypot(b)
 }
 
-fn css_log(value: f32, base: f32) -> f32 {
+fn css_log(value: f64, base: f64) -> f64 {
     if base.is_nan() || base <= 0.0 || base == 1.0 {
-        return f32::NAN;
+        return f64::NAN;
     }
     // These results keep their sign even when the base is between zero and one.
     if value == 0.0 {
-        return f32::NEG_INFINITY;
+        return f64::NEG_INFINITY;
     }
     if value == 1.0 {
         return 0.0;
     }
-    if value == f32::INFINITY {
-        return f32::INFINITY;
+    if value == f64::INFINITY {
+        return f64::INFINITY;
     }
     value.log(base)
 }
 
 // https://drafts.csswg.org/css-values-5/#random-evaluation
-fn random_value(base: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
-    if min.is_nan() || max.is_nan() || step.is_some_and(f32::is_nan) {
-        return f32::NAN;
+fn random_value(base: f32, min: f64, max: f64, step: Option<f64>) -> f64 {
+    if min.is_nan() || max.is_nan() || step.is_some_and(f64::is_nan) {
+        return f64::NAN;
     }
     if min.is_infinite() || max <= min {
         return min;
     }
     if !max.is_finite() {
-        return f32::NAN;
+        return f64::NAN;
     }
-    if step == Some(f32::INFINITY) {
+    if step == Some(f64::INFINITY) {
         return min;
     }
     // A fixed base can be specified as 1, but samples are in [0, 1).
-    let base = base.clamp(0., 1f32.next_down());
-    // Widen before taking the difference or stepping between decimal endpoints.
-    let (min, max, base) = (min as f64, max as f64, base as f64);
+    let base = f64::from(base.clamp(0., 1f32.next_down()));
     let span = max - min;
     let Some(step) = step.filter(|step| *step > 0.) else {
-        return (min + base * span) as f32;
+        return min + base * span;
     };
-    let step = step as f64;
     let count = span / step;
     if count > f32::MAX as f64 {
-        return (min + base * span) as f32;
+        return min + base * span;
     }
     // Choose uniformly among the valid indices, including the last endpoint
     // when it is within one thousandth of a step of the maximum.
@@ -416,9 +430,9 @@ fn random_value(base: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
     let index = (base * (last + 1.)).floor().min(last);
     let value = min + index * step;
     if index == last && (value - max).abs() <= step / 1000. {
-        return max as f32;
+        return max;
     }
-    value as f32
+    value
 }
 
 /// A generic node in a calc expression.
@@ -731,7 +745,10 @@ pub trait CalcNodeLeaf: Clone + Sized + PartialEq + ToCss + ToTyped + fmt::Debug
     }
 
     /// Tries to merge one leaf into another using the sum, that is, perform `x` + `y`.
-    fn try_sum_in_place(&mut self, other: &Self) -> Result<(), ()>;
+    fn try_sum_in_place(&mut self, other: &Self) -> Result<(), ()> {
+        *self = self.try_op(other, fold_sum)?;
+        Ok(())
+    }
 
     /// Try to merge the right leaf into the left by using a multiplication. Return true if the
     /// merge was successful, otherwise false.
@@ -740,7 +757,7 @@ pub trait CalcNodeLeaf: Clone + Sized + PartialEq + ToCss + ToTyped + fmt::Debug
     /// Tries a generic arithmetic operation.
     fn try_op<O>(&self, other: &Self, op: O) -> Result<Self, ()>
     where
-        O: Fn(f32, f32) -> f32;
+        O: FnOnce(f32, f32) -> Result<f32, ()>;
 
     /// Map the value of this node with the given operation.
     fn map(&mut self, op: impl FnMut(f32) -> f32) -> Result<(), ()>;
@@ -797,11 +814,13 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
     /// Is distributive: (2 + 3) * 4 = 8 + 12
     /// Not distributive: sign(2 + 3) * 4 != sign(8 + 12)
     #[inline]
-    pub fn is_product_distributive(&self) -> bool {
+    pub(crate) fn can_distribute(&self, op: impl Fn(f64) -> f64 + Copy) -> bool {
         match self {
-            // If there's no value, we can't distribute the product.
-            Self::Leaf(l) => l.unitless_value().is_some(),
-            Self::Sum(children) => children.iter().all(|c| c.is_product_distributive()),
+            // Check all terms before mutating any of them.
+            Self::Leaf(l) => l
+                .unitless_value()
+                .is_some_and(|v| fold_value(op(v.into())).is_ok()),
+            Self::Sum(children) => children.iter().all(|c| c.can_distribute(op)),
             _ => false,
         }
     }
@@ -1107,13 +1126,13 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
 
     /// Tries to merge one node into another using the product, that is, perform `x` * `y`.
     pub fn try_product_in_place(&mut self, other: &mut Self) -> bool {
-        if let Ok(resolved) = other.resolve() {
+        if let Ok(resolved) = other.resolve_for_folding() {
             if let Some(number) = resolved.as_number() {
                 if number == 1.0 {
                     return true;
                 }
 
-                if self.is_product_distributive() {
+                if self.can_distribute(|v| v * f64::from(number)) {
                     if self.map(|v| v * number).is_err() {
                         return false;
                     }
@@ -1122,14 +1141,14 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             }
         }
 
-        if let Ok(resolved) = self.resolve() {
+        if let Ok(resolved) = self.resolve_for_folding() {
             if let Some(number) = resolved.as_number() {
                 if number == 1.0 {
                     std::mem::swap(self, other);
                     return true;
                 }
 
-                if other.is_product_distributive() {
+                if other.can_distribute(|v| v * f64::from(number)) {
                     if other.map(|v| v * number).is_err() {
                         return false;
                     }
@@ -1145,11 +1164,13 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
     /// Tries to apply a generic arithmetic operator
     fn try_op<O>(&self, other: &Self, op: O) -> Result<Self, ()>
     where
-        O: Fn(f32, f32) -> f32,
+        O: FnOnce(f64, f64) -> f64,
     {
         match (self, other) {
             (CalcNode::Leaf(one), CalcNode::Leaf(other)) => {
-                Ok(CalcNode::Leaf(one.try_op(other, op)?))
+                Ok(CalcNode::Leaf(one.try_op(other, |a, b| {
+                    fold_value(op(a.into(), b.into()))
+                })?))
             },
             _ => Err(()),
         }
@@ -1391,17 +1412,23 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
         F: FnMut(&L) -> Result<L, ()>,
     {
         let (value, ty) = self.resolve_internal(&mut leaf_to_output_fn)?;
-        L::new_from_typed_value(value, ty)
+        L::new_from_typed_value(value as f32, ty)
     }
 
-    fn resolve_internal<F>(&self, leaf_to_output_fn: &mut F) -> Result<(f32, NumericType), ()>
+    /// Resolve a subtree only if its result can be stored in a leaf.
+    pub(crate) fn resolve_for_folding(&self) -> Result<L, ()> {
+        let (value, ty) = self.resolve_internal(&mut |leaf| Ok(leaf.clone()))?;
+        L::new_from_typed_value(fold_value(value)?, ty)
+    }
+
+    fn resolve_internal<F>(&self, leaf_to_output_fn: &mut F) -> Result<(f64, NumericType), ()>
     where
         F: FnMut(&L) -> Result<L, ()>,
     {
         match self {
             Self::Leaf(l) => {
                 let result = leaf_to_output_fn(l)?;
-                let value = result.canonical_value().ok_or(())?;
+                let value = f64::from(result.canonical_value().ok_or(())?);
                 let ty = result.numeric_type();
                 Ok((value, ty))
             },
@@ -2166,6 +2193,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                             ty = Err(());
                             break;
                         };
+                        let value = f64::from(value);
                         let (multiplicand, child_ty) = if is_inverted {
                             let mut ty = leaf.numeric_type();
                             ty.invert();
@@ -2178,7 +2206,9 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                         ty = ty.and_then(|ty| NumericType::multiply_two_types(&ty, &child_ty));
                     }
 
-                    if let Ok(leaf) = ty.and_then(|ty| L::new_from_typed_value(result, ty)) {
+                    if let Ok(leaf) =
+                        ty.and_then(|ty| L::new_from_typed_value(fold_value(result)?, ty))
+                    {
                         let mut result = Self::Leaf(leaf);
                         replace_self_with!(&mut result);
                         return SimplificationResult::Simplified;
@@ -2264,25 +2294,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 }
                 SimplificationResult::Unchanged
             },
-            Self::Pow(ref mut a, ref mut b) => {
-                if let (CalcNode::Leaf(la), CalcNode::Leaf(lb)) = (&**a, &**b) {
-                    if let (Some(a_val), Some(b_val)) = (la.as_number(), lb.as_number()) {
-                        let mut result = Self::Leaf(L::new_number(css_pow(a_val, b_val)));
-                        replace_self_with!(&mut result);
-                        return SimplificationResult::Simplified;
-                    }
-                }
-                SimplificationResult::Unchanged
-            },
-            Self::Sqrt(ref mut child) => {
-                if let CalcNode::Leaf(ref leaf) = **child {
-                    if let Some(value) = leaf.as_number() {
-                        let mut result = Self::Leaf(L::new_number(value.sqrt()));
-                        replace_self_with!(&mut result);
-                        return SimplificationResult::Simplified;
-                    }
-                }
-                SimplificationResult::Unchanged
+            Self::Pow(..) | Self::Sqrt(..) | Self::Log(..) | Self::Exp(..) => {
+                let value = value_or_stop!(self.resolve_for_folding());
+                *self = Self::Leaf(value);
+                SimplificationResult::Simplified
             },
             Self::Hypot(ref children) => {
                 let first = &children[0];
@@ -2293,38 +2308,6 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
 
                 replace_self_with!(&mut result);
                 SimplificationResult::Simplified
-            },
-            Self::Log(ref mut a, ref mut b) => {
-                if let CalcNode::Leaf(ref la) = **a {
-                    if let Some(a_val) = la.as_number() {
-                        let folded = match b {
-                            &mut Optional::Some(ref b) => {
-                                if let CalcNode::Leaf(ref lb) = **b {
-                                    lb.as_number().map(|b_val| css_log(a_val, b_val))
-                                } else {
-                                    None
-                                }
-                            },
-                            Optional::None => Some(a_val.ln()),
-                        };
-                        if let Some(number) = folded {
-                            let mut result = Self::Leaf(L::new_number(number));
-                            replace_self_with!(&mut result);
-                            return SimplificationResult::Simplified;
-                        }
-                    }
-                }
-                SimplificationResult::Unchanged
-            },
-            Self::Exp(ref mut child) => {
-                if let CalcNode::Leaf(ref leaf) = **child {
-                    if let Some(value) = leaf.as_number() {
-                        let mut result = Self::Leaf(L::new_number(value.exp()));
-                        replace_self_with!(&mut result);
-                        return SimplificationResult::Simplified;
-                    }
-                }
-                SimplificationResult::Unchanged
             },
             Self::Abs(ref mut child) => {
                 if let CalcNode::Leaf(leaf) = child.as_mut() {
@@ -2369,7 +2352,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                     CalcNode::Leaf(leaf) => {
                         // 1. If root’s child is a number (not a percentage or dimension) return the
                         // reciprocal of the child’s value.
-                        if leaf.numeric_type().is_number() {
+                        if leaf.numeric_type().is_number() && child.can_distribute(|v| 1.0 / v) {
                             value_or_stop!(child.map(|v| 1.0 / v));
                             replace_self_with!(&mut **child);
                             return SimplificationResult::Simplified;
@@ -2389,7 +2372,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             },
             Self::Random(_) => {
                 // A specified random key or a missing percentage basis prevents folding.
-                let value = value_or_stop!(self.resolve());
+                let value = value_or_stop!(self.resolve_for_folding());
                 *self = Self::Leaf(value);
                 SimplificationResult::Simplified
             },
@@ -2408,9 +2391,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                             start.unitless_value(),
                             end.unitless_value(),
                         ) {
-                            let mut result = Self::Leaf(L::new_number(
-                                clamping_mode.evaluate(value, start, end),
-                            ));
+                            let progress =
+                                clamping_mode.evaluate(value.into(), start.into(), end.into());
+                            let mut result =
+                                Self::Leaf(L::new_number(value_or_stop!(fold_value(progress))));
                             replace_self_with!(&mut result);
                             return SimplificationResult::Simplified;
                         }
@@ -3103,17 +3087,17 @@ mod moli_calc_regressions {
         for (base, expected) in [(0., 10.), (0.24, 10.), (0.25, 13.), (0.5, 16.), (1., 19.)] {
             assert_eq!(random_value(base, 10., 20., Some(3.)), expected);
         }
-        for step in [None, Some(0.), Some(-1.), Some(f32::NEG_INFINITY)] {
+        for step in [None, Some(0.), Some(-1.), Some(f64::NEG_INFINITY)] {
             assert_eq!(random_value(0.5, 10., 20., step), 15.);
         }
-        assert_eq!(random_value(1., 0., 1., None), 1f32.next_down());
+        assert_eq!(random_value(1., 0., 1., None), f64::from(1f32.next_down()));
         assert_eq!(random_value(1., 0., 100., Some(33.334)), 100.);
         assert_eq!(random_value(1., 0., 100., Some(33.35)), 66.7);
         assert_eq!(random_value(0.5, 2., 1., Some(1.)), 2.);
-        assert_eq!(random_value(0.5, 1., 2., Some(f32::INFINITY)), 1.);
-        assert!(random_value(0.5, 1., f32::INFINITY, Some(3.)).is_nan());
-        assert!(random_value(0.5, 1., f32::INFINITY, Some(f32::INFINITY)).is_nan());
-        assert!(random_value(0.5, 1., 2., Some(f32::NAN)).is_nan());
+        assert_eq!(random_value(0.5, 1., 2., Some(f64::INFINITY)), 1.);
+        assert!(random_value(0.5, 1., f64::INFINITY, Some(3.)).is_nan());
+        assert!(random_value(0.5, 1., f64::INFINITY, Some(f64::INFINITY)).is_nan());
+        assert!(random_value(0.5, 1., 2., Some(f64::NAN)).is_nan());
     }
 
     fn number(value: f32) -> Box<Node> {
@@ -3189,6 +3173,38 @@ mod moli_calc_regressions {
         check_number_and_fold(hypot(&[f32::NEG_INFINITY, f32::NAN]), f32::NAN);
         for scale in [2f32.powi(-90), 2f32.powi(80)] {
             check_number_and_fold(hypot(&[3. * scale, -4. * scale]), 5. * scale);
+        }
+    }
+
+    #[test]
+    fn finite_intermediates_survive_folding_outside_the_leaf_range() {
+        fn check(mut node: Node, expected: f32) {
+            assert_eq!(node.resolve().unwrap().as_number(), Some(expected));
+            node.simplify_and_sort();
+            assert_eq!(node.resolve().unwrap().as_number(), Some(expected));
+        }
+
+        for exponent in [200., -200.] {
+            let scale = Node::Pow(number(10.), number(exponent));
+            let scaled = |v| product(vec![*number(v), scale.clone()]);
+            let sides = vec![scaled(3.), scaled(-4.)];
+            let magnitude = Node::Hypot(sides.into_boxed_slice().into());
+            check(product(vec![magnitude, invert(scale)]), 5.);
+
+            let exp = Node::Exp(number(exponent));
+            check(product(vec![exp.clone(), invert(exp)]), 1.);
+        }
+        let large = f32::MAX;
+        let sides = vec![*number(large), *number(large)];
+        let magnitude = Node::Hypot(sides.clone().into_boxed_slice().into());
+        check(
+            product(vec![magnitude, invert(*number(large))]),
+            std::f32::consts::SQRT_2,
+        );
+        check(product(vec![sum(sides), invert(*number(large))]), 2.);
+        for factor in [1e30, 1e-30] {
+            let square = product(vec![*number(factor), *number(factor)]);
+            check(product(vec![square.clone(), invert(square)]), 1.);
         }
     }
 

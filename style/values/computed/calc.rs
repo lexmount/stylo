@@ -184,8 +184,6 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
     }
 
     fn try_sum_in_place(&mut self, other: &Self) -> Result<(), ()> {
-        use self::ComputedLeaf::*;
-
         // 0px plus anything else is equal to the right hand side.
         if self.is_zero_length() {
             *self = other.clone();
@@ -196,38 +194,7 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
             return Ok(());
         }
 
-        if std::mem::discriminant(self) != std::mem::discriminant(other) {
-            return Err(());
-        }
-
-        match (self, other) {
-            (&mut Length(ref mut one), Length(other)) => {
-                *one += *other;
-            },
-            (&mut Percentage(ref mut one), Percentage(other)) => {
-                *one = CalcPercentageLeaf::new(one.get() + other.get(), one.combined_hint(other));
-            },
-            (&mut Number(ref mut one), Number(other)) => {
-                *one += *other;
-            },
-            (&mut Angle(ref mut one), Angle(other)) => {
-                *one += *other;
-            },
-            (&mut Time(ref mut one), Time(other)) => {
-                *one += *other;
-            },
-            (&mut Resolution(ref mut one), Resolution(other)) => {
-                *one += *other;
-            },
-            _ => unsafe {
-                match *other {
-                    Length(..) | Percentage(..) | Number(..) | Angle(..) | Time(..)
-                    | Resolution(..) => {},
-                }
-                debug_unreachable!("Forgot to handle unit in try_sum_in_place()")
-            },
-        }
-
+        *self = self.try_op(other, calc::fold_sum)?;
         Ok(())
     }
 
@@ -259,29 +226,29 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
 
     fn try_op<O>(&self, other: &Self, op: O) -> Result<Self, ()>
     where
-        O: Fn(f32, f32) -> f32,
+        O: FnOnce(f32, f32) -> Result<f32, ()>,
     {
         use self::ComputedLeaf::*;
         if std::mem::discriminant(self) != std::mem::discriminant(other) {
             return Err(());
         }
         Ok(match (self, other) {
-            (Length(one), Length(other)) => Length(super::Length::new(op(one.px(), other.px()))),
+            (Length(one), Length(other)) => Length(super::Length::new(op(one.px(), other.px())?)),
             (Percentage(one), Percentage(other)) => Self::Percentage(CalcPercentageLeaf::new(
-                op(one.get(), other.get()),
+                op(one.get(), other.get())?,
                 one.combined_hint(other),
             )),
-            (&Number(one), &Number(other)) => Self::Number(op(one, other)),
+            (&Number(one), &Number(other)) => Self::Number(op(one, other)?),
             (Angle(one), Angle(other)) => Self::Angle(super::Angle::from_degrees(op(
                 one.degrees(),
                 other.degrees(),
-            ))),
+            )?)),
             (Time(one), Time(other)) => Self::Time(super::Time::from_seconds(op(
                 one.seconds(),
                 other.seconds(),
-            ))),
+            )?)),
             (Resolution(one), Resolution(other)) => {
-                Self::Resolution(super::Resolution::from_dppx(op(one.dppx(), other.dppx())))
+                Self::Resolution(super::Resolution::from_dppx(op(one.dppx(), other.dppx())?))
             },
             _ => unsafe {
                 match *self {
