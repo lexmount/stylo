@@ -174,7 +174,7 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
     fn accepts_state_pseudo_classes(&self) -> bool {
         matches!(
             self,
-            Self::DetailsContent | Self::Picker | Self::UnknownWebkit(_)
+            Self::DetailsContent | Self::FileSelectorButton | Self::Picker | Self::UnknownWebkit(_)
         )
     }
 
@@ -634,7 +634,7 @@ impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
     fn is_user_action_state(&self) -> bool {
         matches!(
             *self,
-            NonTSPseudoClass::Active | NonTSPseudoClass::Hover | NonTSPseudoClass::Focus
+            Self::Active | Self::Hover | Self::Focus | Self::FocusVisible | Self::FocusWithin
         )
     }
 
@@ -1409,6 +1409,37 @@ fn text_highlights_allow_current_only_on_search_results() {
         "::search-text:future",
         "::before::search-text",
         "::target-text::after",
+    ] {
+        assert!(parse(selector).is_err(), "{selector}");
+    }
+}
+
+#[test]
+fn file_selector_button_accepts_user_action_states() {
+    use crate::stylesheets::UrlExtraData;
+
+    let url = UrlExtraData::from(url::Url::parse("about:blank").unwrap());
+    let parse = |s: &str| SelectorParser::parse_author_origin_no_namespace(s, &url);
+    for selector in [
+        "input::file-selector-button:hover:active",
+        "::file-selector-button:focus",
+        "::file-selector-button:focus-visible",
+        "::file-selector-button:focus-within",
+        "::file-selector-button:is(:hover)",
+        "::part(upload)::file-selector-button:not(:active)",
+        "::slotted(*)::file-selector-button:hover",
+    ] {
+        assert_eq!(parse(selector).unwrap().to_css_string(), selector);
+    }
+    for selector in [
+        "::file-selector-button:host",
+        "::file-selector-button:first-child",
+        "::file-selector-button:hover:checked",
+        "::file-selector-button:not(:disabled)",
+        "::file-selector-button::before",
+        "::file-selector-button#id",
+        "::slotted(*):hover",
+        "::slotted(*)::placeholder:hover",
     ] {
         assert!(parse(selector).is_err(), "{selector}");
     }

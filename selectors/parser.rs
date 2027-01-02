@@ -3452,6 +3452,9 @@ where
                 builder.push_simple_selector(Component::Slotted(selector));
             },
             SimpleSelectorParseResult::PseudoElement(p) => {
+                // Once a valid pseudo-element follows ::slotted(), its own
+                // rules determine which selectors may follow it.
+                state.remove(SelectorParsingState::AFTER_SLOTTED);
                 if p.parses_as_element_backed() {
                     state.insert(SelectorParsingState::AFTER_PART_LIKE);
                 } else {
