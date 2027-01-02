@@ -57,16 +57,15 @@ pub struct StyleBloom<E: TElement> {
 
     /// Stack of hashes that have been pushed onto this filter.
     pushed_hashes: SmallVec<[u32; 64]>,
+
+    /// Saturated counters survive removals as we walk back up the tree.
+    may_have_saturated: bool,
 }
 
 /// The very rough benchmarks in the selectors crate show clear()
 /// costing about 25 times more than remove_hash(). We use this to implement
 /// clear() more efficiently when only a small number of hashes have been
 /// pushed.
-///
-/// One subtly to note is that remove_hash() will not touch the value
-/// if the filter overflowed. However, overflow can only occur if we
-/// get 255 collisions on the same hash value, and 25 < 255.
 const MEMSET_CLEAR_THRESHOLD: usize = 25;
 
 struct PushedElement<E: TElement> {
@@ -147,6 +146,7 @@ impl<E: TElement> StyleBloom<E> {
             filter,
             elements: Default::default(),
             pushed_hashes: Default::default(),
+            may_have_saturated: false,
         }
     }
 
@@ -191,6 +191,10 @@ impl<E: TElement> StyleBloom<E> {
             each_relevant_element_hash(popped_element, |hash| expected_hashes.push(hash));
         }
 
+        // An insertion increments two u8 counters, possibly the same one
+        // twice. Remember the risk before the stack shrinks, since removing
+        // a hash leaves a saturated counter unchanged.
+        self.may_have_saturated |= self.pushed_hashes.len() > u8::MAX as usize / 2;
         for _ in 0..num_hashes {
             let hash = self.pushed_hashes.pop().unwrap();
             debug_assert_eq!(expected_hashes.pop().unwrap(), hash);
@@ -211,8 +215,9 @@ impl<E: TElement> StyleBloom<E> {
     pub fn clear(&mut self) {
         self.elements.clear();
 
-        if self.pushed_hashes.len() > MEMSET_CLEAR_THRESHOLD {
+        if self.may_have_saturated || self.pushed_hashes.len() > MEMSET_CLEAR_THRESHOLD {
             self.filter.clear();
+            self.may_have_saturated = false;
             self.pushed_hashes.clear();
         } else {
             for hash in self.pushed_hashes.drain(..) {
