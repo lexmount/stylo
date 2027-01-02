@@ -309,6 +309,32 @@ pub struct GenericRandomRange<L> {
     pub step: Option<GenericCalcNode<L>>,
 }
 
+// https://drafts.csswg.org/css-values-4/#exponent-infinities
+fn css_pow(base: f32, exponent: f32) -> f32 {
+    // CSS propagates NaN even for pow(NaN, 0) and pow(1, NaN).
+    if base.is_nan() || exponent.is_nan() || (base.abs() == 1.0 && exponent.is_infinite()) {
+        return f32::NAN;
+    }
+    base.powf(exponent)
+}
+
+fn css_log(value: f32, base: f32) -> f32 {
+    if base.is_nan() || base <= 0.0 || base == 1.0 {
+        return f32::NAN;
+    }
+    // These results keep their sign even when the base is between zero and one.
+    if value == 0.0 {
+        return f32::NEG_INFINITY;
+    }
+    if value == 1.0 {
+        return 0.0;
+    }
+    if value == f32::INFINITY {
+        return f32::INFINITY;
+    }
+    value.log(base)
+}
+
 // https://drafts.csswg.org/css-values-5/#random-evaluation
 fn random_value(base: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
     if min.is_nan() || max.is_nan() || step.is_some_and(f32::is_nan) {
@@ -1595,7 +1621,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 if !a_ty.is_number() || !b_ty.is_number() {
                     return Err(());
                 }
-                Ok((a.powf(b), NumericType::number()))
+                Ok((css_pow(a, b), NumericType::number()))
             },
             Self::Sqrt(c) => {
                 let (value, ty) = c.resolve_internal(leaf_to_output_fn)?;
@@ -1627,7 +1653,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                         if !b_ty.is_number() {
                             return Err(());
                         }
-                        a.log(b)
+                        css_log(a, b)
                     },
                     Optional::None => a.ln(),
                 };
@@ -2404,7 +2430,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             Self::Pow(ref mut a, ref mut b) => {
                 if let (CalcNode::Leaf(la), CalcNode::Leaf(lb)) = (&**a, &**b) {
                     if let (Some(a_val), Some(b_val)) = (la.as_number(), lb.as_number()) {
-                        let mut result = Self::Leaf(L::new_number(a_val.powf(b_val)));
+                        let mut result = Self::Leaf(L::new_number(css_pow(a_val, b_val)));
                         replace_self_with!(&mut result);
                         return SimplificationResult::Simplified;
                     }
@@ -2440,7 +2466,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                         let folded = match b {
                             &mut Optional::Some(ref b) => {
                                 if let CalcNode::Leaf(ref lb) = **b {
-                                    lb.as_number().map(|b_val| a_val.log(b_val))
+                                    lb.as_number().map(|b_val| css_log(a_val, b_val))
                                 } else {
                                     None
                                 }
@@ -3254,6 +3280,60 @@ mod moli_calc_regressions {
         assert!(random_value(0.5, 1., f32::INFINITY, Some(3.)).is_nan());
         assert!(random_value(0.5, 1., f32::INFINITY, Some(f32::INFINITY)).is_nan());
         assert!(random_value(0.5, 1., 2., Some(f32::NAN)).is_nan());
+    }
+
+    fn number(value: f32) -> Box<Node> {
+        Box::new(Node::Leaf(Leaf::new_number(value)))
+    }
+
+    fn check_number_and_fold(mut node: Node, expected: f32) {
+        let resolved = node.resolve().unwrap().as_number().unwrap();
+        node.simplify_and_sort();
+        let Node::Leaf(leaf) = node else {
+            panic!("expected a folded number")
+        };
+        for actual in [resolved, leaf.as_number().unwrap()] {
+            if expected.is_nan() {
+                assert!(actual.is_nan(), "expected NaN, got {actual}");
+            } else {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "expected {expected}, got {actual}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn exponential_functions_preserve_css_special_values() {
+        for (value, base, expected) in [
+            (2., 1., f32::NAN),
+            (0., 1., f32::NAN),
+            (2., -0., f32::NAN),
+            (2., -2., f32::NAN),
+            (1., f32::NAN, f32::NAN),
+            (1., 0.5, 0.),
+            (-0., 0.5, f32::NEG_INFINITY),
+            (f32::INFINITY, 0.5, f32::INFINITY),
+            (2., 0.5, -1.),
+        ] {
+            check_number_and_fold(
+                Node::Log(number(value), Optional::Some(number(base))),
+                expected,
+            );
+        }
+        for (base, exponent, expected) in [
+            (f32::NAN, 0., f32::NAN),
+            (1., f32::NAN, f32::NAN),
+            (1., f32::INFINITY, f32::NAN),
+            (-1., f32::NEG_INFINITY, f32::NAN),
+            (-2., f32::INFINITY, f32::INFINITY),
+            (-0., 3., -0.),
+            (-2., 3., -8.),
+        ] {
+            check_number_and_fold(Node::Pow(number(base), number(exponent)), expected);
+        }
     }
 
     #[test]
