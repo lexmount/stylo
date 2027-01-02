@@ -18,7 +18,6 @@ use num_traits::Zero;
 use smallvec::SmallVec;
 use std::convert::AsRef;
 use std::fmt::{self, Write};
-use std::ops::{Add, Mul};
 use std::{cmp, mem};
 use strum_macros::AsRefStr;
 use style_traits::{CssWriter, ToCss};
@@ -357,6 +356,14 @@ fn css_pow(base: f32, exponent: f32) -> f32 {
         return f32::NAN;
     }
     base.powf(exponent)
+}
+
+// CSS propagates NaN even when another argument is infinite.
+fn css_hypot(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        return f32::NAN;
+    }
+    a.hypot(b)
 }
 
 fn css_log(value: f32, base: f32) -> f32 {
@@ -1047,11 +1054,6 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 dividend.negate();
                 divisor.negate();
             },
-            CalcNode::Hypot(ref mut children) => {
-                for child in children.iter_mut() {
-                    child.negate();
-                }
-            },
             CalcNode::Sign(ref mut child) => {
                 child.negate();
             },
@@ -1064,6 +1066,7 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             | CalcNode::Atan2(..)
             | CalcNode::Pow(..)
             | CalcNode::Sqrt(..)
+            | CalcNode::Hypot(..)
             | CalcNode::Log(..)
             | CalcNode::Exp(..)
             | CalcNode::Abs(..)
@@ -1603,15 +1606,15 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             },
             Self::Hypot(children) => {
                 let (mut value, mut ty) = children[0].resolve_internal(leaf_to_output_fn)?;
-                value = value.powi(2);
+                value = value.abs();
 
                 for child in children.iter().skip(1) {
                     let (child_value, child_ty) = child.resolve_internal(leaf_to_output_fn)?;
                     ty = NumericType::add_two_types(&ty, &child_ty)?;
-                    value += child_value.powi(2);
+                    value = css_hypot(value, child_value);
                 }
 
-                Ok((value.sqrt(), ty))
+                Ok((value, ty))
             },
             Self::Log(a, b) => {
                 let (a, a_ty) = a.resolve_internal(leaf_to_output_fn)?;
@@ -2282,14 +2285,11 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 SimplificationResult::Unchanged
             },
             Self::Hypot(ref children) => {
-                let mut result = value_or_stop!(children[0].try_op(&children[0], Mul::mul));
-
+                let first = &children[0];
+                let mut result = value_or_stop!(first.try_op(first, |a, _| a.abs()));
                 for child in children.iter().skip(1) {
-                    let square = value_or_stop!(child.try_op(child, Mul::mul));
-                    result = value_or_stop!(result.try_op(&square, Add::add));
+                    result = value_or_stop!(result.try_op(child, css_hypot));
                 }
-
-                result = value_or_stop!(result.try_op(&result, |a, _| a.sqrt()));
 
                 replace_self_with!(&mut result);
                 SimplificationResult::Simplified
@@ -3167,6 +3167,28 @@ mod moli_calc_regressions {
             (-2., 3., -8.),
         ] {
             check_number_and_fold(Node::Pow(number(base), number(exponent)), expected);
+        }
+    }
+
+    #[test]
+    fn hypot_preserves_magnitude_and_negates_only_the_result() {
+        fn hypot(args: &[f32]) -> Node {
+            let nodes: Vec<_> = args
+                .iter()
+                .map(|&v| Node::Leaf(Leaf::new_number(v)))
+                .collect();
+            Node::Hypot(nodes.into_boxed_slice().into())
+        }
+
+        let mut negative = hypot(&[-3., 4.]);
+        negative.negate();
+        check_number_and_fold(negative, -5.);
+        check_number_and_fold(hypot(&[-0.]), 0.);
+        check_number_and_fold(hypot(&[-3., 4., -12.]), 13.);
+        check_number_and_fold(hypot(&[f32::NAN, f32::INFINITY]), f32::NAN);
+        check_number_and_fold(hypot(&[f32::NEG_INFINITY, f32::NAN]), f32::NAN);
+        for scale in [2f32.powi(-90), 2f32.powi(80)] {
+            check_number_and_fold(hypot(&[3. * scale, -4. * scale]), 5. * scale);
         }
     }
 
