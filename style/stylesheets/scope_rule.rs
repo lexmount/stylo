@@ -22,7 +22,7 @@ use malloc_size_of::{
     MallocSizeOfOps, MallocUnconditionalShallowSizeOf, MallocUnconditionalSizeOf,
 };
 use selectors::OpaqueElement;
-use selectors::context::{MatchingContext, QuirksMode};
+use selectors::context::{MatchingContext, QuirksMode, ScopeRoot};
 use selectors::matching::matches_selector;
 use selectors::parser::{Component, ParseRelative, Selector, SelectorList};
 use servo_arc::Arc;
@@ -208,8 +208,7 @@ pub enum ImplicitScopeRoot {
     /// the element being matched is. This is the case for e.g. if you specified an implicit scope
     /// within a user stylesheet.
     DocumentElement,
-    /// The implicit scope root is in a constructed stylesheet - the scope root the element
-    /// under consideration's shadow root (If one exists).
+    /// An adopted sheet is scoped to its shadow host or to the adopting Document.
     Constructed,
     /// This implicit scope root is in the shadow tree.
     InShadowTree(OpaqueElement),
@@ -232,14 +231,11 @@ impl ImplicitScopeRoot {
             Self::InLightTree(e) | Self::InShadowTree(e) | Self::ShadowHost(e) => {
                 ImplicitScopeTarget::Element(*e)
             },
-            Self::Constructed | Self::DocumentElement => {
-                if matches!(self, Self::Constructed) {
-                    if let Some(host) = current_host {
-                        return ImplicitScopeTarget::Element(host);
-                    }
-                }
-                ImplicitScopeTarget::DocumentElement
+            Self::Constructed => match current_host {
+                Some(host) => ImplicitScopeTarget::Element(host),
+                None => ImplicitScopeTarget::Document,
             },
+            Self::DocumentElement => ImplicitScopeTarget::DocumentElement,
         }
     }
 }
@@ -250,6 +246,8 @@ pub enum ImplicitScopeTarget {
     Element(OpaqueElement),
     /// Implicit scope whose target is the document element.
     DocumentElement,
+    /// A virtual scope just above the document element.
+    Document,
 }
 
 impl ImplicitScopeTarget {
@@ -257,7 +255,7 @@ impl ImplicitScopeTarget {
     fn check<E: TElement>(&self, element: E) -> bool {
         match self {
             Self::Element(e) => element.opaque() == *e,
-            Self::DocumentElement => element.is_root(),
+            Self::DocumentElement | Self::Document => element.is_root(),
         }
     }
 }
@@ -275,7 +273,7 @@ impl<'a> ScopeTarget<'a> {
     fn check<E: TElement>(
         &self,
         element: E,
-        scope: Option<OpaqueElement>,
+        scope: Option<ScopeRoot>,
         scope_subject_map: &ScopeSubjectMap,
         context: &mut MatchingContext<E::Impl>,
     ) -> bool {
@@ -300,7 +298,7 @@ impl<'a> ScopeTarget<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct ScopeRootCandidate {
     /// This candidate's scope root.
-    pub root: OpaqueElement,
+    pub root: ScopeRoot,
     /// Ancestor hop from the element under consideration to this scope root.
     pub proximity: ScopeProximity,
 }
@@ -314,12 +312,15 @@ impl ScopeRootCandidate {
         // Could just unsafe-convert from opaque element - technically
         // faster as well, but it doesn't seem worth having to manually
         // assure safety every time.
+        let ScopeRoot::Element(root) = self.root else {
+            return None;
+        };
         let mut e = originating_element;
         let hops = self.proximity.get()?;
         for _ in 0..hops {
             e = e.parent_element()?;
         }
-        debug_assert_eq!(e.opaque(), self.root);
+        debug_assert_eq!(e.opaque(), root);
         Some(e)
     }
 }
@@ -328,7 +329,7 @@ impl ScopeRootCandidate {
 /// The check may not pass the ceiling, if specified.
 pub fn collect_scope_roots<E>(
     element: E,
-    ceiling: Option<OpaqueElement>,
+    ceiling: Option<ScopeRoot>,
     context: &mut MatchingContext<E::Impl>,
     target: &ScopeTarget,
     matches_shadow_host: bool,
@@ -342,14 +343,24 @@ where
     let mut proximity = 0usize;
     while let Some(p) = parent {
         if target.check(p, ceiling, scope_subject_map, context) {
+            let root = if matches!(target, ScopeTarget::Implicit(ImplicitScopeTarget::Document)) {
+                // Reaching the document element leaves one more hop to the Document.
+                if matches!(ceiling, Some(ScopeRoot::Element(_))) {
+                    break;
+                }
+                proximity += 1;
+                ScopeRoot::Document
+            } else {
+                ScopeRoot::Element(p.opaque())
+            };
             result.push(ScopeRootCandidate {
-                root: p.opaque(),
+                root,
                 proximity: ScopeProximity::new(proximity),
             });
             // Note that we can't really break here - we need to consider
             // ALL scope roots to figure out whch one didn't end.
         }
-        if ceiling == Some(p.opaque()) {
+        if ceiling == Some(ScopeRoot::Element(p.opaque())) {
             break;
         }
         parent = p.parent_element();
@@ -368,7 +379,7 @@ where
 pub fn element_is_outside_of_scope<E>(
     selector: &Selector<E::Impl>,
     element: E,
-    root: OpaqueElement,
+    root: ScopeRoot,
     context: &mut MatchingContext<E::Impl>,
     root_may_be_shadow_host: bool,
 ) -> bool
@@ -381,7 +392,7 @@ where
             if matches_selector(selector, 0, None, &p, context) {
                 return true;
             }
-            if p.opaque() == root {
+            if ScopeRoot::Element(p.opaque()) == root {
                 // Reached the top, not lying outside of scope.
                 break;
             }
@@ -389,7 +400,7 @@ where
             if parent.is_none() && root_may_be_shadow_host {
                 if let Some(host) = p.containing_shadow_host() {
                     // Pretty much an edge case where user specified scope-start and -end of :host
-                    return host.opaque() == root;
+                    return ScopeRoot::Element(host.opaque()) == root;
                 }
             }
         }

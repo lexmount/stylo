@@ -880,6 +880,29 @@ where
     }
 }
 
+/// The virtual document parent only matches scope anchors, including
+/// those wrapped by logical selectors when resolving nesting.
+fn matches_document_scope<Impl: SelectorImpl>(mut iter: SelectorIter<Impl>) -> bool {
+    let mut saw_anchor = false;
+    for component in iter.by_ref() {
+        match component {
+            Component::Scope | Component::ImplicitScope | Component::ParentSelector => {},
+            Component::Is(list) | Component::Where(list) => {
+                if !list
+                    .slice()
+                    .iter()
+                    .any(|selector| matches_document_scope(selector.iter()))
+                {
+                    return false;
+                }
+            },
+            _ => return false,
+        }
+        saw_anchor = true;
+    }
+    saw_anchor && iter.next_sequence().is_none()
+}
+
 fn matches_complex_selector_internal<E>(
     mut selector_iter: SelectorIter<E::Impl>,
     element: &E,
@@ -957,6 +980,24 @@ where
             featureless,
         } = next_element_for_combinator(&element, combinator, &context);
         element = match next_element {
+            // A Document is only reachable as the parent of the document element.
+            None if context.may_match_document_scope()
+                && matches!(combinator, Combinator::Child | Combinator::Descendant)
+                && element.is_root()
+                && matches_document_scope(selector_iter.clone()) =>
+            {
+                // As for :scope on a real element, a snapshot comparison
+                // cannot decide scope membership from this selector alone.
+                return if context
+                    .matching_for_invalidation_comparison()
+                    .unwrap_or(false)
+                    || matches_compound_selector == KleeneValue::Unknown
+                {
+                    SelectorMatchingResult::Unknown
+                } else {
+                    SelectorMatchingResult::Matched
+                };
+            },
             None => return candidate_not_found,
             Some(e) => e,
         };
@@ -1391,10 +1432,7 @@ where
         Component::HostContext(ref selector) => {
             return matches_host_context(element, selector, &mut context.shared, rightmost);
         },
-        Component::ParentSelector => match context.shared.scope_element {
-            Some(ref scope_element) => element.opaque() == *scope_element,
-            None => element.is_root(),
-        },
+        Component::ParentSelector => context.shared.matches_scope(element),
         Component::Scope | Component::ImplicitScope => {
             let matching_for_invalidation = context.shared.matching_for_invalidation_comparison();
             if context.shared.matching_for_revalidation() || matching_for_invalidation.is_some() {
@@ -1405,10 +1443,7 @@ where
                     KleeneValue::from(!context.shared.in_negation())
                 };
             }
-            match context.shared.scope_element {
-                Some(ref scope_element) => element.opaque() == *scope_element,
-                None => element.is_root(),
-            }
+            context.shared.matches_scope(element)
         },
         Component::Nth(ref nth_data) => {
             return matches_generic_nth_child(element, context.shared, nth_data, &[], rightmost);

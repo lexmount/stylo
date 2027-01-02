@@ -33,6 +33,15 @@ pub enum MatchingMode {
     ForStatelessPseudoElement,
 }
 
+/// The anchor for selectors in a scoped style rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScopeRoot {
+    /// An explicit scope start, the stylesheet's parent or a shadow host.
+    Element(OpaqueElement),
+    /// A stylesheet adopted by a document has a virtual root above its document element.
+    Document,
+}
+
 /// The mode to use when matching unvisited and visited links.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VisitedHandlingMode {
@@ -146,10 +155,13 @@ where
     /// scoping element is not relevant anymore, so we use a single field for
     /// them.
     ///
-    /// When this is None, :scope will match the root element.
+    /// Without an explicit or virtual scope, :scope matches the root element.
     ///
     /// See https://drafts.csswg.org/selectors-4/#scope-pseudo
     pub scope_element: Option<OpaqueElement>,
+
+    /// A document can anchor combinators, but cannot be the subject of a selector.
+    scope_is_document: bool,
 
     /// The current shadow host we're collecting :host rules for.
     pub current_host: Option<OpaqueElement>,
@@ -280,6 +292,7 @@ where
             matching_for_invalidation,
             matching_for_revalidation,
             scope_element: None,
+            scope_is_document: false,
             current_host: None,
             featureless: false,
             nesting_level: 0,
@@ -488,23 +501,45 @@ where
         result
     }
 
-    /// Runs F with a deeper nesting level, with the given element as the scope.
+    /// Invalidation and style sharing recheck selectors without collecting
+    /// scope roots first. An unresolved :scope can still be the Document.
     #[inline]
-    pub fn nest_for_scope<F, R>(&mut self, scope: Option<OpaqueElement>, f: F) -> R
+    pub(crate) fn may_match_document_scope(&self) -> bool {
+        self.scope_is_document
+            || (self.scope_element.is_none()
+                && (self.matching_for_invalidation() || self.matching_for_revalidation()))
+    }
+
+    /// Whether this element matches :scope.
+    #[inline]
+    pub(crate) fn matches_scope(&self, element: &impl Element<Impl = Impl>) -> bool {
+        match self.scope_element {
+            Some(scope) => element.opaque() == scope,
+            None => !self.scope_is_document && element.is_root(),
+        }
+    }
+
+    /// Runs F with the given scope root.
+    #[inline]
+    pub fn nest_for_scope<F, R>(&mut self, scope: Option<ScopeRoot>, f: F) -> R
     where
         F: FnOnce(&mut Self) -> R,
     {
-        let original_scope_element = self.scope_element;
-        self.scope_element = scope;
+        let previous = (self.scope_element, self.scope_is_document);
+        (self.scope_element, self.scope_is_document) = match scope {
+            Some(ScopeRoot::Element(element)) => (Some(element), false),
+            Some(ScopeRoot::Document) => (None, true),
+            None => (None, false),
+        };
         let result = f(self);
-        self.scope_element = original_scope_element;
+        (self.scope_element, self.scope_is_document) = previous;
         result
     }
 
     /// Runs F with a deeper nesting level, with the given element as the scope, for
     /// matching `scope-start` and/or `scope-end` conditions.
     #[inline]
-    pub fn nest_for_scope_condition<F, R>(&mut self, scope: Option<OpaqueElement>, f: F) -> R
+    pub fn nest_for_scope_condition<F, R>(&mut self, scope: Option<ScopeRoot>, f: F) -> R
     where
         F: FnOnce(&mut Self) -> R,
     {

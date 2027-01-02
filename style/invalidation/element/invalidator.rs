@@ -12,6 +12,7 @@ use crate::invalidation::element::invalidation_map::{
     RelativeDependencyInvalidationKind, ScopeDependencyInvalidationKind,
 };
 use crate::invalidation::element::restyle_hints::RestyleHint;
+use selectors::context::ScopeRoot;
 use selectors::matching::matches_compound_selector_from;
 use selectors::matching::{CompoundSelectorMatchingResult, MatchingContext};
 use selectors::parser::{Combinator, Component, Selector, SelectorVisitor};
@@ -1255,7 +1256,7 @@ where
             let context = self.processor.matching_context();
             context.current_host = invalidation.host;
 
-            context.nest_for_scope_condition(invalidation.scope, |ctx| {
+            context.nest_for_scope_condition(invalidation.scope.map(ScopeRoot::Element), |ctx| {
                 matches_compound_selector_from(
                     &invalidation.dependency.selector,
                     invalidation.offset,

@@ -23,6 +23,7 @@ use crate::{Atom, WeakAtom};
 use dom::ElementState;
 use selectors::OpaqueElement;
 use selectors::attr::CaseSensitivity;
+use selectors::context::ScopeRoot;
 use selectors::kleene_value::KleeneValue;
 use selectors::matching::{
     MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
@@ -323,7 +324,7 @@ where
     W: selectors::Element<Impl = E::Impl>,
 {
     context.for_invalidation_comparison(|context| {
-        context.nest_for_scope_condition(scope, |context| {
+        context.nest_for_scope_condition(scope.map(ScopeRoot::Element), |context| {
             let matches_now = matches_selector_kleene(
                 &dependency.selector,
                 dependency.selector_offset,
