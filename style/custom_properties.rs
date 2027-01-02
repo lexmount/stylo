@@ -1844,12 +1844,18 @@ fn parse_substitution_first_argument(
 fn parse_substitution_fallback(
     input: &mut Parser,
     input_start: SourcePosition,
+    kind: SubstitutionFunctionKind,
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     url_data: &UrlExtraData,
     end_recovery: &mut ValueEndRecovery,
 ) -> Result<VariableFallback, ParseError> {
-    // Legacy unbraced fallbacks can also contain commas and curly blocks.
-    let (fallback, unclosed) = parse_free_form_argument(input, Delimiter::None, |input| {
+    // inherit() takes a strict free-form fallback. Legacy functions such as var()
+    // also accept top-level commas and curly blocks in an unwrapped fallback.
+    let delimiters = match kind {
+        SubstitutionFunctionKind::Inherit => Delimiter::Comma | Delimiter::CurlyBracketBlock,
+        _ => Delimiter::None,
+    };
+    let (fallback, unclosed) = parse_free_form_argument(input, delimiters, |input| {
         let raw_start = input.position().byte_index() - input_start.byte_index();
         input.skip_whitespace();
         let start =
@@ -2055,6 +2061,7 @@ fn parse_declaration_value_block(
                                 Some(parse_substitution_fallback(
                                     input,
                                     input_start,
+                                    substitution_kind,
                                     namespaces,
                                     url_data,
                                     end_recovery,
