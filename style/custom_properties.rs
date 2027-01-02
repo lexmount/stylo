@@ -2317,7 +2317,7 @@ pub fn handle_invalid_at_computed_value_time(
             }
         } else if let Some(ref initial_value) = registration.initial_value {
             if let Ok(initial_value) = compute_value(
-                Some(name),
+                Some(RandomProperty::Custom(name)),
                 &initial_value.css,
                 &initial_value.url_data,
                 registration,
@@ -2408,7 +2408,7 @@ fn substitute_and_apply(
         lookup,
         // Attribute values may be reused by several declarations. Wait for
         // the consuming property before expanding their random keys.
-        early_random: is_var.then(|| RandomScope::new(RandomProperty::EarlyCustom(name))),
+        early_random: is_var.then(|| RandomScope::new(RandomProperty::Custom(name), context, true)),
         ..Default::default()
     };
     let substitution = substitute_internal(
@@ -2615,7 +2615,7 @@ impl<'a> Substitution<'a> {
             AttrTaint::default()
         };
         let mut v = compute_value(
-            name,
+            name.map(RandomProperty::Custom),
             &self.css,
             url_data,
             registration,
@@ -2651,7 +2651,7 @@ pub struct SubstitutionResult<'a> {
 }
 
 fn compute_value(
-    name: Option<&Name>,
+    property: Option<RandomProperty>,
     css: &str,
     url_data: &UrlExtraData,
     registration: &PropertyDescriptors,
@@ -2668,7 +2668,8 @@ fn compute_value(
         None,
         AllowComputationallyDependent::Yes,
         attr_taint,
-        name.map(|name| RandomScope::new(RandomProperty::Custom(name)))
+        property
+            .map(|property| RandomScope::new(property, computed_context, false))
             .as_ref(),
     )
     .map_err(|_| ())?;
@@ -2799,6 +2800,7 @@ pub fn custom_property_dependencies_ready(
 
 #[derive(Default)]
 pub(crate) struct SubstitutionTraversal<'a, 'property> {
+    function_index: usize,
     early_random: Option<RandomScope<'property>>,
     seen: SmallVec<[Name; 8]>,
     lookup: Option<PropertyDependencyLookup<'a>>,
@@ -3005,13 +3007,20 @@ fn substitute_one_reference<'a>(
             .as_ref()
             .map(|ns| ns.iter().cloned().collect());
         let bindings = &substitution_functions.custom_properties;
+        let call = computed::FunctionCall::new(
+            computed_context.function_scope.map(|scope| scope.call),
+            traversal.early_random.as_ref().map(|scope| scope.property),
+            name,
+            traversal.function_index,
+        );
+        traversal.function_index += 1;
         let (css, tainted) = match computed_context.function_scope {
             Some(ref scope) => {
-                (scope.resolve)(scope, name, &arguments.value, namespaces.as_ref(), bindings)
+                (scope.resolve)(scope, call, &arguments.value, namespaces.as_ref(), bindings)
             },
             None => computed_context.resolve_style_function.ok_or(())?(
                 computed_context,
-                name,
+                call,
                 &arguments.value,
                 namespaces.as_ref(),
                 bindings,
@@ -3327,7 +3336,8 @@ pub(crate) fn substitute_for_property<'a>(
         attribute_tracker,
         &mut SubstitutionTraversal {
             lookup,
-            early_random: property.map(|name| RandomScope::new(RandomProperty::Early(name))),
+            early_random: property
+                .map(|name| RandomScope::new(RandomProperty::Named(name), computed_context, true)),
             ..Default::default()
         },
         Some(&mut attr_taint),
@@ -3341,6 +3351,7 @@ pub(crate) fn substitute_for_property<'a>(
 
 /// Resolve an argument in the caller's context and compute its parameter type.
 pub(crate) fn compute_function_argument(
+    name: &Name,
     value: &VariableValue,
     registration: &PropertyDescriptors,
     stylist: &Stylist,
@@ -3353,7 +3364,14 @@ pub(crate) fn compute_function_argument(
         stylist,
         context,
         attribute_tracker,
-        &mut SubstitutionTraversal::default(),
+        &mut SubstitutionTraversal {
+            early_random: Some(RandomScope::new(
+                RandomProperty::Custom(name),
+                context,
+                true,
+            )),
+            ..Default::default()
+        },
         None,
         None,
     )
@@ -3363,7 +3381,7 @@ pub(crate) fn compute_function_argument(
         return None;
     }
     substitution
-        .into_value(None, &value.url_data, registration, context)
+        .into_value(Some(name), &value.url_data, registration, context)
         .ok()
 }
 
@@ -3377,12 +3395,14 @@ pub(crate) fn compute_function_result(
     attribute_tracker: &mut AttributeTracker,
 ) -> Result<(String, bool), ()> {
     let (css, attr_taint) = if result.has_references() {
-        let substituted = substitute(
+        let substituted = substitute_for_property(
             result,
             &context.builder.substitution_functions,
             stylist,
             context,
             attribute_tracker,
+            None,
+            Some("result"),
         )?;
         (substituted.css, substituted.attr_taint)
     } else {
@@ -3398,7 +3418,7 @@ pub(crate) fn compute_function_result(
         initial_value: None,
     };
     compute_value(
-        None,
+        Some(RandomProperty::Named("result")),
         &css,
         &result.url_data,
         &registration,

@@ -1024,6 +1024,8 @@ type FunctionLookup<'a> = dyn Fn(usize, &Atom) -> Option<Cow<'a, CustomFunctionD
 pub struct CustomFunctionInvocation<'a> {
     /// The name of the called function.
     pub name: &'a Atom,
+    /// Zero-based call position in the declaration, before substitution.
+    pub index: usize,
     /// The CSS between the parentheses of the call.
     pub arguments: &'a str,
     /// The tree scope of the call site.
@@ -1088,7 +1090,12 @@ pub fn compute_custom_function_body<E: TElement>(
     evaluator
         .invoke(
             invocation.scope,
-            invocation.name,
+            computed::FunctionCall::new(
+                None,
+                Some(crate::parser::RandomProperty::Custom(caller_property)),
+                invocation.name,
+                invocation.index,
+            ),
             invocation.arguments,
             argument_url,
             None,
@@ -1107,7 +1114,7 @@ pub fn style_function_resolver<'a, E: TElement + 'a>(
     guards: &'a StylesheetGuards<'_>,
 ) -> impl Fn(
     &computed::Context<'_>,
-    &Atom,
+    computed::FunctionCall<'_>,
     &VariableValue,
     Option<&FxHashMap<Prefix, Namespace>>,
     &ComputedCustomProperties,
@@ -1115,7 +1122,7 @@ pub fn style_function_resolver<'a, E: TElement + 'a>(
 ) -> Result<(String, bool), ()>
 + 'a {
     move |caller: &computed::Context<'_>,
-          name: &Atom,
+          call: computed::FunctionCall<'_>,
           arguments: &VariableValue,
           namespaces: Option<&FxHashMap<Prefix, Namespace>>,
           bindings: &ComputedCustomProperties,
@@ -1125,7 +1132,7 @@ pub fn style_function_resolver<'a, E: TElement + 'a>(
             element.ok_or(())?,
             guards,
             caller,
-            name,
+            call,
             arguments,
             namespaces,
             bindings,
@@ -1139,7 +1146,7 @@ fn compute_cascaded_custom_function<E: TElement>(
     element: E,
     guards: &StylesheetGuards<'_>,
     caller: &computed::Context<'_>,
-    name: &Atom,
+    call: computed::FunctionCall<'_>,
     arguments: &VariableValue,
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     bindings: &ComputedCustomProperties,
@@ -1241,7 +1248,7 @@ fn compute_cascaded_custom_function<E: TElement>(
     };
     let result = evaluator.invoke(
         0,
-        name,
+        call,
         arguments.css_text(),
         Some(&arguments.url_data),
         namespaces,
@@ -1282,7 +1289,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
     fn invoke(
         &self,
         scope: usize,
-        name: &Atom,
+        call: computed::FunctionCall<'_>,
         arguments: &str,
         argument_url: Option<&UrlExtraData>,
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,
@@ -1290,6 +1297,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
         parent: &ComputedCustomProperties,
         caller: Option<&computed::FunctionScope<'_>>,
     ) -> Result<(String, bool), ()> {
+        let name = call.name;
         let depth = self.depth.get();
         if depth >= 64 {
             return Err(());
@@ -1310,7 +1318,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
         self.depth.set(depth + 1);
         let result = self.evaluate(
             scope,
-            name,
+            call,
             arguments,
             argument_url,
             namespaces,
@@ -1326,7 +1334,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
     fn evaluate(
         &self,
         scope: usize,
-        name: &Atom,
+        call: computed::FunctionCall<'_>,
         arguments: &str,
         argument_url: Option<&UrlExtraData>,
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,
@@ -1335,6 +1343,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
         caller: Option<&computed::FunctionScope<'_>>,
         definition: &CustomFunctionDefinition,
     ) -> Result<(String, bool), ()> {
+        let name = call.name;
         let Self {
             stylist,
             element,
@@ -1419,13 +1428,13 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
         let mut tree_counting = TreeCountingCaches::default();
         let resolver = |scope| {
             move |caller: &computed::FunctionScope<'_>,
-                  name: &Atom,
+                  call: computed::FunctionCall<'_>,
                   value: &VariableValue,
                   namespaces: Option<&FxHashMap<Prefix, Namespace>>,
                   bindings: &ComputedCustomProperties| {
                 self.invoke(
                     scope,
-                    name,
+                    call,
                     value.css_text(),
                     Some(&value.url_data),
                     namespaces,
@@ -1453,15 +1462,21 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             &element,
             &mut tree_counting,
         );
-        context.function_scope = Some(caller.copied().unwrap_or(computed::FunctionScope {
-            caller: None,
-            locals: None,
-            caller_bindings: self.caller_bindings,
-            parent_variables: parent,
-            registrations: &empty,
-            initial_values: None,
-            resolve: &resolve_in_arguments,
-        }));
+        // Resolve argument references in the caller's environment, but
+        // parse typed values in the invoked function's random scope.
+        context.function_scope = Some(match caller {
+            Some(caller) => computed::FunctionScope { call, ..*caller },
+            None => computed::FunctionScope {
+                call,
+                caller: None,
+                locals: None,
+                caller_bindings: self.caller_bindings,
+                parent_variables: parent,
+                registrations: &empty,
+                initial_values: None,
+                resolve: &resolve_in_arguments,
+            },
+        });
         let priority = CascadePriority::new(
             CascadeLevel::same_tree_author_normal(),
             LayerOrder::root(),
@@ -1493,6 +1508,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
                 let argument = arguments.get(index).and_then(Option::as_ref);
                 let computed = argument.and_then(|argument| {
                     compute_function_argument(
+                        name,
                         argument,
                         &registrations[name],
                         stylist,
@@ -1511,6 +1527,7 @@ impl<E: TElement> CustomFunctionEvaluator<'_, '_, E> {
             }
         }
         context.function_scope = Some(computed::FunctionScope {
+            call,
             caller,
             locals: None,
             caller_bindings: self.caller_bindings,

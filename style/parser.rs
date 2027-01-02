@@ -69,32 +69,53 @@ impl NestingContext {
 }
 
 /// Source of random() calls parsed separately from the main declaration.
+#[derive(Clone, Copy, Hash)]
 pub(crate) enum RandomProperty<'a> {
     Custom(&'a crate::Atom),
-    Early(&'static str),
-    EarlyCustom(&'a crate::Atom),
+    Named(&'static str),
 }
 
 /// The counter is shared across typed substitutions within one declaration.
 pub(crate) struct RandomScope<'a> {
-    property: RandomProperty<'a>,
+    pub(crate) property: RandomProperty<'a>,
+    function: Option<&'a crate::Atom>,
+    early: bool,
     index: std::cell::Cell<u32>,
 }
 
 impl<'a> RandomScope<'a> {
-    pub(crate) fn new(property: RandomProperty<'a>) -> Self {
+    pub(crate) fn new<'c: 'a>(
+        property: RandomProperty<'a>,
+        context: &crate::values::computed::Context<'c>,
+        early: bool,
+    ) -> Self {
         Self {
             property,
+            function: context.function_scope.map(|scope| scope.call.name),
+            early,
             index: Default::default(),
         }
     }
 
     pub(crate) fn name(&self) -> String {
-        match self.property {
-            RandomProperty::Custom(name) => format!("--{name}"),
-            RandomProperty::Early(name) => format!("early-{name}"),
-            RandomProperty::EarlyCustom(name) => format!("early---{name}"),
+        // The first typed declaration to parse a value contributes the
+        // property name. Function descriptors also include the function.
+        let mut name = String::new();
+        if self.early {
+            name.push_str("early-");
         }
+        if let Some(function) = self.function {
+            name.push_str(function.as_ref());
+            name.push('-');
+        }
+        match self.property {
+            RandomProperty::Custom(property) => {
+                name.push_str("--");
+                name.push_str(property.as_ref());
+            },
+            RandomProperty::Named(property) => name.push_str(property),
+        }
+        name
     }
 }
 

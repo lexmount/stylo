@@ -189,9 +189,36 @@ pub mod tree_counting;
 pub mod ui;
 pub mod url;
 
+/// A custom function and the hypothetical element of this invocation.
+#[derive(Clone, Copy)]
+pub struct FunctionCall<'a> {
+    /// The dashed identifier, including the leading hyphens.
+    pub name: &'a Atom,
+    invocation: u64,
+}
+
+impl<'a> FunctionCall<'a> {
+    /// Repeated evaluation of the same declaration must reuse its random
+    /// values. Distinguish calls by their position and enclosing calls.
+    pub(crate) fn new(
+        parent: Option<Self>,
+        property: Option<crate::parser::RandomProperty>,
+        name: &'a Atom,
+        index: usize,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        (parent.map(|call| call.invocation), property, name, index).hash(&mut hasher);
+        Self {
+            name,
+            invocation: hasher.finish(),
+        }
+    }
+}
+
 pub(crate) type ResolveCustomFunction<'a> = dyn Fn(
         &FunctionScope<'_>,
-        &Atom,
+        FunctionCall<'_>,
         &VariableValue,
         Option<&FxHashMap<Prefix, Namespace>>,
         &ComputedCustomProperties,
@@ -200,7 +227,7 @@ pub(crate) type ResolveCustomFunction<'a> = dyn Fn(
 
 pub(crate) type ResolveStyleFunction<'a> = dyn Fn(
         &Context<'_>,
-        &Atom,
+        FunctionCall<'_>,
         &VariableValue,
         Option<&FxHashMap<Prefix, Namespace>>,
         &ComputedCustomProperties,
@@ -221,6 +248,7 @@ pub(crate) struct FunctionDependencyProbe {
 
 #[derive(Clone, Copy)]
 pub(crate) struct FunctionScope<'a> {
+    pub(crate) call: FunctionCall<'a>,
     pub(crate) caller: Option<&'a FunctionScope<'a>>,
     pub(crate) locals: Option<&'a PrecomputedHashMap<Name, CustomDeclaration>>,
     pub(crate) caller_bindings: Option<FunctionCallerBindings<'a>>,
@@ -668,7 +696,12 @@ impl<'a> Context<'a> {
             self.builder
                 .add_flags(ComputedValueFlags::USES_ELEMENT_RANDOM);
             self.rule_cache_conditions.borrow_mut().set_uncacheable();
-            self.element_context.opaque_element()
+            // Each invocation has its own hypothetical element. Keep
+            // document-wide keys independent of the invocation.
+            (
+                self.element_context.opaque_element(),
+                self.function_scope.map(|scope| scope.call.invocation),
+            )
         });
         let hash = SEED.hash_one((self.element_context.opaque_document(), element, key));
         // Exactly 24 bits, so rounding cannot yield 1.0.
