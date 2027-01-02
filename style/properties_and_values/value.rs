@@ -12,7 +12,7 @@ use super::{
 };
 use crate::custom_properties::{AttrTaint, ComputedValue as ComputedPropertyValue};
 use crate::derives::*;
-use crate::parser::{Parse, ParserContext};
+use crate::parser::{Parse, ParserContext, RandomScope};
 use crate::properties;
 use crate::properties::{CSSWideKeyword, CustomDeclarationValue};
 use crate::stylesheets::{CssRuleType, Origin, UrlExtraData};
@@ -544,6 +544,26 @@ impl SpecifiedValue {
         allow_computationally_dependent: AllowComputationallyDependent,
         attr_taint: AttrTaint,
     ) -> Result<Self, StyleParseError> {
+        Self::parse_for_property(
+            input,
+            syntax,
+            url_data,
+            namespaces,
+            allow_computationally_dependent,
+            attr_taint,
+            None,
+        )
+    }
+
+    pub(crate) fn parse_for_property(
+        input: &mut CSSParser,
+        syntax: &Descriptor,
+        url_data: &UrlExtraData,
+        namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+        allow_computationally_dependent: AllowComputationallyDependent,
+        attr_taint: AttrTaint,
+        scope: Option<&RandomScope>,
+    ) -> Result<Self, StyleParseError> {
         if syntax.is_universal() {
             let parsed = ComputedPropertyValue::parse(input, namespaces, url_data)?;
             return Ok(Self::new(
@@ -556,7 +576,13 @@ impl SpecifiedValue {
         let mut multiplier = None;
         {
             let mut parser = Parser::new(syntax, &mut values, &mut multiplier);
-            parser.parse(input, url_data, allow_computationally_dependent, attr_taint)?;
+            parser.parse(
+                input,
+                url_data,
+                allow_computationally_dependent,
+                attr_taint,
+                scope,
+            )?;
         }
         let v = if let Some(multiplier) = multiplier {
             ValueInner::List(ComponentList {
@@ -641,13 +667,14 @@ impl<'a> Parser<'a> {
         url_data: &UrlExtraData,
         allow_computationally_dependent: AllowComputationallyDependent,
         attr_taint: AttrTaint,
+        scope: Option<&RandomScope>,
     ) -> Result<(), StyleParseError> {
         use self::AllowComputationallyDependent::*;
         let parsing_mode = match allow_computationally_dependent {
             No => ParsingMode::DISALLOW_COMPUTATIONALLY_DEPENDENT,
             Yes => ParsingMode::DEFAULT,
         };
-        let context = &ParserContext::new(
+        let mut context = ParserContext::new(
             Origin::Author,
             url_data,
             Some(CssRuleType::Style),
@@ -659,8 +686,10 @@ impl<'a> Parser<'a> {
             attr_taint,
         );
         for component in self.syntax.components.iter() {
-            let result = input.try_parse(|input| {
-                input.parse_entirely(|input| Self::parse_value(context, input, component))
+            let result = context.parse_with_random_scope(scope, |context| {
+                input.try_parse(|input| {
+                    input.parse_entirely(|input| Self::parse_value(context, input, component))
+                })
             });
             let Ok(values) = result else { continue };
             self.output.extend(values);

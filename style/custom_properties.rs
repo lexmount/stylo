@@ -11,7 +11,7 @@ use crate::computed_value_flags::ComputedValueFlags;
 use crate::custom_properties_map::{CustomPropertiesMap, OwnMap};
 use crate::device::Device;
 use crate::dom::AttributeTracker;
-use crate::parser::ParserContext;
+use crate::parser::{ParserContext, RandomProperty, RandomScope};
 use crate::properties::{CSSWideKeyword, PrioritaryPropertyId, PropertyDeclarationId};
 use crate::properties_and_values::{
     rule::Descriptors as PropertyDescriptors,
@@ -459,6 +459,7 @@ pub(crate) fn compute_variable_value(
         return Some(ComputedRegisteredValue::universal(Arc::clone(value)));
     }
     compute_value(
+        None,
         &value.css,
         &value.url_data,
         registration,
@@ -1016,7 +1017,9 @@ impl AttributeData {
 
     pub(crate) fn value_matches_type(&self, attr: &str, url_data: &UrlExtraData) -> bool {
         match &self.kind {
-            AttributeType::Type(syntax) => parse_typed_attr_value(attr, syntax, url_data).is_some(),
+            AttributeType::Type(syntax) => {
+                parse_typed_attr_value(attr, syntax, url_data, None).is_some()
+            },
             _ => true,
         }
     }
@@ -2269,14 +2272,16 @@ fn parse_typed_attr_value(
     attr: &str,
     syntax: &SyntaxDescriptor,
     url_data: &UrlExtraData,
+    scope: Option<&RandomScope>,
 ) -> Option<SpecifiedRegisteredValue> {
-    SpecifiedRegisteredValue::parse(
+    SpecifiedRegisteredValue::parse_for_property(
         &mut Parser::new(attr),
         syntax,
         url_data,
         None,
         AllowComputationallyDependent::Yes,
         AttrTaint::default(),
+        scope,
     )
     .ok()
 }
@@ -2302,6 +2307,7 @@ pub fn handle_invalid_at_computed_value_time(
             }
         } else if let Some(ref initial_value) = registration.initial_value {
             if let Ok(initial_value) = compute_value(
+                Some(name),
                 &initial_value.css,
                 &initial_value.url_data,
                 registration,
@@ -2390,6 +2396,9 @@ fn substitute_and_apply(
     let url_data = &value.url_data;
     let mut traversal = SubstitutionTraversal {
         lookup,
+        // Attribute values may be reused by several declarations. Wait for
+        // the consuming property before expanding their random keys.
+        early_random: is_var.then(|| RandomScope::new(RandomProperty::EarlyCustom(name))),
         ..Default::default()
     };
     let substitution = substitute_internal(
@@ -2442,7 +2451,7 @@ fn substitute_and_apply(
                             let variable = value.to_variable_value();
                             let url_data = variable.url_data.clone();
                             Substitution::from_value(variable, value.attr_tainted)
-                                .into_value(&url_data, registration, context)
+                                .into_value(Some(name), &url_data, registration, context)
                                 .ok()
                         })
                     },
@@ -2514,7 +2523,7 @@ fn substitute_and_apply(
 
     match kind {
         SubstitutionFunctionKind::Var => {
-            let value = match substitution.into_value(url_data, registration, context) {
+            let value = match substitution.into_value(Some(name), url_data, registration, context) {
                 Ok(v) => v,
                 Err(()) => {
                     handle_invalid_at_computed_value_time(name, registration, context);
@@ -2571,6 +2580,7 @@ impl<'a> Substitution<'a> {
 
     fn into_value(
         self,
+        name: Option<&Name>,
         url_data: &UrlExtraData,
         registration: &PropertyDescriptors,
         computed_context: &computed::Context,
@@ -2594,7 +2604,14 @@ impl<'a> Substitution<'a> {
         } else {
             AttrTaint::default()
         };
-        let mut v = compute_value(&self.css, url_data, registration, computed_context, taint)?;
+        let mut v = compute_value(
+            name,
+            &self.css,
+            url_data,
+            registration,
+            computed_context,
+            taint,
+        )?;
         v.attr_tainted |= self.attr_tainted;
         Ok(v)
     }
@@ -2624,6 +2641,7 @@ pub struct SubstitutionResult<'a> {
 }
 
 fn compute_value(
+    name: Option<&Name>,
     css: &str,
     url_data: &UrlExtraData,
     registration: &PropertyDescriptors,
@@ -2632,16 +2650,19 @@ fn compute_value(
 ) -> Result<ComputedRegisteredValue, ()> {
     debug_assert!(!registration.is_universal());
 
-    let mut input = Parser::new(css);
-    SpecifiedRegisteredValue::compute(
-        &mut input,
-        registration,
-        None,
+    use crate::values::computed::ToComputedValue;
+    let value = SpecifiedRegisteredValue::parse_for_property(
+        &mut Parser::new(css),
+        registration.syntax.as_ref().ok_or(())?,
         url_data,
-        computed_context,
+        None,
         AllowComputationallyDependent::Yes,
         attr_taint,
+        name.map(|name| RandomScope::new(RandomProperty::Custom(name)))
+            .as_ref(),
     )
+    .map_err(|_| ())?;
+    Ok(value.to_computed_value(computed_context))
 }
 
 /// Removes the named registered custom property and inserts its uncomputed initial value.
@@ -2767,7 +2788,8 @@ pub fn custom_property_dependencies_ready(
 }
 
 #[derive(Default)]
-pub(crate) struct SubstitutionTraversal<'a> {
+pub(crate) struct SubstitutionTraversal<'a, 'property> {
+    early_random: Option<RandomScope<'property>>,
     seen: SmallVec<[Name; 8]>,
     lookup: Option<PropertyDependencyLookup<'a>>,
     deferred: bool,
@@ -2952,9 +2974,12 @@ fn substitute_one_reference<'a>(
             None,
             None,
         )?;
-        let parse_context = ident_function_parser_context(&argument.url_data);
-        let function = Parser::new(&substituted.css)
-            .parse_entirely(|input| SpecifiedIdentFunction::parse_arguments(&parse_context, input))
+        let mut parse_context = ident_function_parser_context(&argument.url_data);
+        let function = parse_context
+            .parse_with_random_scope(traversal.early_random.as_ref(), |context| {
+                Parser::new(&substituted.css)
+                    .parse_entirely(|input| SpecifiedIdentFunction::parse_arguments(context, input))
+            })
             .map_err(|_| ())?;
         let ident = function.resolve_ident(computed_context).ok_or(())?;
         return Ok(Substitution::new(
@@ -3136,7 +3161,12 @@ fn substitute_one_reference<'a>(
                                 ))
                             },
                             AttributeType::Type(syntax) => {
-                                let value = parse_typed_attr_value(&attr, syntax, url_data)?;
+                                let value = parse_typed_attr_value(
+                                    &attr,
+                                    syntax,
+                                    url_data,
+                                    traversal.early_random.as_ref(),
+                                )?;
                                 let value = value.to_variable_value();
                                 Some(Substitution::from_value(
                                     value, /* attr_tainted */ true,
@@ -3257,6 +3287,26 @@ pub fn substitute_with_property_lookup<'a>(
     attribute_tracker: &mut AttributeTracker,
     lookup: Option<PropertyDependencyLookup<'_>>,
 ) -> Result<SubstitutionResult<'a>, ()> {
+    substitute_for_property(
+        variable_value,
+        substitution_functions,
+        stylist,
+        computed_context,
+        attribute_tracker,
+        lookup,
+        None,
+    )
+}
+
+pub(crate) fn substitute_for_property<'a>(
+    variable_value: &'a VariableValue,
+    substitution_functions: &'a ComputedSubstitutionFunctions,
+    stylist: &Stylist,
+    computed_context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    lookup: Option<PropertyDependencyLookup<'_>>,
+    property: Option<&'static str>,
+) -> Result<SubstitutionResult<'a>, ()> {
     debug_assert!(variable_value.has_references());
     let mut attr_taint = AttrTaint::default();
     let v = substitute_internal(
@@ -3267,6 +3317,7 @@ pub fn substitute_with_property_lookup<'a>(
         attribute_tracker,
         &mut SubstitutionTraversal {
             lookup,
+            early_random: property.map(|name| RandomScope::new(RandomProperty::Early(name))),
             ..Default::default()
         },
         Some(&mut attr_taint),
@@ -3302,7 +3353,7 @@ pub(crate) fn compute_function_argument(
         return None;
     }
     substitution
-        .into_value(&value.url_data, registration, context)
+        .into_value(None, &value.url_data, registration, context)
         .ok()
 }
 
@@ -3336,8 +3387,15 @@ pub(crate) fn compute_function_result(
         inherits: None,
         initial_value: None,
     };
-    compute_value(&css, &result.url_data, &registration, context, attr_taint)
-        .map(|value| (value.to_css_string(), tainted || value.attr_tainted))
+    compute_value(
+        None,
+        &css,
+        &result.url_data,
+        &registration,
+        context,
+        attr_taint,
+    )
+    .map(|value| (value.to_css_string(), tainted || value.attr_tainted))
 }
 
 #[cfg(test)]

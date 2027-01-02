@@ -128,9 +128,11 @@ impl IfFunction {
         ) else {
             return (None, false);
         };
-        let context = self.parser_context(&branch.condition.value.url_data, computed_context);
-        let condition = Parser::new(&value.css)
-            .parse_entirely(|input| IfCondition::parse(&context, input))
+        let mut context = self.parser_context(&branch.condition.value.url_data, computed_context);
+        let condition = context
+            .parse_with_random_scope(traversal.early_random.as_ref(), |context| {
+                Parser::new(&value.css).parse_entirely(|input| IfCondition::parse(context, input))
+            })
             .ok()
             .filter(|condition| {
                 unresolved == 0 || condition.unresolved_style_values() == unresolved

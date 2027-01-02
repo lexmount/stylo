@@ -68,11 +68,43 @@ impl NestingContext {
     }
 }
 
+/// Source of random() calls parsed separately from the main declaration.
+pub(crate) enum RandomProperty<'a> {
+    Custom(&'a crate::Atom),
+    Early(&'static str),
+    EarlyCustom(&'a crate::Atom),
+}
+
+/// The counter is shared across typed substitutions within one declaration.
+pub(crate) struct RandomScope<'a> {
+    property: RandomProperty<'a>,
+    index: std::cell::Cell<u32>,
+}
+
+impl<'a> RandomScope<'a> {
+    pub(crate) fn new(property: RandomProperty<'a>) -> Self {
+        Self {
+            property,
+            index: Default::default(),
+        }
+    }
+
+    pub(crate) fn name(&self) -> String {
+        match self.property {
+            RandomProperty::Custom(name) => format!("--{name}"),
+            RandomProperty::Early(name) => format!("early-{name}"),
+            RandomProperty::EarlyCustom(name) => format!("early---{name}"),
+        }
+    }
+}
+
 /// The data that the parser needs from outside in order to parse a stylesheet.
 #[derive(Clone)]
 pub struct ParserContext<'a> {
     /// Source property and next random() occurrence, before shorthand expansion.
-    pub(crate) random_index: std::cell::Cell<(u16, u32)>,
+    pub(crate) random_index: std::cell::Cell<(&'static str, u32)>,
+    /// Typed substitutions have an independent sequence of random() indices.
+    pub(crate) random_scope: Option<&'a RandomScope<'a>>,
     /// The `Origin` of the stylesheet, whether it's a user, author or
     /// user-agent stylesheet.
     pub stylesheet_origin: Origin,
@@ -97,6 +129,23 @@ pub struct ParserContext<'a> {
 }
 
 impl<'a> ParserContext<'a> {
+    /// Parse a substitution in its declaration's own sequence. Failed
+    /// alternatives leave the next random() index unchanged.
+    pub(crate) fn parse_with_random_scope<T, E>(
+        &mut self,
+        scope: Option<&'a RandomScope<'a>>,
+        parse: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.random_scope = scope;
+        self.random_index
+            .set(("", scope.map_or(0, |s| s.index.get())));
+        let result = parse(self)?;
+        if let Some(scope) = scope {
+            scope.index.set(self.random_index.get().1);
+        }
+        Ok(result)
+    }
+
     /// Create a parser context.
     #[inline]
     pub fn new(
@@ -112,6 +161,7 @@ impl<'a> ParserContext<'a> {
     ) -> Self {
         Self {
             random_index: Default::default(),
+            random_scope: None,
             stylesheet_origin,
             url_data,
             parsing_mode,

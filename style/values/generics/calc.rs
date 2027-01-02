@@ -305,6 +305,46 @@ pub struct GenericRandomRange<L> {
     pub min: GenericCalcNode<L>,
     /// Upper bound.
     pub max: GenericCalcNode<L>,
+    /// Optional step, evaluated with the same units and percentage basis as the bounds.
+    pub step: Option<GenericCalcNode<L>>,
+}
+
+// https://drafts.csswg.org/css-values-5/#random-evaluation
+fn random_value(base: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
+    if min.is_nan() || max.is_nan() || step.is_some_and(f32::is_nan) {
+        return f32::NAN;
+    }
+    if min.is_infinite() || max <= min {
+        return min;
+    }
+    if !max.is_finite() {
+        return f32::NAN;
+    }
+    if step == Some(f32::INFINITY) {
+        return min;
+    }
+    // A fixed base can be specified as 1, but samples are in [0, 1).
+    let base = base.clamp(0., 1f32.next_down());
+    // Widen before taking the difference or stepping between decimal endpoints.
+    let (min, max, base) = (min as f64, max as f64, base as f64);
+    let span = max - min;
+    let Some(step) = step.filter(|step| *step > 0.) else {
+        return (min + base * span) as f32;
+    };
+    let step = step as f64;
+    let count = span / step;
+    if count > f32::MAX as f64 {
+        return (min + base * span) as f32;
+    }
+    // Choose uniformly among the valid indices, including the last endpoint
+    // when it is within one thousandth of a step of the maximum.
+    let last = (count + 0.001).floor();
+    let index = (base * (last + 1.)).floor().min(last);
+    let value = min + index * step;
+    if index == last && (value - max).abs() <= step / 1000. {
+        return max as f32;
+    }
+    value as f32
 }
 
 /// A generic node in a calc expression.
@@ -829,7 +869,14 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 NumericType::number()
             },
             CalcNode::Random(range) => {
-                NumericType::add_two_types(&range.min.numeric_type()?, &range.max.numeric_type()?)?
+                let ty = NumericType::add_two_types(
+                    &range.min.numeric_type()?,
+                    &range.max.numeric_type()?,
+                )?;
+                match &range.step {
+                    Some(step) => NumericType::add_two_types(&ty, &step.numeric_type()?)?,
+                    None => ty,
+                }
             },
             CalcNode::Progress {
                 value, start, end, ..
@@ -1213,6 +1260,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 base: map(&range.base),
                 min: range.min.map_leaves_internal(map),
                 max: range.max.map_leaves_internal(map),
+                step: range
+                    .step
+                    .as_ref()
+                    .map(|step| step.map_leaves_internal(map)),
             })),
             Self::Progress {
                 clamping_mode,
@@ -1604,13 +1655,15 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                     .ok_or(())?;
                 let (min, min_ty) = range.min.resolve_internal(leaf_to_output_fn)?;
                 let (max, max_ty) = range.max.resolve_internal(leaf_to_output_fn)?;
-                let ty = NumericType::add_two_types(&min_ty, &max_ty)?;
-                let value = if max <= min {
-                    min
+                let mut ty = NumericType::add_two_types(&min_ty, &max_ty)?;
+                let step = if let Some(step) = &range.step {
+                    let (value, step_ty) = step.resolve_internal(leaf_to_output_fn)?;
+                    ty = NumericType::add_two_types(&ty, &step_ty)?;
+                    Some(value)
                 } else {
-                    (min as f64 + base as f64 * (max as f64 - min as f64)) as f32
+                    None
                 };
-                Ok((value, ty))
+                Ok((random_value(base, min, max, step), ty))
             },
             Self::Progress {
                 clamping_mode,
@@ -1706,6 +1759,9 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             Self::Random(range) => {
                 range.min.map_node_internal(mapping_fn)?;
                 range.max.map_node_internal(mapping_fn)?;
+                if let Some(step) = &mut range.step {
+                    step.map_node_internal(mapping_fn)?;
+                }
             },
             Self::Progress {
                 value, start, end, ..
@@ -1823,6 +1879,9 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             Self::Random(ref mut range) => {
                 range.min.visit_depth_first_internal(f);
                 range.max.visit_depth_first_internal(f);
+                if let Some(step) = &mut range.step {
+                    step.visit_depth_first_internal(f);
+                }
             },
             Self::Progress {
                 ref mut value,
@@ -2817,11 +2876,17 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 if let Some(base) = range.base.as_number() {
                     dest.write_str("fixed ")?;
                     base.to_css(dest)?;
-                    dest.write_str(", ")?;
+                } else {
+                    range.base.to_css(dest)?;
                 }
+                dest.write_str(", ")?;
                 range.min.to_css_impl(dest, ArgumentLevel::ArgumentRoot)?;
                 dest.write_str(", ")?;
                 range.max.to_css_impl(dest, ArgumentLevel::ArgumentRoot)?;
+                if let Some(step) = &range.step {
+                    dest.write_str(", ")?;
+                    step.to_css_impl(dest, ArgumentLevel::ArgumentRoot)?;
+                }
             },
             Self::Progress {
                 clamping_mode,
@@ -3171,6 +3236,24 @@ mod moli_calc_regressions {
     }
     fn invert(node: Node) -> Node {
         Node::Invert(Box::new(node))
+    }
+
+    #[test]
+    fn random_steps_divide_the_range_into_equal_probability_bins() {
+        for (base, expected) in [(0., 10.), (0.24, 10.), (0.25, 13.), (0.5, 16.), (1., 19.)] {
+            assert_eq!(random_value(base, 10., 20., Some(3.)), expected);
+        }
+        for step in [None, Some(0.), Some(-1.), Some(f32::NEG_INFINITY)] {
+            assert_eq!(random_value(0.5, 10., 20., step), 15.);
+        }
+        assert_eq!(random_value(1., 0., 1., None), 1f32.next_down());
+        assert_eq!(random_value(1., 0., 100., Some(33.334)), 100.);
+        assert_eq!(random_value(1., 0., 100., Some(33.35)), 66.7);
+        assert_eq!(random_value(0.5, 2., 1., Some(1.)), 2.);
+        assert_eq!(random_value(0.5, 1., 2., Some(f32::INFINITY)), 1.);
+        assert!(random_value(0.5, 1., f32::INFINITY, Some(3.)).is_nan());
+        assert!(random_value(0.5, 1., f32::INFINITY, Some(f32::INFINITY)).is_nan());
+        assert!(random_value(0.5, 1., 2., Some(f32::NAN)).is_nan());
     }
 
     #[test]

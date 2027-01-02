@@ -659,12 +659,7 @@ impl<'a> Context<'a> {
             .get_or_compute(self.element_context)
     }
 
-    /// Derive the default CSS random base from a process salt and the cache
-    /// name, so recomputing a style or sampling an animation stays stable.
-    pub(crate) fn random_base(&self, index: (u16, u32)) -> f32 {
-        self.sample_random(index, true)
-    }
-
+    /// Keep the same sample across style recalculations and inherited uses.
     pub(crate) fn sample_random(&self, key: impl std::hash::Hash, element_scoped: bool) -> f32 {
         use std::hash::{BuildHasher, RandomState};
         use std::sync::LazyLock;

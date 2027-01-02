@@ -131,28 +131,11 @@ pub enum Leaf {
     Number(NoCalcNumber),
     /// A tree-counting function.
     TreeCountingFunction(TreeCountingFunction),
-    /// The base of a random range. Only its enclosing function is serialized.
-    #[css(skip)]
+    /// The random key until the element's base can be sampled.
     RandomBase(RandomBase),
 }
 
-/// A random key that becomes a number once the element is known.
-#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq, ToShmem)]
-pub enum RandomBase {
-    /// An author-provided fixed base.
-    Fixed(f32),
-    /// The element's base for this occurrence of random().
-    Auto((u16, u32)),
-}
-
-impl RandomBase {
-    pub(crate) fn sample(self, context: &computed::Context) -> f32 {
-        match self {
-            Self::Fixed(value) => value,
-            Self::Auto(index) => context.random_base(index),
-        }
-    }
-}
+pub use super::random::RandomBase;
 
 impl ToTyped for Leaf {
     fn to_typed(&self, dest: &mut dyn crate::typed_om::TypedValueSink) -> Result<(), ()> {
@@ -467,7 +450,8 @@ impl generic::CalcNodeLeaf for Leaf {
             Self::Frequency(Hertz(value)) | Self::Flex(Flex(value)) => value,
             Self::Angle(ref a) => a.degrees(),
             Self::Time(ref t) => t.seconds(),
-            Self::ColorComponent(_) | Self::TreeCountingFunction(_) | Self::RandomBase(_) => {
+            Self::RandomBase(ref base) => base.fixed_value()?,
+            Self::ColorComponent(_) | Self::TreeCountingFunction(_) => {
                 return None;
             },
         })
@@ -613,8 +597,7 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Percentage(_)
             | Leaf::ColorComponent(_)
             | Leaf::TreeCountingFunction(_) => None,
-            Leaf::RandomBase(RandomBase::Fixed(value)) => Some(value),
-            Leaf::RandomBase(RandomBase::Auto(_)) => None,
+            Leaf::RandomBase(ref base) => base.fixed_value(),
             Leaf::Number(n) => Some(n.value()),
         }
     }
@@ -1212,33 +1195,45 @@ impl CalcNode {
             match function {
                 MathFunction::Calc => Self::parse_argument(context, input, flags),
                 MathFunction::Random => {
-                    let fixed = if input
-                        .try_parse(|p| p.expect_ident_matching("fixed"))
-                        .is_ok()
-                    {
-                        let base = input.expect_number()?;
-                        input.expect_comma()?;
-                        Some(base.clamp(0.0, 1.0))
-                    } else {
-                        if !context.has_element_context() {
-                            return Err(ParseError::unexpected_token());
-                        }
-                        if input.try_parse(|p| p.expect_ident_matching("auto")).is_ok() {
+                    let (property, previous) = context.random_index.get();
+                    let index = previous + 1;
+                    context.random_index.set((property, index));
+                    let scoped = context.random_scope.map(|scope| scope.name());
+                    let property = scoped.as_deref().unwrap_or(property);
+                    let base = input
+                        .try_parse(|input| -> Result<_, ParseError> {
+                            let key = input
+                                .parse_until_before(cssparser::Delimiter::Comma, |input| {
+                                    RandomBase::parse(context, input, property, index, false)
+                                })?;
                             input.expect_comma()?;
-                        }
-                        None
-                    };
-                    let index = context.random_index.get();
-                    context.random_index.set((index.0, index.1 + 1));
+                            Ok(key)
+                        })
+                        .unwrap_or_else(|_| RandomBase::automatic(property, index, false));
+                    if matches!(base, RandomBase::Cached(_))
+                        && (!context.has_element_context()
+                            || context.parsing_mode.contains(
+                                style_traits::ParsingMode::DISALLOW_COMPUTATIONALLY_DEPENDENT,
+                            ))
+                    {
+                        return Err(ParseError::unexpected_token());
+                    }
                     let min = Self::parse_argument(context, input, flags)?;
                     input.expect_comma()?;
                     let max = Self::parse_argument(context, input, flags)?;
                     require_consistent_type!(min, max);
-                    let base = fixed.map_or(RandomBase::Auto(index), RandomBase::Fixed);
+                    let step = if input.try_parse(|p| p.expect_comma()).is_ok() {
+                        let step = Self::parse_argument(context, input, flags)?;
+                        require_consistent_type!(min, step);
+                        Some(step)
+                    } else {
+                        None
+                    };
                     Ok(Self::Random(Box::new(generic::GenericRandomRange {
                         base: Leaf::RandomBase(base),
                         min,
                         max,
+                        step,
                     })))
                 },
                 MathFunction::Clamp => {

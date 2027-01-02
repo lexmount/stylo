@@ -1160,7 +1160,7 @@ impl PropertyDeclaration {
             },
             PropertyId::NonCustom(id) => id,
         };
-        context.random_index.set((non_custom_id.0, 0));
+        context.random_index.set((non_custom_id.name(), 0));
         let legacy_mask_composite = non_custom_id.is_legacy_mask_composite();
         let alias_context;
         let context = if context.legacy_mask_composite != legacy_mask_composite {
@@ -1893,14 +1893,18 @@ impl UnparsedValue {
             }
         }
 
+        let property = self
+            .from_shorthand
+            .map_or_else(|| longhand_id.name(), |id| id.name());
         let SubstitutionResult { css, attr_taint } =
-            match custom_properties::substitute_with_property_lookup(
+            match custom_properties::substitute_for_property(
                 &self.variable_value,
                 substitution_functions,
                 stylist,
                 computed_context,
                 attribute_tracker,
                 lookup,
+                Some(property),
             ) {
                 Ok(css) => css,
                 Err(..) => return invalid_at_computed_value_time(),
@@ -1928,6 +1932,7 @@ impl UnparsedValue {
             attr_taint,
         );
         context.legacy_mask_composite = self.legacy_mask_composite;
+        context.random_index.set((property, 0));
 
         let mut input = Parser::new(&css);
         input.skip_whitespace();

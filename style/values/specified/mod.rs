@@ -198,6 +198,7 @@ pub mod page;
 pub mod param;
 pub mod percentage;
 pub mod position;
+pub mod random;
 pub mod ratio;
 pub mod rect;
 pub mod resolution;

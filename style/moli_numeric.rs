@@ -495,6 +495,8 @@ mod tests {
 
         for value in [
             "random(2px, 200px)",
+            "random(1px, 2px, 3px)",
+            "random(--range, 1em, 2rem, 1px)",
             "random(fixed .5, 1em, 2rem)",
             "random(1px, 2px) + random(3px, 4px)",
         ] {
@@ -502,7 +504,12 @@ mod tests {
             range.simplify_and_sort();
             assert!(range.resolve().is_err(), "{value}");
         }
-        for value in ["random(1px)", "random(1s, 2px)", "random(1px, 2px, 3px)"] {
+        for value in [
+            "random(1px)",
+            "random(1s, 2px)",
+            "random(1px, 2px, 3s)",
+            "random(1px, 2px, 3px, 4px)",
+        ] {
             assert!(parse_stylo_numeric_node(value, CalcUnits::LENGTH).is_none());
         }
     }

@@ -6,9 +6,7 @@
 //! <https://drafts.csswg.org/css-values-5/#funcdef-random-item>
 
 use super::*;
-use crate::parser::Parse;
-use crate::values::computed::ToComputedValue;
-use crate::values::specified::Number;
+use crate::values::specified::random::RandomBase;
 
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
 pub(crate) struct RandomItem {
@@ -78,64 +76,19 @@ impl RandomItem {
             None,
             None,
         )?;
+        let parser = ident_function_parser_context(&self.key().url_data);
         let base = Parser::new(&key.css)
-            .parse_entirely(|input| self.parse_key(input, context))
-            .map_err(|_| ())?;
+            .parse_entirely(|input| {
+                RandomBase::parse(&parser, input, self.property.as_ref(), self.index, true)
+            })
+            .map_err(|_| ())?
+            .sample(context);
         let options = &self.arguments[1..];
         let index = (base * options.len() as f32) as usize;
         Ok((
             &options[index.min(options.len() - 1)].value,
             key.attr_tainted,
         ))
-    }
-
-    fn parse_key(
-        &self,
-        input: &mut Parser,
-        context: &computed::Context,
-    ) -> Result<f32, ParseError> {
-        if input
-            .try_parse(|p| p.expect_ident_matching("fixed"))
-            .is_ok()
-        {
-            let parser = ident_function_parser_context(&self.key().url_data);
-            let number = Number::parse(&parser, input)?;
-            let base = number.to_computed_value(context);
-            if number.as_calc().is_none() && !(0.0..=1.0).contains(&base) {
-                return Err(ParseError::unexpected_token());
-            }
-            return Ok(base.clamp(0., 1.));
-        }
-
-        let indexed_name = || Atom::from(format!("ua-{}-{}", self.property, self.index));
-        let mut name = None;
-        let mut scope = None;
-        let mut element_scoped = false;
-        if input.try_parse(|p| p.expect_ident_matching("auto")).is_ok() {
-            element_scoped = true;
-            scope = Some(indexed_name());
-        } else {
-            while !input.is_exhausted() {
-                let ident = input.expect_ident()?;
-                if name.is_none() && ident.starts_with("--") {
-                    name = Some(Atom::from(ident.as_ref()));
-                } else if !element_scoped && ident.eq_ignore_ascii_case("element-scoped") {
-                    element_scoped = true;
-                } else if scope.is_none() && ident.eq_ignore_ascii_case("property-scoped") {
-                    scope = Some(Atom::from(format!("ua-{}", self.property)));
-                } else if scope.is_none() && ident.eq_ignore_ascii_case("property-index-scoped") {
-                    scope = Some(indexed_name());
-                } else if scope.is_none() && ident.starts_with("ua-") {
-                    scope = Some(Atom::from(ident.as_ref()));
-                } else {
-                    return Err(ParseError::unexpected_token());
-                }
-            }
-            if !element_scoped && name.is_none() && scope.is_none() {
-                return Err(ParseError::unexpected_token());
-            }
-        }
-        Ok(context.sample_random((name, scope), element_scoped))
     }
 }
 

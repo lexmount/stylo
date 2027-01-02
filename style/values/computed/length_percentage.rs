@@ -827,7 +827,7 @@ impl specified::CalcLengthPercentage {
             Leaf::ColorComponent(..) | Leaf::Frequency(..) | Leaf::Flex(..) => {
                 unreachable!("Not part of the length-percentage grammar")
             },
-            Leaf::RandomBase(base) => ComputedLeaf::Number(base.sample(context)),
+            Leaf::RandomBase(ref base) => ComputedLeaf::Number(base.sample(context)),
             Leaf::TreeCountingFunction(t) => {
                 ComputedLeaf::Number(t.to_computed_value(context) as f32)
             },
