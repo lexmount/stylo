@@ -16,7 +16,9 @@ use super::specified;
 use super::{CSSFloat, CSSInteger};
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::{QuirksMode, TreeCountingCaches};
-use crate::custom_properties::{ComputedCustomProperties, Name, VariableValue};
+use crate::custom_properties::{
+    ComputedCustomProperties, Name, ReferenceFlags, SingleNonCustomReference, VariableValue,
+};
 use crate::derives::*;
 use crate::device::Device;
 use crate::dom::AttributeTracker;
@@ -25,7 +27,7 @@ use crate::dom::ElementContext;
 use crate::font_metrics::{FontMetrics, FontMetricsOrientation};
 #[cfg(feature = "gecko")]
 use crate::properties;
-use crate::properties::{ComputedValues, CustomDeclaration, StyleBuilder};
+use crate::properties::{ComputedValues, CustomDeclaration, PrioritaryPropertyIdSet, StyleBuilder};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
 use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
 use crate::rule_cache::RuleCacheConditions;
@@ -241,9 +243,16 @@ pub(crate) struct FunctionCallerBindings<'a> {
     pub(crate) probe: &'a FunctionDependencyProbe,
 }
 
+pub(crate) enum FunctionDependency {
+    Binding(Name),
+    NonCustom(SingleNonCustomReference),
+}
+
 pub(crate) struct FunctionDependencyProbe {
     pub(crate) property: Name,
-    pub(crate) pending: RefCell<Option<Name>>,
+    pub(crate) resolved: PrioritaryPropertyIdSet,
+    pub(crate) is_root: bool,
+    pub(crate) pending: RefCell<Option<FunctionDependency>>,
 }
 
 #[derive(Clone, Copy)]
@@ -290,7 +299,7 @@ impl FunctionScope<'_> {
         }
         let mut pending = bindings.probe.pending.borrow_mut();
         if pending.is_none() {
-            *pending = Some(name.clone());
+            *pending = Some(FunctionDependency::Binding(name.clone()));
         }
         true
     }
@@ -310,8 +319,8 @@ pub struct Context<'a> {
     /// Inline types of private properties and mixin parameters on this element.
     pub(crate) local_registrations: Option<Box<PrecomputedHashMap<Name, &'a PropertyDescriptors>>>,
 
-    /// An inherited binding needed to evaluate a function during this cascade.
-    pub(crate) pending_function_binding: Option<FunctionDependencyProbe>,
+    /// A dependency discovered while evaluating a custom function during the cascade.
+    pub(crate) function_dependency_probe: Option<FunctionDependencyProbe>,
 
     /// Resolve a custom function at the scope of a cascading declaration.
     pub(crate) resolve_style_function: Option<&'a ResolveStyleFunction<'a>>,
@@ -377,6 +386,32 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    pub(crate) fn has_pending_function_dependency(&self) -> bool {
+        self.function_dependency_probe
+            .as_ref()
+            .is_some_and(|probe| probe.pending.borrow().is_some())
+    }
+
+    /// A function body can introduce units absent from the calling declaration.
+    /// Only record units we actually compute, so unused defaults cannot create cycles.
+    pub(crate) fn note_function_font_unit(&self, unit: specified::length::LengthUnit) {
+        let Some(probe) = self.function_dependency_probe.as_ref().or_else(|| {
+            self.function_scope?
+                .caller_bindings
+                .map(|bindings| bindings.probe)
+        }) else {
+            return;
+        };
+        ReferenceFlags::from_unit(unit.as_str()).for_each_non_custom(probe.is_root, |reference| {
+            if !probe.resolved.contains(reference.to_prioritary_id()) {
+                probe
+                    .pending
+                    .borrow_mut()
+                    .get_or_insert(FunctionDependency::NonCustom(reference));
+            }
+        });
+    }
+
     /// Lazily evaluate the container size query, returning the result.
     pub fn get_container_size_query(&self) -> ContainerSizeQueryResult {
         let mut resolved = self.container_size_query.borrow_mut();
@@ -428,7 +463,7 @@ impl<'a> Context<'a> {
             builder: StyleBuilder::for_inheritance(device, None, None, None),
             function_scope: None,
             local_registrations: None,
-            pending_function_binding: None,
+            function_dependency_probe: None,
             resolve_style_function: None,
             cached_system_font: None,
             in_media_query: true,
@@ -474,7 +509,7 @@ impl<'a> Context<'a> {
             builder: StyleBuilder::for_inheritance(device, stylist, style, None),
             function_scope: None,
             local_registrations: None,
-            pending_function_binding: None,
+            function_dependency_probe: None,
             resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
@@ -514,7 +549,7 @@ impl<'a> Context<'a> {
             builder,
             function_scope: None,
             local_registrations: None,
-            pending_function_binding: None,
+            function_dependency_probe: None,
             resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
@@ -551,7 +586,7 @@ impl<'a> Context<'a> {
             builder,
             function_scope: None,
             local_registrations: None,
-            pending_function_binding: None,
+            function_dependency_probe: None,
             resolve_style_function: None,
             cached_system_font: None,
             in_media_query: false,
@@ -579,7 +614,7 @@ impl<'a> Context<'a> {
             builder: StyleBuilder::new(stylist.device(), Some(stylist), None, None, None, false),
             function_scope: None,
             local_registrations: None,
-            pending_function_binding: None,
+            function_dependency_probe: None,
             resolve_style_function: None,
             cached_system_font: None,
             // Because font-relative values are disallowed in @property initial values, we do not

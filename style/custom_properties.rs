@@ -807,7 +807,7 @@ impl ReferenceFlags {
         }
     }
 
-    fn from_unit(value: &CowRcStr) -> Self {
+    pub(crate) fn from_unit(value: &str) -> Self {
         // For registered properties, any reference to font-relative dimensions
         // make it dependent on font-related properties.
         // TODO(dshin): When we unit algebra gets implemented and handled -
@@ -2425,11 +2425,7 @@ fn substitute_and_apply(
     if traversal.deferred {
         return None;
     }
-    if context
-        .pending_function_binding
-        .as_ref()
-        .is_some_and(|probe| probe.pending.borrow().is_some())
-    {
+    if context.has_pending_function_dependency() {
         // The caller must visit the newly discovered dependency before applying a result.
         return None;
     }
@@ -2533,7 +2529,12 @@ fn substitute_and_apply(
 
     match kind {
         SubstitutionFunctionKind::Var => {
-            let value = match substitution.into_value(Some(name), url_data, registration, context) {
+            let value = substitution.into_value(Some(name), url_data, registration, context);
+            // An untyped function result only resolves its units here.
+            if context.has_pending_function_dependency() {
+                return None;
+            }
+            let value = match value {
                 Ok(v) => v,
                 Err(()) => {
                     handle_invalid_at_computed_value_time(name, registration, context);

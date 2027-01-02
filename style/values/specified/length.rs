@@ -761,6 +761,7 @@ impl NoCalcLength {
             .builder
             .add_flags(ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS);
 
+        context.note_function_font_unit(self.unit);
         let reference_font_size = base_size.resolve(context);
         let length = self.value;
         match self.unit {

@@ -1234,7 +1234,7 @@ fn compute_cascaded_custom_function<E: TElement>(
         stylist,
         element,
         caller_style: FunctionCallerStyle::Cascading(&caller.builder),
-        caller_bindings: caller.pending_function_binding.as_ref().map(|probe| {
+        caller_bindings: caller.function_dependency_probe.as_ref().map(|probe| {
             computed::FunctionCallerBindings {
                 values: bindings,
                 probe,
@@ -3764,14 +3764,16 @@ fn substitute_all(
                 {
                     context.computed_context.scope = candidate.priority.cascade_level();
                 }
-                let track_caller_bindings = kind == SubstitutionFunctionKind::Var
+                let track_function_dependencies = kind == SubstitutionFunctionKind::Var
                     && value.references.flags.contains(ReferenceFlags::FUNCTION)
                     && context.computed_context.function_scope.is_none();
                 let revert_kind = loop {
-                    if track_caller_bindings {
-                        context.computed_context.pending_function_binding =
+                    if track_function_dependencies {
+                        context.computed_context.function_dependency_probe =
                             Some(computed::FunctionDependencyProbe {
                                 property: name.clone(),
+                                resolved: context.cascade.ensured_prioritary,
+                                is_root,
                                 pending: RefCell::new(None),
                             });
                     }
@@ -3785,15 +3787,21 @@ fn substitute_all(
                     );
                     let pending = context
                         .computed_context
-                        .pending_function_binding
+                        .function_dependency_probe
                         .take()
                         .and_then(|probe| probe.pending.into_inner());
                     let Some(pending) = pending else {
                         break revert;
                     };
                     context.computed_context.scope = previous_scope;
+                    let dependency = match pending {
+                        computed::FunctionDependency::Binding(name) => VarType::Custom(name),
+                        computed::FunctionDependency::NonCustom(reference) => {
+                            VarType::NonCustom(reference)
+                        },
+                    };
                     if visit_link(
-                        VarType::Custom(pending),
+                        dependency,
                         index,
                         references_from_non_custom_properties,
                         context,
