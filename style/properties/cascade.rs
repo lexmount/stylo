@@ -2931,10 +2931,8 @@ impl<'a> Cascade<'a> {
                     refs_stack.push(&argument.references);
                     continue;
                 }
-                if let custom_properties::SubstitutionFunctionName::Conditional(function) =
-                    &next.name
-                {
-                    refs_stack.extend(function.arguments().map(|arg| &arg.value.references));
+                if let Some(arguments) = next.name.branch_arguments() {
+                    refs_stack.extend(arguments.map(|arg| &arg.value.references));
                     continue;
                 }
                 let Some(name) = next.name.as_static_name() else {
@@ -3213,7 +3211,13 @@ fn substitute_all(
                     }
                     break 'primary false;
                 }
-                if let Some(argument) = next.argument_value() {
+                let first_argument = match &next.name {
+                    custom_properties::SubstitutionFunctionName::RandomItem(function) => {
+                        Some(function.key())
+                    },
+                    _ => next.argument_value(),
+                };
+                if let Some(argument) = first_argument {
                     // The first argument is evaluated before looking up the name.
                     // Its dependencies belong to the current node, so they can cycle
                     // back through the referenced value.
@@ -3235,8 +3239,11 @@ fn substitute_all(
                         break 'primary false;
                     }
                     *non_custom_references |= argument_references;
-                    if next.substitution_kind == SubstitutionFunctionKind::Ident {
-                        // ident() evaluates math during substitution, including in otherwise
+                    if matches!(
+                        next.substitution_kind,
+                        SubstitutionFunctionKind::Ident | SubstitutionFunctionKind::RandomItem
+                    ) {
+                        // ident() and random-item() evaluate math in their first argument even in
                         // untyped properties whose font-relative units would remain tokens.
                         argument_references.for_each_non_custom(
                             context.computed_context.is_root_element(),
@@ -3252,6 +3259,20 @@ fn substitute_all(
                                 );
                             },
                         );
+                        if !in_cycle
+                            && let custom_properties::SubstitutionFunctionName::RandomItem(function) =
+                                &next.name
+                            && let Ok((item, _)) = function.select(
+                                context.map(),
+                                context.stylist,
+                                context.computed_context,
+                                attribute_tracker,
+                                &mut custom_properties::SubstitutionTraversal::default(),
+                            )
+                        {
+                            *non_custom_references |= item.references.flags;
+                            refs_stack.push(item.references.refs.iter());
+                        }
                         break 'primary false;
                     }
                 }
@@ -3344,6 +3365,7 @@ fn substitute_all(
                     | SubstitutionFunctionKind::Inherit
                     | SubstitutionFunctionKind::Ident
                     | SubstitutionFunctionKind::If
+                    | SubstitutionFunctionKind::RandomItem
                     | SubstitutionFunctionKind::Function => {
                         unreachable!("Handled above")
                     },

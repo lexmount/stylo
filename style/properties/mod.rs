@@ -904,6 +904,8 @@ pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &[
     "ident",
     #[cfg(feature = "moli")]
     "if",
+    #[cfg(feature = "moli")]
+    "random-item",
 ];
 
 fn parse_non_custom_property_declaration_value_into(
@@ -978,12 +980,13 @@ fn parse_non_custom_property_declaration_value_into(
         return parsed;
     }
     input.reset(start);
-    let namespaces = Some(&context.namespaces.prefixes);
-    let value = if track_functions {
-        custom_properties::VariableValue::parse_function_value(input, namespaces, context.url_data)
-    } else {
-        custom_properties::VariableValue::parse(input, namespaces, context.url_data)
-    };
+    let source = PropertyId::NonCustom(id.map_or_else(Into::into, Into::into));
+    let value = custom_properties::VariableValue::parse_for_property(
+        input,
+        context,
+        &source,
+        track_functions,
+    );
     if !saw_arbitrary_substitution_functions
         && !value
             .as_ref()
@@ -1136,29 +1139,21 @@ impl PropertyDeclaration {
 
         let start = input.state();
         let non_custom_id = match id {
-            PropertyId::Custom(property_name) => {
+            PropertyId::Custom(ref property_name) => {
                 let value = match input.try_parse(CSSWideKeyword::parse) {
                     Ok(keyword) => CustomDeclarationValue::CSSWideKeyword(keyword),
                     Err(()) => {
-                        let namespaces = Some(&context.namespaces.prefixes);
-                        let value = if cfg!(feature = "moli") {
-                            custom_properties::VariableValue::parse_function_value(
-                                input,
-                                namespaces,
-                                context.url_data,
-                            )
-                        } else {
-                            custom_properties::VariableValue::parse(
-                                input,
-                                namespaces,
-                                context.url_data,
-                            )
-                        }?;
+                        let value = custom_properties::VariableValue::parse_for_property(
+                            input,
+                            context,
+                            &id,
+                            cfg!(feature = "moli"),
+                        )?;
                         CustomDeclarationValue::Unparsed(Arc::new(value))
                     },
                 };
                 declarations.push(PropertyDeclaration::Custom(CustomDeclaration {
-                    name: property_name,
+                    name: property_name.clone(),
                     value,
                 }));
                 return Ok(());

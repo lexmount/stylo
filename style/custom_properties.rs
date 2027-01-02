@@ -49,8 +49,10 @@ use thin_vec::ThinVec;
 
 pub(crate) mod conditional;
 pub(crate) mod mixins;
+mod random_item;
 
-use self::conditional::IfFunction;
+use self::conditional::{BranchArgument, IfFunction};
+use self::random_item::RandomItem;
 
 /// The environment from which to get `env` function values.
 ///
@@ -326,6 +328,7 @@ pub(crate) enum SubstitutionFunctionName {
     Unparsed(Box<UnparsedSubstitutionArgument>),
     Function(Atom, Box<UnparsedSubstitutionArgument>),
     Conditional(Box<IfFunction>),
+    RandomItem(Box<RandomItem>),
     Invalid,
 }
 
@@ -374,7 +377,11 @@ impl SubstitutionFunctionName {
                 let ident = function.to_computed_ident(context);
                 custom_property_name_from_ident(ident.0.as_ref())
             },
-            Self::Unparsed(_) | Self::Function(..) | Self::Conditional(_) | Self::Invalid => None,
+            Self::Unparsed(_)
+            | Self::Function(..)
+            | Self::Conditional(_)
+            | Self::RandomItem(_)
+            | Self::Invalid => None,
         }
     }
 
@@ -392,7 +399,19 @@ impl SubstitutionFunctionName {
                 })
                 .map_err(|_| ())?
                 .to_css_string_for_reification(),
-            Self::Function(..) | Self::Conditional(_) | Self::Invalid => Err(()),
+            Self::Function(..) | Self::Conditional(_) | Self::RandomItem(_) | Self::Invalid => {
+                Err(())
+            },
+        }
+    }
+
+    // Parsing, invalidation and Typed OM need every branch in source order.
+    // Cycle detection and substitution only evaluate the selected branch.
+    pub(crate) fn branch_arguments(&self) -> Option<impl Iterator<Item = &BranchArgument>> {
+        match self {
+            Self::Conditional(function) => Some(itertools::Either::Left(function.arguments())),
+            Self::RandomItem(function) => Some(itertools::Either::Right(function.arguments.iter())),
+            _ => None,
         }
     }
 
@@ -505,8 +524,8 @@ fn reify_variable_references(
 ) -> Result<(), ()> {
     for reference in &references.refs {
         let start = offset + reference.start;
-        if let SubstitutionFunctionName::Conditional(function) = &reference.name {
-            for argument in function.arguments() {
+        if let Some(arguments) = reference.name.branch_arguments() {
+            for argument in arguments {
                 reify_variable_references(
                     css,
                     &argument.value.references,
@@ -752,9 +771,11 @@ bitflags! {
         const IDENT = 1 << 10;
         /// At least one inline conditional can read styles or select a branch.
         const IF = 1 << 11;
+        /// At least one random-item() reference.
+        const RANDOM_ITEM = 1 << 12;
         /// References whose values may depend on the element's attributes or custom properties.
         const CASCADE_DEPENDENCIES =
-            Self::ATTR.0 | Self::VAR.0 | Self::INHERIT.0 | Self::FUNCTION.0 | Self::IDENT.0 | Self::IF.0;
+            Self::ATTR.0 | Self::VAR.0 | Self::INHERIT.0 | Self::FUNCTION.0 | Self::IDENT.0 | Self::IF.0 | Self::RANDOM_ITEM.0;
     }
 }
 
@@ -875,6 +896,8 @@ pub enum SubstitutionFunctionKind {
     Ident,
     /// An inline conditional substitution.
     If,
+    /// An item selected at computed-value time.
+    RandomItem,
     /// A named function defined by `@function`.
     Function,
 }
@@ -889,6 +912,7 @@ impl SubstitutionFunctionKind {
             "inherit" => Ok(Self::Inherit),
             "ident" => cfg!(feature = "moli").then_some(Self::Ident).ok_or(()),
             "if" => cfg!(feature = "moli").then_some(Self::If).ok_or(()),
+            "random-item" => cfg!(feature = "moli").then_some(Self::RandomItem).ok_or(()),
             _ => Err(()),
         }
     }
@@ -1194,6 +1218,7 @@ impl References {
             SubstitutionFunctionKind::Var => self.flags.insert(ReferenceFlags::VAR),
             SubstitutionFunctionKind::Inherit => self.flags.insert(ReferenceFlags::INHERIT),
             SubstitutionFunctionKind::If => self.flags.insert(ReferenceFlags::IF),
+            SubstitutionFunctionKind::RandomItem => self.flags.insert(ReferenceFlags::RANDOM_ITEM),
             SubstitutionFunctionKind::Ident => self.flags.insert(ReferenceFlags::IDENT),
             SubstitutionFunctionKind::Function => self.flags.insert(ReferenceFlags::FUNCTION),
             SubstitutionFunctionKind::Env => self.flags.insert(ReferenceFlags::ENV),
@@ -1227,16 +1252,19 @@ impl ReferenceFlags {
 }
 
 #[derive(Default)]
-struct ValueEndRecovery {
+struct ValueEndRecovery<'a> {
+    // Nested arguments share the declaration's source property and source-order counter.
+    random_scope: Option<(&'a crate::properties::PropertyId, &'a std::cell::Cell<u32>)>,
     suffix: String,
     drop_trailing_backslash: bool,
     track_custom_functions: bool,
 }
 
-impl ValueEndRecovery {
+impl ValueEndRecovery<'_> {
     fn for_nested_value(&self) -> Self {
         Self {
             track_custom_functions: self.track_custom_functions,
+            random_scope: self.random_scope,
             ..Self::default()
         }
     }
@@ -1400,6 +1428,26 @@ impl VariableValue {
         )
     }
 
+    pub(crate) fn parse_for_property(
+        input: &mut Parser,
+        context: &ParserContext,
+        property: &crate::properties::PropertyId,
+        track_custom_functions: bool,
+    ) -> Result<Self, ParseError> {
+        let index = std::cell::Cell::new(0);
+        let mut recovery = ValueEndRecovery {
+            track_custom_functions,
+            random_scope: Some((property, &index)),
+            ..Default::default()
+        };
+        Self::parse_with_recovery(
+            input,
+            Some(&context.namespaces.prefixes),
+            context.url_data,
+            &mut recovery,
+        )
+    }
+
     /// Parse a descriptor or argument in a custom function evaluation.
     pub(crate) fn parse_function_value(
         input: &mut Parser,
@@ -1548,6 +1596,9 @@ impl VariableValue {
                 if let Some(argument) = reference.argument_value() {
                     pending.push(&argument.references);
                 }
+                if let Some(arguments) = reference.name.branch_arguments() {
+                    pending.extend(arguments.map(|arg| &arg.value.references));
+                }
                 if let Some(fallback) = &reference.fallback {
                     pending.push(&fallback.references);
                 }
@@ -1575,8 +1626,8 @@ impl VariableValue {
                     dynamic |= reference.substitution_kind == SubstitutionFunctionKind::Attr;
                     stack.push(&argument.references);
                 }
-                if let SubstitutionFunctionName::Conditional(function) = &reference.name {
-                    stack.extend(function.arguments().map(|arg| &arg.value.references));
+                if let Some(arguments) = reference.name.branch_arguments() {
+                    stack.extend(arguments.map(|arg| &arg.value.references));
                 }
                 if reference.substitution_kind != SubstitutionFunctionKind::Attr {
                     continue;
@@ -1653,6 +1704,7 @@ fn parse_substitution_name(
         },
         SubstitutionFunctionKind::Ident
         | SubstitutionFunctionKind::If
+        | SubstitutionFunctionKind::RandomItem
         | SubstitutionFunctionKind::Function => {
             unreachable!("The function does not take a lookup name")
         },
@@ -1943,16 +1995,34 @@ fn parse_declaration_value_block(
                 if let Some(substitution_kind) = substitution_kind {
                     let (name, attribute_data, fallback, inner_end) =
                         input.parse_nested_block(|input| {
-                            if substitution_kind == SubstitutionFunctionKind::If {
-                                let function = IfFunction::parse(
-                                    input,
-                                    token_start,
-                                    namespaces,
-                                    url_data,
-                                    end_recovery,
-                                )?;
+                            let branch = match substitution_kind {
+                                SubstitutionFunctionKind::If => {
+                                    Some(SubstitutionFunctionName::Conditional(Box::new(
+                                        IfFunction::parse(
+                                            input,
+                                            token_start,
+                                            namespaces,
+                                            url_data,
+                                            end_recovery,
+                                        )?,
+                                    )))
+                                },
+                                SubstitutionFunctionKind::RandomItem => {
+                                    Some(SubstitutionFunctionName::RandomItem(Box::new(
+                                        RandomItem::parse(
+                                            input,
+                                            token_start,
+                                            namespaces,
+                                            url_data,
+                                            end_recovery,
+                                        )?,
+                                    )))
+                                },
+                                _ => None,
+                            };
+                            if let Some(name) = branch {
                                 return Ok((
-                                    SubstitutionFunctionName::Conditional(Box::new(function)),
+                                    name,
                                     AttributeData::default(),
                                     None,
                                     input.position(),
@@ -1998,8 +2068,8 @@ fn parse_declaration_value_block(
                     if let Some(argument) = name.argument_value() {
                         references.flags |= argument.references.flags;
                     }
-                    if let SubstitutionFunctionName::Conditional(function) = &name {
-                        for argument in function.arguments() {
+                    if let Some(arguments) = name.branch_arguments() {
+                        for argument in arguments {
                             references.flags |=
                                 argument.value.references.flags & !ReferenceFlags::NON_CUSTOM;
                         }
@@ -2473,6 +2543,7 @@ fn substitute_and_apply(
         | SubstitutionFunctionKind::Inherit
         | SubstitutionFunctionKind::Ident
         | SubstitutionFunctionKind::If
+        | SubstitutionFunctionKind::RandomItem
         | SubstitutionFunctionKind::Function => {
             unreachable!("Only custom properties and attributes have cascade entries")
         },
@@ -2839,6 +2910,27 @@ fn substitute_one_reference<'a>(
     attribute_tracker: &mut AttributeTracker,
     traversal: &mut SubstitutionTraversal,
 ) -> Result<Substitution<'a>, ()> {
+    if let SubstitutionFunctionName::RandomItem(function) = &reference.name {
+        let (item, tainted) = function.select(
+            substitution_functions,
+            stylist,
+            computed_context,
+            attribute_tracker,
+            traversal,
+        )?;
+        let mut result = substitute_internal(
+            item,
+            substitution_functions,
+            stylist,
+            computed_context,
+            attribute_tracker,
+            traversal,
+            None,
+            None,
+        )?;
+        result.attr_tainted |= tainted;
+        return Ok(result);
+    }
     if let SubstitutionFunctionName::Conditional(function) = &reference.name {
         return function.substitute(
             substitution_functions,
@@ -3061,6 +3153,7 @@ fn substitute_one_reference<'a>(
         (
             SubstitutionFunctionKind::Ident
             | SubstitutionFunctionKind::If
+            | SubstitutionFunctionKind::RandomItem
             | SubstitutionFunctionKind::Function,
             _,
         ) => {

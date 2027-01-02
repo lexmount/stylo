@@ -17,12 +17,12 @@ pub(crate) struct IfFunction {
 
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
 pub(crate) struct IfBranch {
-    pub(crate) condition: IfArgument,
-    pub(crate) result: IfArgument,
+    pub(crate) condition: BranchArgument,
+    pub(crate) result: BranchArgument,
 }
 
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
-pub(crate) struct IfArgument {
+pub(crate) struct BranchArgument {
     pub(crate) value: VariableValue,
     pub(super) offset: usize,
 }
@@ -37,7 +37,7 @@ impl IfFunction {
     ) -> Result<Self, ParseError> {
         let mut branches = Vec::new();
         loop {
-            let condition = IfArgument::parse_condition(
+            let condition = BranchArgument::parse_condition(
                 input,
                 function_start,
                 namespaces,
@@ -47,7 +47,7 @@ impl IfFunction {
             if Parser::new(&condition.value.css).is_exhausted() {
                 return Err(ParseError::unexpected_token());
             }
-            let result = IfArgument::parse_result(
+            let result = BranchArgument::parse_result(
                 input,
                 function_start,
                 namespaces,
@@ -74,7 +74,7 @@ impl IfFunction {
         })
     }
 
-    pub(crate) fn arguments(&self) -> impl Iterator<Item = &IfArgument> {
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = &BranchArgument> {
         self.branches
             .iter()
             .flat_map(|branch| [&branch.condition, &branch.result])
@@ -228,7 +228,7 @@ impl IfFunction {
     }
 }
 
-impl IfArgument {
+impl BranchArgument {
     fn parse_condition(
         input: &mut Parser,
         function_start: SourcePosition,
@@ -270,7 +270,7 @@ impl IfArgument {
         })
     }
 
-    fn parse_result(
+    pub(super) fn parse_result(
         input: &mut Parser,
         function_start: SourcePosition,
         namespaces: Option<&FxHashMap<Prefix, Namespace>>,

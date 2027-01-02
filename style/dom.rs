@@ -1048,6 +1048,11 @@ pub trait ElementContext {
     /// Opaque handle to the element.
     fn opaque_element(&self) -> Option<OpaqueElement>;
 
+    /// Document whose random values are shared by named keys.
+    fn opaque_document(&self) -> Option<OpaqueNode> {
+        None
+    }
+
     /// Opaque handle to the element's parent node.
     fn opaque_parent(&self) -> Option<OpaqueNode>;
 
@@ -1063,6 +1068,10 @@ pub trait ElementContext {
 impl<T: TElement> ElementContext for T {
     fn opaque_element(&self) -> Option<OpaqueElement> {
         Some(self.opaque())
+    }
+
+    fn opaque_document(&self) -> Option<OpaqueNode> {
+        Some(self.as_node().owner_doc().as_node().opaque())
     }
 
     fn opaque_parent(&self) -> Option<OpaqueNode> {

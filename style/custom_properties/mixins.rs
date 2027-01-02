@@ -237,6 +237,11 @@ impl Bindings {
                         *name = bound.clone();
                     }
                 },
+                SubstitutionFunctionName::RandomItem(function) => {
+                    for argument in &mut function.arguments {
+                        self.bind_references(&mut argument.value.references);
+                    }
+                },
                 SubstitutionFunctionName::Conditional(conditional) => {
                     for branch in &mut conditional.branches {
                         self.bind_references(&mut branch.condition.value.references);
