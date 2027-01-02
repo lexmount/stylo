@@ -108,9 +108,7 @@ impl fmt::Debug for EagerPseudoArray {
     }
 }
 
-// Can't use [None; EAGER_PSEUDO_COUNT] here because it complains
-// about Copy not being implemented for our Arc type.
-const EMPTY_PSEUDO_ARRAY: &'static EagerPseudoArrayInner = &[None, None, None, None, None, None];
+const EMPTY_PSEUDO_ARRAY: &'static EagerPseudoArrayInner = &[const { None }; EAGER_PSEUDO_COUNT];
 
 impl EagerPseudoStyles {
     /// Returns whether there are any pseudo styles.
@@ -185,6 +183,17 @@ impl ElementStyles {
     /// Returns the primary style.  Panic if no style available.
     pub fn primary(&self) -> &Arc<ComputedValues> {
         self.primary.as_ref().unwrap()
+    }
+
+    /// Select the same inheritance source for cascading and style sharing.
+    pub(crate) fn inherited_by<E: TElement>(&self, parent: E, child: E) -> &Arc<ComputedValues> {
+        if !self.pseudos.is_empty()
+            && let Some(pseudo) = parent.inheritance_pseudo(Some(child))
+            && let Some(style) = self.pseudos.get(&pseudo)
+        {
+            return style;
+        }
+        self.primary()
     }
 
     /// Whether this element `display` value is `none`.

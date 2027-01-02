@@ -261,9 +261,8 @@ impl ValidationData {
         self.parent_style_identity
             .get_or_insert_with(|| {
                 let parent = el.inheritance_parent().unwrap();
-                let values =
-                    OpaqueComputedValues::from(parent.borrow_data().unwrap().styles.primary());
-                values
+                let data = parent.borrow_data().unwrap();
+                OpaqueComputedValues::from(data.styles.inherited_by(parent, el))
             })
             .clone()
     }

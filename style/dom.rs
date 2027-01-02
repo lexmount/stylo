@@ -464,6 +464,13 @@ pub trait TElement:
         self.parent_element()
     }
 
+    /// The eager pseudo-element that supplies inherited values to this child
+    /// when the embedding does not expose the pseudo in the traversal tree.
+    /// With no child, report the pseudo that can affect child styles on restyle.
+    fn inheritance_pseudo(&self, _child: Option<Self>) -> Option<PseudoElement> {
+        None
+    }
+
     /// Execute `f` for each anonymous content child (apart from ::before and
     /// ::after) whose originating element is `self`.
     fn each_anonymous_content_child<F>(&self, _f: F)

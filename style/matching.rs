@@ -1080,7 +1080,7 @@ pub trait MatchMethods: TElement {
 
         let difference = self.compute_style_difference(&old_primary_style, new_primary_style, None);
         data.damage |= difference.damage;
-        let child_restyle_hint = difference.child_restyle_hint(
+        let mut child_restyle_hint = difference.child_restyle_hint(
             &old_primary_style,
             new_primary_style,
             root_units_changed,
@@ -1091,6 +1091,7 @@ pub trait MatchMethods: TElement {
             return child_restyle_hint;
         }
 
+        let inheritance_index = self.inheritance_pseudo(None).map(|p| p.eager_index());
         let pseudo_styles = old_styles
             .pseudos
             .as_array()
@@ -1100,16 +1101,22 @@ pub trait MatchMethods: TElement {
         for (i, (old, new)) in pseudo_styles.enumerate() {
             match (old, new) {
                 (Some(old), Some(new)) => {
-                    data.damage |= self
-                        .compute_style_difference(
-                            old,
-                            new,
-                            Some(&PseudoElement::from_eager_index(i)),
-                        )
-                        .damage;
+                    let difference = self.compute_style_difference(
+                        old,
+                        new,
+                        Some(&PseudoElement::from_eager_index(i)),
+                    );
+                    data.damage |= difference.damage;
+                    if inheritance_index == Some(i) {
+                        child_restyle_hint |= difference.child_restyle_hint(old, new, false);
+                    }
                 },
                 (&None, &None) => {},
                 _ => {
+                    if inheritance_index == Some(i) {
+                        // Children switch between the primary and pseudo styles.
+                        child_restyle_hint |= RestyleHint::restyle_subtree();
+                    }
                     // It's possible that we're switching from not having
                     // ::before/::after at all to having styles for them but not
                     // actually having a useful pseudo-element.  Check for that
@@ -1121,7 +1128,10 @@ pub trait MatchMethods: TElement {
                         old.as_ref().is_some_and(|s| pseudo.should_exist(s));
                     if new_pseudo_should_exist != old_pseudo_should_exist {
                         data.damage |= RestyleDamage::reconstruct();
-                        return child_restyle_hint;
+                        // A later pseudo may still change the inherited style.
+                        if inheritance_index.is_none() {
+                            return child_restyle_hint;
+                        }
                     }
                 },
             }

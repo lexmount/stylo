@@ -124,12 +124,14 @@ where
 {
     let parent_el = element.inheritance_parent();
     let parent_data = parent_el.as_ref().and_then(|e| e.borrow_data());
-    let parent_style = parent_data.as_ref().map(|d| d.styles.primary());
+    let parent_style = parent_el
+        .zip(parent_data.as_ref())
+        .map(|(parent, data)| data.styles.inherited_by(parent, element));
 
     let mut layout_parent_el = parent_el;
     let layout_parent_data;
-    let mut layout_parent_style = parent_style;
-    if parent_style.is_some_and(|s| s.is_display_contents()) {
+    let mut layout_parent_style = parent_data.as_ref().map(|d| d.styles.primary());
+    if layout_parent_style.is_some_and(|s| s.is_display_contents()) {
         layout_parent_el = Some(layout_parent_el.unwrap().layout_parent());
         layout_parent_data = layout_parent_el.as_ref().unwrap().borrow_data().unwrap();
         layout_parent_style = Some(layout_parent_data.styles.primary());

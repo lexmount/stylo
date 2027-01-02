@@ -50,9 +50,11 @@ pub enum PseudoElement {
     FirstLetter,
     FirstLine,
 
+    // Moli cascades the implicit content slot before visiting its children.
+    DetailsContent,
+
     // Non-eager pseudos.
     Backdrop,
-    DetailsContent,
     GrammarError,
     Highlight(AtomIdent),
     Marker,
@@ -226,7 +228,7 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 }
 
 /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
-pub const EAGER_PSEUDO_COUNT: usize = 6;
+pub const EAGER_PSEUDO_COUNT: usize = 6 + cfg!(feature = "moli") as usize;
 
 impl PseudoElement {
     /// Gets the canonical index of this eagerly-cascaded pseudo-element.
@@ -246,8 +248,8 @@ impl PseudoElement {
             PseudoElement::Checkmark => 3,
             PseudoElement::FirstLetter => 4,
             PseudoElement::FirstLine => 5,
-            PseudoElement::Backdrop => 6,
-            PseudoElement::DetailsContent => 7,
+            PseudoElement::DetailsContent => 6,
+            PseudoElement::Backdrop => 7,
             PseudoElement::GrammarError => 8,
             PseudoElement::Highlight(_) => 9,
             PseudoElement::Marker => 10,
@@ -295,6 +297,8 @@ impl PseudoElement {
             3 => PseudoElement::Checkmark,
             4 => PseudoElement::FirstLetter,
             5 => PseudoElement::FirstLine,
+            #[cfg(feature = "moli")]
+            6 => PseudoElement::DetailsContent,
             _ => panic!("invalid eager pseudo-element index {i}"),
         }
     }
@@ -389,8 +393,7 @@ impl PseudoElement {
     /// See the documentation for `PseudoElementCascadeType` for how we choose
     /// which cascade type to use.
     ///
-    /// Note: Keep eager pseudos in sync with `EAGER_PSEUDO_COUNT` and
-    /// `EMPTY_PSEUDO_ARRAY` in `style/data.rs`
+    /// Keep eager pseudos in sync with `EAGER_PSEUDO_COUNT` and `from_eager_index`.
     #[inline]
     pub fn cascade_type(&self) -> PseudoElementCascadeType {
         match self {
@@ -400,6 +403,9 @@ impl PseudoElement {
             | PseudoElement::FirstLetter
             | PseudoElement::FirstLine
             | PseudoElement::Selection => PseudoElementCascadeType::Eager,
+            PseudoElement::DetailsContent if cfg!(feature = "moli") => {
+                PseudoElementCascadeType::Eager
+            },
             PseudoElement::Backdrop
             | PseudoElement::ColorSwatch
             | PseudoElement::FileSelectorButton
