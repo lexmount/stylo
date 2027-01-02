@@ -305,7 +305,9 @@ where
                 self.matches_user_and_content_rules,
                 "We should not slot NAC anywhere"
             );
-            slots.push(slot);
+            // The packed order saturates on deep chains. Save each level as
+            // we descend, since incrementing from the limit loses the depth.
+            slots.push((slot, shadow_cascade_order));
             current = slot.assigned_slot();
             shadow_cascade_order.dec();
         }
@@ -314,9 +316,7 @@ where
 
         // Match slotted rules in reverse order, so that the outer slotted rules
         // come before the inner rules (and thus have less priority).
-        for slot in slots.iter().rev() {
-            shadow_cascade_order.inc();
-
+        for (slot, shadow_cascade_order) in slots.into_iter().rev() {
             let shadow = slot.containing_shadow().unwrap();
             let data = match shadow.style_data() {
                 Some(d) => d,
