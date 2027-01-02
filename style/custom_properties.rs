@@ -1470,6 +1470,16 @@ impl VariableValue {
         url_data: &UrlExtraData,
         end_recovery: &mut ValueEndRecovery,
     ) -> Result<Self, ParseError> {
+        // References and fallback ranges are relative to the stored CSS.
+        // Consume the initial whitespace token before recording offsets.
+        // skip_whitespace() would also discard leading comments.
+        let start = input.state();
+        if !matches!(
+            input.next_including_whitespace_and_comments(),
+            Ok(Token::WhiteSpace(_))
+        ) {
+            input.reset(&start);
+        }
         let mut references = References::default();
         let start_position = input.position();
         let tokens = parse_declaration_value(
@@ -1487,7 +1497,7 @@ impl VariableValue {
             .filter(|_| end_recovery.suffix.is_empty())
             .unwrap_or((input.position(), tokens.last));
         let mut css = end_recovery
-            .apply(input.slice(start_position..end_position).trim_ascii_start())
+            .apply(input.slice(start_position..end_position))
             .into_owned();
 
         css.shrink_to_fit();
@@ -3427,6 +3437,23 @@ mod tests {
         for name in ["", "--", "not-a-custom-property"] {
             assert!(VariableValue::variable_reference(name, &url).is_none());
         }
+    }
+
+    #[test]
+    fn leading_whitespace_precedes_the_origin_of_substitution_ranges() {
+        for prefix in ["", " ", "\t\n  ", "\r\n\x0c"] {
+            let css = "/*雪*/var(--a, var(--b))";
+            let value = parse_variable_value(&format!("{prefix}{css}  "));
+            assert_eq!(value.css, css);
+            let outer = &value.references.refs[0];
+            assert_eq!(&value.css[outer.start..outer.end], "var(--a, var(--b))");
+            let inner = &outer.fallback.as_ref().unwrap().references.refs[0];
+            assert_eq!(&value.css[inner.start..inner.end], "var(--b)");
+        }
+        let var = parse_variable_value("  var(--a)");
+        assert_eq!(var.first_token_type, TokenSerializationType::Function);
+        assert_eq!(var.references.refs[0].end, var.css.len());
+        assert!(parse_variable_value("  ").css.is_empty());
     }
 
     #[test]
