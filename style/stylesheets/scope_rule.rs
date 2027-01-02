@@ -451,9 +451,13 @@ impl ScopeSubjectMap {
                     Err(_) => true,
                 },
                 Component::LocalName(local_name) => {
-                    self.buckets
-                        .local_names
-                        .insert(local_name.lower_name.clone(), ());
+                    // The scope root may be an HTML element or a case-sensitive
+                    // element such as SVG foreignObject. Keep both lookup keys.
+                    let names = &mut self.buckets.local_names;
+                    names.insert(local_name.name.clone(), ());
+                    if local_name.name != local_name.lower_name {
+                        names.insert(local_name.lower_name.clone(), ());
+                    }
                     false
                 },
                 Component::Is(list) | Component::Where(list) => {
