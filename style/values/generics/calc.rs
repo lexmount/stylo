@@ -18,7 +18,7 @@ use num_traits::Zero;
 use smallvec::SmallVec;
 use std::convert::AsRef;
 use std::fmt::{self, Write};
-use std::ops::{Add, Mul, Rem, Sub};
+use std::ops::{Add, Mul};
 use std::{cmp, mem};
 use strum_macros::AsRefStr;
 use style_traits::{CssWriter, ToCss};
@@ -118,6 +118,47 @@ pub enum RoundingStrategy {
     /// `round(to-zero, a, b)`
     /// round a to the nearest multiple of b that is towards zero
     ToZero,
+}
+
+impl RoundingStrategy {
+    // https://drafts.csswg.org/css-values-4/#round-func
+    fn apply(self, value: f32, step: f32) -> f32 {
+        if value.is_nan()
+            || step.is_nan()
+            || step == 0.0
+            || (value.is_infinite() && step.is_infinite())
+        {
+            return f32::NAN;
+        }
+        if value.is_infinite() {
+            return value;
+        }
+
+        // With an infinite step the remainder is the value itself, so the
+        // two bounds are signed zero and the infinity with the same sign.
+        let step = step.abs();
+        let remainder = value % step;
+        if remainder == 0.0 {
+            return value;
+        }
+        let toward_zero = (value - remainder).copysign(value);
+        let round_away = match self {
+            Self::Nearest => {
+                // A tie goes to the multiple closer to positive infinity.
+                let distance = remainder.abs();
+                let other = step - distance;
+                distance > other || (distance == other && value > 0.0)
+            },
+            Self::Up => value > 0.0,
+            Self::Down => value < 0.0,
+            Self::ToZero => false,
+        };
+        if round_away {
+            toward_zero + step.copysign(value)
+        } else {
+            toward_zero
+        }
+    }
 }
 
 /// The clamping mode used in `progress()`
@@ -590,11 +631,6 @@ macro_rules! compare_helpers {
             self.compare(other) == Some(cmp::Ordering::Greater)
         }
 
-        /// Return whether a leaf is less than another.
-        fn lt(&self, other: &Self) -> bool {
-            self.compare(other) == Some(cmp::Ordering::Less)
-        }
-
         /// Return whether a leaf is smaller or equal than another.
         fn lte(&self, other: &Self) -> bool {
             match self.compare(other) {
@@ -638,6 +674,11 @@ pub trait CalcNodeLeaf: Clone + Sized + PartialEq + ToCss + ToTyped + fmt::Debug
     /// Do a partial comparison of these values.
     fn compare(&self, other: &Self) -> Option<cmp::Ordering>;
     compare_helpers!();
+
+    /// Return whether a leaf is less than another.
+    fn lt(&self, other: &Self) -> bool {
+        self.compare(other) == Some(cmp::Ordering::Less)
+    }
 
     /// Create a new leaf with a number value.
     fn new_number(value: f32) -> Self;
@@ -743,13 +784,6 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
     /// Create a dummy CalcNode that can be used to do replacements of other nodes.
     fn dummy() -> Self {
         Self::MinMax(Default::default(), MinMaxOp::Max)
-    }
-
-    /// Change all the leaf nodes to have the given value. This is useful when
-    /// you have `calc(1px * nan)` and you want to replace the product node with
-    /// `calc(nan)`, in which case the unit will be retained.
-    fn coerce_to_value(&mut self, value: f32) -> Result<(), ()> {
-        self.map(|_| value)
     }
 
     /// Return true if a product is distributive over this node.
@@ -1464,73 +1498,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                 value,
                 step,
             } => {
-                let (mut value, value_ty) = value.resolve_internal(leaf_to_output_fn)?;
+                let (value, value_ty) = value.resolve_internal(leaf_to_output_fn)?;
                 let (step, step_ty) = step.resolve_internal(leaf_to_output_fn)?;
                 let ty = NumericType::add_two_types(&value_ty, &step_ty)?;
-
-                let step = step.abs();
-
-                // TODO(emilio): Seems like at least a few of these
-                // special-cases could be removed if we do the math in a
-                // particular order.
-                if step.is_zero() {
-                    value = f32::NAN;
-                } else if value.is_infinite() {
-                    if step.is_infinite() {
-                        value = f32::NAN
-                    }
-                } else if step.is_infinite() {
-                    value = match strategy {
-                        RoundingStrategy::Nearest | RoundingStrategy::ToZero => {
-                            if value.is_sign_negative() { -0.0 } else { 0.0 }
-                        },
-                        RoundingStrategy::Up => {
-                            if !value.is_sign_negative() && !value.is_zero() {
-                                f32::INFINITY
-                            } else if !value.is_sign_negative() && value.is_zero() {
-                                value
-                            } else {
-                                -0.0
-                            }
-                        },
-                        RoundingStrategy::Down => {
-                            if value.is_sign_negative() && !value.is_zero() {
-                                -f32::INFINITY
-                            } else if value.is_sign_negative() && value.is_zero() {
-                                value
-                            } else {
-                                0.0
-                            }
-                        },
-                    };
-                } else {
-                    let div = value / step;
-                    let lower_bound = div.floor() * step;
-                    let upper_bound = div.ceil() * step;
-
-                    value = match strategy {
-                        RoundingStrategy::Nearest => {
-                            // In case of a tie, use the upper bound
-                            if value - lower_bound < upper_bound - value {
-                                lower_bound
-                            } else {
-                                upper_bound
-                            }
-                        },
-                        RoundingStrategy::Up => upper_bound,
-                        RoundingStrategy::Down => lower_bound,
-                        RoundingStrategy::ToZero => {
-                            // In case of a tie, use the upper bound
-                            if lower_bound.abs() < upper_bound.abs() {
-                                lower_bound
-                            } else {
-                                upper_bound
-                            }
-                        },
-                    }
-                }
-
-                Ok((value, ty))
+                Ok((strategy.apply(value, step), ty))
             },
             Self::ModRem {
                 dividend,
@@ -1807,20 +1778,6 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
         })
     }
 
-    fn is_zero_leaf(&self) -> Result<bool, ()> {
-        Ok(match *self {
-            Self::Leaf(ref l) => l.is_zero()?,
-            _ => false,
-        })
-    }
-
-    fn is_infinite_leaf(&self) -> Result<bool, ()> {
-        Ok(match *self {
-            Self::Leaf(ref l) => l.is_infinite()?,
-            _ => false,
-        })
-    }
-
     fn is_nan_leaf(&self) -> Result<bool, ()> {
         Ok(match *self {
             Self::Leaf(ref l) => l.is_nan()?,
@@ -1999,134 +1956,11 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             },
             Self::Round {
                 strategy,
-                ref mut value,
-                ref mut step,
+                ref value,
+                ref step,
             } => {
-                if value_or_stop!(step.is_zero_leaf()) {
-                    value_or_stop!(value.coerce_to_value(f32::NAN));
-                    replace_self_with!(&mut **value);
-                    return SimplificationResult::Simplified;
-                }
-
-                if value_or_stop!(value.is_infinite_leaf())
-                    && value_or_stop!(step.is_infinite_leaf())
-                {
-                    value_or_stop!(value.coerce_to_value(f32::NAN));
-                    replace_self_with!(&mut **value);
-                    return SimplificationResult::Simplified;
-                }
-
-                if value_or_stop!(value.is_infinite_leaf()) {
-                    replace_self_with!(&mut **value);
-                    return SimplificationResult::Simplified;
-                }
-
-                if value_or_stop!(step.is_infinite_leaf()) {
-                    match strategy {
-                        RoundingStrategy::Nearest | RoundingStrategy::ToZero => {
-                            value_or_stop!(value.coerce_to_value(0.0));
-                            replace_self_with!(&mut **value);
-                            return SimplificationResult::Simplified;
-                        },
-                        RoundingStrategy::Up => {
-                            if !value_or_stop!(value.is_negative_leaf())
-                                && !value_or_stop!(value.is_zero_leaf())
-                            {
-                                value_or_stop!(value.coerce_to_value(f32::INFINITY));
-                                replace_self_with!(&mut **value);
-                                return SimplificationResult::Simplified;
-                            } else if !value_or_stop!(value.is_negative_leaf())
-                                && value_or_stop!(value.is_zero_leaf())
-                            {
-                                replace_self_with!(&mut **value);
-                                return SimplificationResult::Simplified;
-                            } else {
-                                value_or_stop!(value.coerce_to_value(0.0));
-                                replace_self_with!(&mut **value);
-                                return SimplificationResult::Simplified;
-                            }
-                        },
-                        RoundingStrategy::Down => {
-                            if value_or_stop!(value.is_negative_leaf())
-                                && !value_or_stop!(value.is_zero_leaf())
-                            {
-                                value_or_stop!(value.coerce_to_value(-f32::INFINITY));
-                                replace_self_with!(&mut **value);
-                                return SimplificationResult::Simplified;
-                            } else if value_or_stop!(value.is_negative_leaf())
-                                && value_or_stop!(value.is_zero_leaf())
-                            {
-                                replace_self_with!(&mut **value);
-                                return SimplificationResult::Simplified;
-                            } else {
-                                value_or_stop!(value.coerce_to_value(0.0));
-                                replace_self_with!(&mut **value);
-                                return SimplificationResult::Simplified;
-                            }
-                        },
-                    }
-                }
-
-                if value_or_stop!(step.is_negative_leaf()) {
-                    step.negate();
-                }
-
-                let remainder = value_or_stop!(value.try_op(step, Rem::rem));
-                if value_or_stop!(remainder.is_zero_leaf()) {
-                    replace_self_with!(&mut **value);
-                    return SimplificationResult::Simplified;
-                }
-
-                let (mut lower_bound, mut upper_bound) = if value_or_stop!(value.is_negative_leaf())
-                {
-                    let upper_bound = value_or_stop!(value.try_op(&remainder, Sub::sub));
-                    let lower_bound = value_or_stop!(upper_bound.try_op(step, Sub::sub));
-
-                    (lower_bound, upper_bound)
-                } else {
-                    let lower_bound = value_or_stop!(value.try_op(&remainder, Sub::sub));
-                    let upper_bound = value_or_stop!(lower_bound.try_op(step, Add::add));
-
-                    (lower_bound, upper_bound)
-                };
-
-                match strategy {
-                    RoundingStrategy::Nearest => {
-                        let lower_diff = value_or_stop!(value.try_op(&lower_bound, Sub::sub));
-                        let upper_diff = value_or_stop!(upper_bound.try_op(value, Sub::sub));
-                        // In case of a tie, use the upper bound
-                        if lower_diff.lt(&upper_diff) {
-                            replace_self_with!(&mut lower_bound);
-                        } else {
-                            replace_self_with!(&mut upper_bound);
-                        }
-                    },
-                    RoundingStrategy::Up => {
-                        replace_self_with!(&mut upper_bound);
-                    },
-                    RoundingStrategy::Down => {
-                        replace_self_with!(&mut lower_bound);
-                    },
-                    RoundingStrategy::ToZero => {
-                        let mut lower_diff = lower_bound.clone();
-                        let mut upper_diff = upper_bound.clone();
-
-                        if value_or_stop!(lower_diff.is_negative_leaf()) {
-                            lower_diff.negate();
-                        }
-
-                        if value_or_stop!(upper_diff.is_negative_leaf()) {
-                            upper_diff.negate();
-                        }
-
-                        // In case of a tie, use the upper bound
-                        if lower_diff.lt(&upper_diff) {
-                            replace_self_with!(&mut lower_bound);
-                        } else {
-                            replace_self_with!(&mut upper_bound);
-                        }
-                    },
-                };
+                let mut result = value_or_stop!(value.try_op(step, |a, b| strategy.apply(a, b)));
+                replace_self_with!(&mut result);
                 SimplificationResult::Simplified
             },
             Self::ModRem {
@@ -3333,6 +3167,35 @@ mod moli_calc_regressions {
             (-2., 3., -8.),
         ] {
             check_number_and_fold(Node::Pow(number(base), number(exponent)), expected);
+        }
+    }
+
+    #[test]
+    fn rounding_matches_between_resolution_and_folding() {
+        use RoundingStrategy::*;
+        for (strategy, value, step, expected) in [
+            (Nearest, f32::INFINITY, f32::NAN, f32::NAN),
+            (Up, f32::NAN, f32::INFINITY, f32::NAN),
+            (Down, f32::INFINITY, f32::NEG_INFINITY, f32::NAN),
+            (Nearest, 0., -0., f32::NAN),
+            (ToZero, f32::NEG_INFINITY, -2., f32::NEG_INFINITY),
+            (Nearest, -1., f32::INFINITY, -0.),
+            (Up, -1., f32::NEG_INFINITY, -0.),
+            (Down, -1., f32::INFINITY, f32::NEG_INFINITY),
+            (ToZero, -1., 2., -0.),
+            (Nearest, -1., 2., -0.),
+            (Nearest, 1., -2., 2.),
+            (Down, -0., 3., -0.),
+            (Nearest, -3., 2., -2.),
+        ] {
+            check_number_and_fold(
+                Node::Round {
+                    strategy,
+                    value: number(value),
+                    step: number(step),
+                },
+                expected,
+            );
         }
     }
 
